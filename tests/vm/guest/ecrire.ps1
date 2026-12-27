@@ -18,7 +18,7 @@ Essai 'attributs et dates' { $f = Get-Item "$v\A.TXT"; $d = [datetime]'2020-02-0
 Essai 'copie reflink de Linux : modifier une copie ne change pas l''autre' { $a = Sha "$v\linux\a"; $f = [IO.File]::OpenWrite("$v\linux\b"); $f.Position = 1000001; $f.Write([byte[]](1..200), 0, 200); $f.Close(); Vide
   (Sha "$v\linux\a") -eq $a -and (Sha "$v\linux\b") -ne $a -and (Sha "$v\linux\a2") -eq $a }
 Essai 'ecriture par projection en memoire' {
-  $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile("$v\projection", 'Create', $null, 20000000); $w = $m.CreateViewAccessor()
+  $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile("$v\projection", 'Create', [NullString]::Value, 20000000); $w = $m.CreateViewAccessor()
   foreach ($i in 0..4999) { $w.Write([long]$i * 4000, [int]$i) }; $w.Flush(); $w.Dispose(); $m.Dispose()
   $b = [IO.File]::ReadAllBytes("$v\projection"); $ok = $b.Length -eq 20000000; foreach ($i in 0..4999) { if ([BitConverter]::ToInt32($b, $i * 4000) -ne $i) { $ok = $false } }; $ok }
 Essai 'programme lance depuis le volume' { Copy-Item C:\t\win_tree.exe "$v\prog.exe"; (Run 'programme' 60 "$v\prog.exe" 'Z:') -ne -1 }
@@ -65,13 +65,15 @@ Essai 'changer l''etiquette du volume' { cmd /c "label $v Etiq-xfs" | Out-Null; 
 Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
 $nous = [xml]((schtasks /query /tn 'XFS for Windows\Optimisation' /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
 Note "tache XFS for Windows : $($nous.Task.Settings.OuterXml)"
-Verdict ($nous.Task.Settings.MaintenanceSettings.Period -eq $w.Task.Settings.MaintenanceSettings.Period -and $nous.Task.Settings.MaintenanceSettings.Deadline -eq $w.Task.Settings.MaintenanceSettings.Deadline) 'tache XFS for Windows : meme rythme que celle de Windows'
+# The period differs between Windows versions (every week in Windows 10 and 11)
+function Reglages($t) { $s = $t.Task.Settings; "$($s.DisallowStartIfOnBatteries) $($s.StopIfGoingOnBatteries) $($s.StartWhenAvailable) $($s.IdleSettings.StopOnIdleEnd) $($s.IdleSettings.RestartOnIdle) $($s.MaintenanceSettings.Deadline)" }
+Verdict ((Reglages $nous) -eq (Reglages $w)) "tache XFS for Windows : memes conditions que celle de Windows : $(Reglages $w)"
 schtasks /run /tn 'XFS for Windows\Optimisation' | Out-Null
 foreach ($i in 1..60) { Start-Sleep 2; $e = (Get-ScheduledTask -TaskPath '\XFS for Windows\' -TaskName Optimisation).State; if ("$e" -ne 'Running') { break } }
 $e = (Get-ScheduledTaskInfo -TaskPath '\XFS for Windows\' -TaskName Optimisation).LastTaskResult; Verdict ($e -eq 0) "tache XFS for Windows lancee a la demande : code $e"
 Note "defrag C: $((defrag C: /A | ? { $_ }) -join ' ; ')"
 Note "fsutil DisableDeleteNotify : $((fsutil behavior query DisableDeleteNotify) -join ' ; ')"
-function Defrag($a) { $o = & C:\t\xfsdefrag.exe @a 2>&1; $c = $LASTEXITCODE; Note "  xfsdefrag $a : $c, $($o -join ' ; ')"; return $c }
+function Defrag([string[]]$a) { $o = & C:\t\xfsdefrag.exe @a 2>&1; $c = $LASTEXITCODE; Note "  xfsdefrag $a : $c, $($o -join ' ; ')"; return $c }
 $b = New-Object byte[] 262144; $g = New-Object Random 5; $f = 0..3 | % { [IO.File]::Create("$v\frag$_") }
 foreach ($i in 1..60) { foreach ($h in $f) { $g.NextBytes($b); $h.Write($b, 0, $b.Length); $h.Flush($true) } }
 $f | % { $_.Close() }; $avant = 0..3 | % { Sha "$v\frag$_" }
@@ -89,7 +91,9 @@ Verdict ((Defrag 'C:', '/O') -eq 1) 'xfsdefrag refuse NTFS'
 Defrag '/C', '/A' | Out-Null
 
 # chkdsk module
-function Verifie($a) { $o = & C:\t\uxfs_test.exe C:\t\uxfs.dll @a 2>&1; Note "  uxfs $a : $((@($o) | select -Last 8) -join ' ; ')"; return "$(@($o)[-1])" }
+$c = Get-ItemProperty 'HKLM:\SOFTWARE\VolFormat\Checkers\XFS' -ErrorAction SilentlyContinue
+if (Test-Path 'HKLM:\SOFTWARE\VolFormat\FileSystems\XFS') { Verdict ($c.Library -eq 'C:\Program Files\XFS for Windows\uxfs.dll' -and $c.Signatures -eq '0:58465342') 'cle Checkers pour chkdsk' }
+function Verifie([string[]]$a) { $o = & C:\t\uxfs_test.exe C:\t\uxfs.dll @a 2>&1; Note "  uxfs $a : $((@($o) | select -Last 8) -join ' ; ')"; return "$(@($o)[-1])" }
 Verdict ((Verifie $v) -like 'ChkdskEx 1 etat 0 *') 'chkdsk : lecture seule'
 Verdict ((Verifie $v, 'f') -match 'ChkdskEx 1 etat [01] ') 'chkdsk /f'
 Verdict ((Verifie 'C:', 'f') -eq 'ChkdskEx 0 etat 3 erreur 1005') 'chkdsk /f : NTFS refuse, rien n''est ecrit'

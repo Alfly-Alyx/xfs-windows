@@ -246,9 +246,14 @@ can_write(struct vcb *vcb, const UCHAR *super)
 {
 	ULONG	block = (ULONG)super[4] << 24 | super[5] << 16 | super[6] << 8 | super[7];
 	ULONG	sector = super[102] << 8 | super[103];
+	NTSTATUS status;
 
-	return !global.read_only && block >= vcb->sector && sector >= vcb->sector &&
-	       NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0));
+	if (global.read_only || block < vcb->sector || sector < vcb->sector)
+		return FALSE;
+	/* like FAT: another error does not mean that the disk is protected */
+	status = disk_ioctl(vcb->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0);
+	trace("writable", status);
+	return status != STATUS_MEDIA_WRITE_PROTECTED;
 }
 
 /* A USB key or an external disk can leave at any time. */
@@ -378,6 +383,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	IoReleaseVpbSpinLock(irql);
 	vpb->RealDevice->Flags &= ~DO_VERIFY_VOLUME;
 	device->Flags &= ~DO_DEVICE_INITIALIZING;
+	trace("mounted", vcb->bad);
 	return STATUS_SUCCESS;
 }
 
@@ -798,6 +804,7 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (dev == global.device)
 		return STATUS_INVALID_DEVICE_REQUEST;
 
+	trace("pnp", SP(irp)->MinorFunction);
 	switch (SP(irp)->MinorFunction) {
 	case IRP_MN_QUERY_REMOVE_DEVICE:	/* "Eject" */
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);

@@ -220,10 +220,32 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	}
 }
 
+/*
+ * "mklink /J" and "mklink /H" of cmd.exe refuse any volume that is not called NTFS, before
+ * they even ask. This program only gets that name; all others see XFS.
+ */
+static BOOLEAN
+is_cmd(PIRP irp)
+{
+	UNICODE_STRING	cmd = RTL_CONSTANT_STRING(L"\\cmd.exe"), end, *name;
+	BOOLEAN		yes = FALSE;
+
+	if (irp->RequestorMode == KernelMode ||
+	    !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name)))
+		return FALSE;
+	if (name->Length >= cmd.Length) {
+		end.Length = end.MaximumLength = cmd.Length;
+		end.Buffer = name->Buffer + (name->Length - cmd.Length) / sizeof(WCHAR);
+		yes = RtlEqualUnicodeString(&end, &cmd, TRUE);
+	}
+	ExFreePool(name);
+	return yes;
+}
+
 NTSTATUS
 fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 {
-	static const WCHAR	fs_name[] = L"XFS";
+	PCWSTR	fs_name;
 	PIO_STACK_LOCATION	sp = SP(irp);
 	struct vcb		*vcb = dev->DeviceExtension;
 	PVOID			buf = irp->AssociatedIrp.SystemBuffer;
@@ -264,7 +286,8 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		head = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
 		if (max < head)
 			return STATUS_INFO_LENGTH_MISMATCH;
-		len = sizeof(fs_name) - sizeof(WCHAR);
+		fs_name = is_cmd(irp) ? L"NTFS" : L"XFS";
+		len = (ULONG)(wcslen(fs_name) * sizeof(WCHAR));
 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
 			FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |
 			(vcb->writable ? 0 : FILE_READ_ONLY_VOLUME) |

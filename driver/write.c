@@ -888,17 +888,21 @@ fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	UNREFERENCED_PARAMETER(dev);
 	UNREFERENCED_PARAMETER(irp);
 	UNREFERENCED_PARAMETER(sent);
+	trace("shutdown", 0);
 	ExAcquireResourceSharedLite(&global.lock, TRUE);
 	for (e = global.vcbs.Flink; e != &global.vcbs; e = e->Flink) {
 		vcb = CONTAINING_RECORD(e, struct vcb, link);
+		trace("shutdown, volume", vcb->flags);
 		if (!vcb->writable)
 			continue;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		flush_volume(vcb);
+		trace("shutdown, files written", 0);
 		commit(vcb, TRUE);
 		ExReleaseResourceLite(&vcb->lock);
 	}
 	ExReleaseResourceLite(&global.lock);
+	trace("shutdown, end", 0);
 	return STATUS_SUCCESS;
 }
 
@@ -962,6 +966,7 @@ background(PVOID arg)
 		finish_closes();
 		commit_all();
 		FsRtlExitFileSystem();
+		trace(NULL, 0);
 	}
 }
 

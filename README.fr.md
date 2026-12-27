@@ -81,10 +81,16 @@ incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec, 5
 ## Vérification et réparation
 
 `uxfs.dll` exporte `ChkdskEx`, qui lance `xfs_repair` sur le volume dans un processus à
-part. L'interface est provisoire. Elle vérifie d'abord que le volume est en XFS et n'écrit
-jamais sur un autre. Le chkdsk de Windows voit un disque XFS comme RAW et charge
-`uraw.dll`, pas cette DLL ; XFS for Windows n'installe, ne modifie et ne retire pas
-`uraw.dll`.
+part. Elle vérifie d'abord que le volume est en XFS et n'écrit jamais sur un autre. Le chkdsk
+de Windows voit un disque XFS comme RAW et charge `uraw.dll` ; une prochaine version de
+VolFormat en fournit une, qui trouve cette DLL grâce à la clé `Checkers\XFS` écrite par
+l'installation. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dll`.
+
+## Liens
+
+Les liens symboliques, les jonctions, les liens physiques et les raccourcis fonctionnent comme
+sur NTFS. `mklink /J` et `mklink /H` n'acceptent qu'un volume nommé NTFS : le driver donne ce
+nom à `cmd.exe`, et XFS à tous les autres programmes. `fsutil hardlink list` ne fonctionne pas.
 
 ## Outils pour fichiers image
 

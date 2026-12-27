@@ -280,6 +280,34 @@ BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
 void	trim_freed(struct vcb *vcb);		/* in core_run */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
+/*
+ * Only in the builds of tests/vm (make TRACE=1): what the driver does, on the debug port of
+ * QEMU. It works until the machine stops. NULL: a sign of life.
+ */
+#ifdef XFSWIN_TRACE
+static inline void
+trace(const char *what, ULONG code)
+{
+	const char	*c = what ? what : ".";
+	int		i;
+
+#define PUT(x)	__asm__ volatile("outb %0, $0xe9" : : "a"((UCHAR)(x)))
+	if (what)
+		PUT('\n');
+	for (; *c; c++)
+		PUT(*c);
+	if (what)
+		PUT(' ');
+	for (i = 28; what && i >= 0; i -= 4)
+		PUT("0123456789abcdef"[code >> i & 15]);
+	if (what)
+		PUT(' ');
+#undef PUT
+}
+#else
+#define trace(what, code)	((void)0)
+#endif
+
 /* automount.c */
 void	automount_start(void);
 

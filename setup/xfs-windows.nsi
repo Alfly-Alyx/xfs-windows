@@ -13,6 +13,7 @@ Unicode true
 !define DRIVER    "System\CurrentControlSet\Services\xfsfsd"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define FORMAT    "Software\VolFormat\FileSystems"
+!define CHECK     "Software\VolFormat\Checkers"
 
 Name "${NAME} ${VERSION}"
 OutFile "..\build\XFS-for-Windows-setup.exe"
@@ -178,8 +179,13 @@ Section
         WriteRegStr   HKLM "${FORMAT}\XFS" "Library" "$INSTDIR\xfsfmt.dll"
         WriteRegStr   HKLM "${FORMAT}\XFS" "BlockSizes" "1024 2048 4096"
         WriteRegDWORD HKLM "${FORMAT}\XFS" "LabelMax" 12
+        ; chkdsk, through the uraw.dll of VolFormat: "XFSB" at the start of the volume
+        WriteRegStr   HKLM "${CHECK}\XFS" "Library" "$INSTDIR\uxfs.dll"
+        WriteRegStr   HKLM "${CHECK}\XFS" "Signatures" "0:58465342"
     ${Else}
         DeleteRegKey HKLM "${FORMAT}\XFS"
+        DeleteRegKey HKLM "${CHECK}\XFS"
+        DeleteRegKey /ifempty HKLM "${CHECK}"
         DeleteRegKey /ifempty HKLM "${FORMAT}"
         DeleteRegKey /ifempty HKLM "Software\VolFormat"
         DetailPrint "$(NOVF)"
@@ -201,6 +207,8 @@ Section "Uninstall"
         ${EnableX64FSRedirection}
     ${EndIf}
     DeleteRegKey HKLM "${FORMAT}\XFS"
+    DeleteRegKey HKLM "${CHECK}\XFS"
+    DeleteRegKey /ifempty HKLM "${CHECK}"
     DeleteRegKey /ifempty HKLM "${FORMAT}"
     DeleteRegKey /ifempty HKLM "Software\VolFormat"
     DeleteRegKey HKLM "${UNINSTALL}"

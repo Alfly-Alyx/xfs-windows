@@ -3,6 +3,7 @@
 #define UXFS_H
 
 #include <windows.h>
+#include "../../third_party/volformat/volchk.h"
 
 /* Options of XfsCheckVolume(). Without XFSCHECK_FIX, nothing is ever written. */
 #define XFSCHECK_FIX		1	/* repair */
@@ -25,23 +26,6 @@
  */
 BOOL WINAPI XfsCheckVolume(PCWSTR volume, DWORD flags, PULONG status);
 
-/*
- * Entry point called by the chkdsk of Windows, PROVISIONAL: not documented by Microsoft, to
- * be adapted when the common module of VolFormat settles its own.
- */
-typedef struct {
-	USHORT	Length;			/* bytes */
-	USHORT	MaximumLength;
-	PWSTR	Buffer;
-} UXFS_STRING;
-
-typedef struct {
-	ULONG	Length;
-	ULONG	Flags;			/* 0x1: /v; 0x6: /r; 0x100: /x */
-} UXFS_CHKDSK_OPTIONS;
-
-/* message: object of Windows, never used */
-BOOL WINAPI ChkdskEx(const UXFS_STRING *volume, PVOID message, BOOLEAN fix,
-		     const UXFS_CHKDSK_OPTIONS *options, PULONG status);
+/* ChkdskEx(), called by the uraw.dll of VolFormat, is described in volchk.h. */
 
 #endif

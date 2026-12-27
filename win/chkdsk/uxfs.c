@@ -2,8 +2,8 @@
 /*
  * uxfs.dll: check of an XFS volume for chkdsk, see uxfs.h.
  *
- * The chkdsk of Windows does not load this DLL: it sees an XFS disk as RAW and loads
- * uraw.dll, which XFS for Windows does not install and never changes.
+ * The chkdsk of Windows sees an XFS disk as RAW and loads uraw.dll. The one of VolFormat
+ * finds this DLL in the registry; XFS for Windows never installs nor changes uraw.dll.
  */
 #include <stdio.h>
 #include <string.h>
@@ -151,7 +151,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	GET_LENGTH_INFORMATION	length;
 	DISK_GEOMETRY		geometry;
 	BOOL			fix = flags & XFSCHECK_FIX, locked, ok;
-	DWORD			error, code = ~0U;
+	DWORD			error, code = ~0U, i;
 	HANDLE			h;
 
 	/* read-only first: this volume may be of another type */
@@ -171,12 +171,21 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	/* write access is also needed, without /f, to save what the cache holds */
 	h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
 			OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE && !fix)		/* shadow copy, protected disk */
+		h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+				OPEN_EXISTING, 0, NULL);
 	if (h == INVALID_HANDLE_VALUE)
 		return GetLastError();
 	FlushFileBuffers(h);
 	locked = control(h, FSCTL_LOCK_VOLUME, NULL, 0);
-	if (!locked && (flags & XFSCHECK_DISMOUNT)) {
+	/* the next open mounts the volume again: another program may be faster */
+	for (i = 0; !locked && fix && (flags & XFSCHECK_DISMOUNT) && i < 10; i++) {
 		control(h, FSCTL_DISMOUNT_VOLUME, NULL, 0);
+		CloseHandle(h);
+		h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+				&inherit, OPEN_EXISTING, 0, NULL);
+		if (h == INVALID_HANDLE_VALUE)
+			return GetLastError();
 		locked = control(h, FSCTL_LOCK_VOLUME, NULL, 0);
 	}
 	if (!locked && fix) {
@@ -209,10 +218,14 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 		*status = XFSCHECK_OK;
 	else if (code == 4)
 		*status = XFSCHECK_FIXED;
-	else if (code == 2)
+	else if (code != 1)		/* 1: defects are left, the check was done */
+		error = ERROR_GEN_FAILURE;
+	if (code == 2) {
+		error = ERROR_NOT_READY;
 		say(T("The journal must be replayed first: connect the disk so that XFS for Windows mounts it, then try again.",
 		      "Le journal doit d'abord etre rejoue : brancher le disque pour que XFS for Windows le monte, puis recommencer."));
-	return 0;
+	}
+	return error;
 }
 
 BOOL WINAPI XfsCheckVolume(PCWSTR volume, DWORD flags, PULONG status)
@@ -229,24 +242,15 @@ BOOL WINAPI XfsCheckVolume(PCWSTR volume, DWORD flags, PULONG status)
 	return !error;
 }
 
-BOOL WINAPI ChkdskEx(const UXFS_STRING *volume, PVOID message, BOOLEAN fix,
-		     const UXFS_CHKDSK_OPTIONS *options, PULONG status)
+BOOL WINAPI ChkdskEx(PVOLCHK_STRING volume, PVOID message, BOOLEAN fix, PVOLCHK_OPTIONS options,
+		     PULONG status)
 {
-	WCHAR	name[MAX_PATH_CHARS];
 	DWORD	flags = fix ? XFSCHECK_FIX : 0;
 
 	(void)message;
-	if (status)
-		*status = XFSCHECK_FAILED;
-	if (!volume || !volume->Buffer || volume->Length >= sizeof(name)) {
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return FALSE;
-	}
-	memcpy(name, volume->Buffer, volume->Length);
-	name[volume->Length / sizeof(WCHAR)] = 0;
 	if (options && (options->Flags & 0x1))
 		flags |= XFSCHECK_VERBOSE;
 	if (options && (options->Flags & 0x100))
 		flags |= XFSCHECK_DISMOUNT;
-	return XfsCheckVolume(name, flags, status);
+	return XfsCheckVolume(volume ? volume->String : NULL, flags, status);
 }

@@ -6,14 +6,14 @@
 
 int wmain(int argc, wchar_t **argv)
 {
-	UXFS_CHKDSK_OPTIONS	options = { sizeof(options), 0 };
+	VOLCHK_OPTIONS		options = { 0 };
 	WCHAR			name[300];
-	UXFS_STRING		volume;
+	VOLCHK_STRING		volume = { 0 };
 	ULONG			status = 99;
 	BOOLEAN			fix = FALSE;
 	BOOL			ok;
 	HMODULE			dll;
-	BOOL (WINAPI *check)(const UXFS_STRING *, PVOID, BOOLEAN, const UXFS_CHKDSK_OPTIONS *, PULONG);
+	VOLCHK_FUNCTION		check;
 	int			i;
 
 	if (argc < 3)
@@ -33,8 +33,7 @@ int wmain(int argc, wchar_t **argv)
 		return 2;
 	}
 	_snwprintf(name, 300, L"\\??\\%ls", argv[2]);
-	volume.Buffer = name;
-	volume.Length = volume.MaximumLength = (USHORT)(wcslen(name) * sizeof(WCHAR));
+	volume.String = name;
 	SetLastError(0);
 	ok = check(&volume, NULL, fix, &options, &status);
 	printf("ChkdskEx %d etat %lu erreur %lu\n", ok, status, ok ? 0 : GetLastError());

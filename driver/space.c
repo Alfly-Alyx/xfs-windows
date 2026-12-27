@@ -42,6 +42,8 @@ send_trim(struct vcb *vcb, struct trim_batch *b)
 	RtlZeroMemory(&b->in.head, sizeof(b->in.head));
 	b->in.head.Size = sizeof(b->in.head);
 	b->in.head.Action = DeviceDsmAction_Trim;
+	/* free space, not a part of a file: without this flag, Windows refuses the request */
+	b->in.head.Flags = DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED;
 	b->in.head.DataSetRangesOffset = FIELD_OFFSET(struct trim_batch, in.ranges) -
 					 FIELD_OFFSET(struct trim_batch, in);
 	b->in.head.DataSetRangesLength = b->nr * sizeof(b->in.ranges[0]);

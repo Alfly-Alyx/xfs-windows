@@ -76,6 +76,7 @@ ask_letter(PDEVICE_OBJECT dev)
 				name->name.NameLength, &letter, sizeof(letter));
 		ObDereferenceObject(file);
 	}
+	trace("letter", status);
 	if (!NT_SUCCESS(status))
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
 			   "xfsfsd: no drive letter, error %x\n", status);
@@ -91,6 +92,7 @@ look_at_volume(PDEVICE_OBJECT unused, PVOID context)
 
 	UNREFERENCED_PARAMETER(unused);
 	/* access to the attributes only: causes no mount */
+	trace("volume arrived", 0);
 	if (NT_SUCCESS(IoGetDeviceObjectPointer(&a->name, FILE_READ_ATTRIBUTES,
 						&file, &dev))) {
 		if (starts_with_xfs(dev))

@@ -21,6 +21,9 @@ function Etat($n) {       # why a volume is not mounted
   Note "  mountvol : $((mountvol | Select-String 'Volume\{' -Context 0, 1) -join ' ; ')"
   Note "  fltmc : $((fltmc volumes) -join ' ; ')" }
 
+# After a blue screen, Windows restarts and saves it: no second try
+if (Test-Path C:\Windows\Minidump\*.dmp) { Note 'ECHEC ecran bleu'; sc.exe config xfsfsd start= disabled | Out-Null; verifier /reset | Out-Null; Note 'FIN'; Stop-Computer -Force; exit }
+$court = Test-Path C:\t\court
 if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Note 'FIN'; Stop-Computer -Force; exit }
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
 $uraw = Test-Path C:\Windows\System32\uraw.dll
@@ -39,6 +42,7 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
   Set-Disk $k.Number -IsOffline $false
   $x = Lettre $n; Verdict $x "$n monte tout seul, lettre $x"; if (!$x) { Etat $k.Number; continue }
   Note "$n : $((New-Object IO.DriveInfo $x).DriveFormat)"
+  if ($court) { continue }
   $r = Run $n 900 C:\t\win_tree.exe "${x}:" "C:\t\out\$n.txt"; Note "$n : code $r"
   if ($n -eq 'ARBRE') {
     # four readers at the same time
@@ -67,9 +71,12 @@ foreach ($tour in 1..4) {
   Note 'HOTE brancher'
   foreach ($i in 1..30) { Start-Sleep 1; $k = Get-Disk | ? BusType -eq 'USB'; if ($k) { break } }
   if (!$k) { Note 'ECHEC cle USB absente'; break }
-  if ($k.IsOffline) { Set-Disk $k.Number -IsOffline $false }
+  # with the policy OfflineAll, a new disk is also read-only
+  Note "  cle USB : hors ligne $($k.IsOffline), lecture seule $($k.IsReadOnly)"
+  if ($k.IsReadOnly) { Set-Disk $k.Number -IsOffline $true -ErrorAction SilentlyContinue; Set-Disk $k.Number -IsReadOnly $false }
+  if ((Get-Disk $k.Number).IsOffline) { Set-Disk $k.Number -IsOffline $false }
   $x = Lettre 'USB'; Verdict $x "cle USB montee toute seule, lettre $x (tour $tour)"; if (!$x) { Etat $k.Number; break }
-  if ($tour -eq 1) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
+  if ($tour -eq 1 -and !$court) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
   $p = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\t\u.txt; $null = $p.Handle
   # what is saved (flushed) must survive being unplugged during other writes
   if ($tour -gt 1) { Verdict (Test-Path "${x}:\garde$($tour - 1)") "cle USB : fichier du tour precedent" }

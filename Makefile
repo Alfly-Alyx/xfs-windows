@@ -103,7 +103,7 @@ $(B)/xfs_check.exe: $(call obj,$(REPAIR_SRC) $(filter-out %/win_image.c,$(WIN_SR
 $(call obj,win/chkdsk/volume_file.c): $(B)/obj/%.o: %.c win/chkdsk/volume_name.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Iwin/include -c -o $@ $<
-$(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h win/chkdsk/volume_name.h
+$(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h third_party/volformat/volchk.h win/chkdsk/volume_name.h
 	$(CC) -std=gnu11 -O2 -Wall -static -s -shared -D_WIN32_WINNT=0x0A00 -o $@ $< win/chkdsk/uxfs.def
 $(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
@@ -123,7 +123,7 @@ $(B)/obj/tests/fsd/host.o: tests/fsd/host.c tests/fsd/host.h
 $(filter $(B)/sys/tests/fsd/%.o,$(FSD_TEST)): tests/fsd/ntos.h tests/fsd/host.h tests/fsd/test.h
 $(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/fsd/ntos.c tests/fsd/test.c tests/fsd/write.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
-	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
+	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) $(if $(TRACE),-DXFSWIN_TRACE) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
 		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
 $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)

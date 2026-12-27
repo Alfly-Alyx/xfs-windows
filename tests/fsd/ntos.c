@@ -375,7 +375,8 @@ static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 	ULONG			n = d->DataSetRangesLength / sizeof(*r);
 	ULONGLONG		end, at, len;
 
-	check(d->Size == sizeof(*d) && d->Action == DeviceDsmAction_Trim && n, "TRIM mal forme");
+	check(d->Size == sizeof(*d) && d->Action == DeviceDsmAction_Trim &&
+	      (d->Flags & DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED) && n, "TRIM mal forme");
 	memset(junk, 0xDB, sizeof(junk));
 	for (; n; n--, r++) {
 		end = r->StartingOffset + r->LengthInBytes;
@@ -1045,6 +1046,7 @@ VOID NTAPI my_IoRemoveShareAccess(PFILE_OBJECT f, PSHARE_ACCESS x)
 }
 PEPROCESS NTAPI my_IoGetCurrentProcess(VOID) { return NULL; }
 PEPROCESS NTAPI my_IoGetRequestorProcess(PIRP i) { (void)i; return NULL; }
+NTSTATUS NTAPI my_SeLocateProcessImageName(PEPROCESS p, PUNICODE_STRING *n) { (void)p; (void)n; return STATUS_NOT_SUPPORTED; }
 VOID NTAPI my_ProbeForWrite(PVOID p, SIZE_T l, ULONG a) { (void)p; (void)l; (void)a; }
 ULONG __cdecl my_DbgPrintEx(ULONG id, ULONG level, PCSTR fmt, ...)
 {
@@ -1119,7 +1121,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlIsNtstatusExpected), S(FsRtlNotifyInitializeSync), S(FsRtlNotifyUninitializeSync),
 	S(FsRtlNotifyFullChangeDirectory), S(FsRtlNotifyCleanup), S(FsRtlNotifyVolumeEvent),
 	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
-	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess),
+	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName),
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues),

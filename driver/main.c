@@ -224,5 +224,6 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	IoRegisterShutdownNotification(global.device);
 	IoRegisterFileSystem(global.device);
 	automount_start();
+	trace("loaded", 0);
 	return STATUS_SUCCESS;
 }

@@ -78,9 +78,16 @@ the last non-zero code is returned.
 ## Check and repair
 
 `uxfs.dll` exports `ChkdskEx`, which runs `xfs_repair` on the volume in a separate process.
-The interface is provisional. It first checks that the volume is XFS, and never writes to
-another one. The chkdsk of Windows sees an XFS disk as RAW and loads `uraw.dll`, not this
-DLL; XFS for Windows does not install, change or remove `uraw.dll`.
+It first checks that the volume is XFS, and never writes to another one. The chkdsk of Windows
+sees an XFS disk as RAW and loads `uraw.dll`; a future version of VolFormat provides one, which
+finds this DLL with the `Checkers\XFS` key written by setup. XFS for Windows does not install,
+change or remove `uraw.dll`.
+
+## Links
+
+Symbolic links, junctions, hard links and shortcuts work as on NTFS. `mklink /J` and
+`mklink /H` only accept a volume called NTFS: the driver gives this name to `cmd.exe`, and
+XFS to all other programs. `fsutil hardlink list` does not work.
 
 ## Tools for image files
 
@@ -144,7 +151,7 @@ These tests do not replace a trial on Windows 10 or 11.
   original files.
 - `core/`: access to an XFS volume, used by the driver; `driver/`: the Windows part.
 - `replay/`: `xfs_replay` and the layer between this code and libxfs.
-- `third_party/volformat`: VolFormat interface (MIT), unmodified.
+- `third_party/volformat`: VolFormat interfaces (MIT), unmodified.
 - `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
 - `win/`: Windows adaptation layer.
 

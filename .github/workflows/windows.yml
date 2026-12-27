@@ -16,4 +16,5 @@ jobs:
       - run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
           df -h /
-      - run: sudo -E bash tests/vm/run.sh
+      # branch ci/court: a short test, with a trace of the driver
+      - run: sudo -E env COURT=${{ github.ref_name == 'ci/court' && '1' || '' }} bash tests/vm/run.sh

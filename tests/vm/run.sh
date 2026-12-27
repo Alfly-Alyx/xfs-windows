@@ -10,14 +10,16 @@ W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/x"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update >/dev/null
 apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk parted qemu-system-x86 qemu-utils \
-	ntfs-3g xfsprogs socat imagemagick python3 attr >/dev/null || exit 1
+	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 attr >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
 df -h / /mnt; free -g | head -2; nproc
 
 # --- driver and installer, with a test signature
-make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+# COURT=1: only what is written and the restart, with a trace of the driver
+make -j"$(nproc)" ${COURT:+TRACE=1} driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
 cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"
+[ -z "${COURT:-}" ] || touch "$W/t/court"
 
 # --- XFS disks, each one in an MBR partition
 T=$W; . "$top/tests/fill.sh"
@@ -78,7 +80,7 @@ windows()	# mount (monter) or unmount (demonter) the Windows partition on $W/m, 
 			--export type=fuse,id=e,node-name=q,mountpoint="$W/win.raw",writable=on --daemonize --pidfile "$W/qsd.pid" || return 1
 		L=$(losetup -fP --show "$W/win.raw"); partprobe "$L"; sleep 1
 		P=$(lsblk -bnro NAME,SIZE "$L"p* | sort -k2 -n | tail -1 | cut -d' ' -f1)
-		ntfs-3g -o remove_hiberfile "/dev/$P" "$W/m"
+		ntfs-3g -o remove_hiberfile "/dev/$P" "$W/m" || ntfs-3g -o ro "/dev/$P" "$W/m"
 	else
 		sync; umount "$W/m"; losetup -d "$L"; sleep 2; kill "$(cat "$W/qsd.pid")"
 		while kill -0 "$(cat "$W/qsd.pid" 2>/dev/null)" 2>/dev/null; do sleep 1; done
@@ -106,12 +108,14 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 	-device nvme,drive=d2,serial=SECTEUR4K,logical_block_size=4096,physical_block_size=4096 \
 	-drive if=none,id=d4,format=raw,file="$W/ECRIRE.raw",cache=unsafe,discard=unmap -device ide-hd,bus=ahci.2,drive=d4,serial=ECRIRE,rotation_rate=7200 \
 	-device qemu-xhci -blockdev driver=qcow2,node-name=d3,file.driver=file,file.filename="$W/USB.qcow2" \
-	-nic none -vga std -display none -serial "file:$out/serie.log" -monitor "unix:$W/mon,server,nowait" -rtc base=utc &
+	-nic none -vga std -display none -serial "file:$out/serie.log" -monitor "unix:$W/mon,server,nowait" -rtc base=utc \
+	-debugcon "file:$out/trace.log" &
 Q=$!
 asked() { grep -c "HOTE $1" "$out/serie.log" 2>/dev/null; }
 plugged=0 unplugged=0
 # The Windows log is shown as it comes: it remains if the job is cut off.
 tail --pid=$Q -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' &
+set +x
 size=0 last=$SECONDS begin=$SECONDS
 while [ $((SECONDS - begin)) -lt 1700 ]; do
 	n=$(stat -c %s "$out/serie.log" 2>/dev/null); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
@@ -123,10 +127,10 @@ while [ $((SECONDS - begin)) -lt 1700 ]; do
 	if [ "$(asked arracher)" -gt $unplugged ]; then unplugged=$((unplugged + 1)); mon "device_del u3"; fi
 done
 if kill -0 $Q 2>/dev/null; then
-	mon "screendump $W/s.ppm"; sleep 1; convert "$W/s.ppm" "$out/ecran-fin.png"; mon quit; sleep 3; kill -9 $Q 2>/dev/null
+	mon "screendump $W/s.ppm"; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit; sleep 3; kill -9 $Q 2>/dev/null
 fi
-set +x
 echo "==== fin de Windows, $((SECONDS - begin)) s"
+[ -z "${COURT:-}" ] || { echo "==== trace du driver"; tail -c 6000 "$out/trace.log"; echo; }
 
 # --- results left on the Windows disk
 windows monter && { cp -r "$W/m/t/out/." "$out/"; cp "$W"/m/Windows/Minidump/*.dmp "$out/" 2>/dev/null; windows demonter; }
@@ -148,6 +152,7 @@ for n in ECRIRE USB; do
 done
 for n in ARBRE DEBRANCHE SECTEUR4K USB ECRIRE; do
 	f=$out/$n.txt
+	[ -z "${COURT:-}" ] || [ $n = ECRIRE ] || continue
 	if [ ! -f "$f" ]; then echo "ECHEC  $n : pas de resultat"; fail=1; continue; fi
 	LC_ALL=C sort "$f" >"$f.trie"
 	# absolute links and junctions do not have the same text on both sides
