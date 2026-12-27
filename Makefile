@@ -40,18 +40,26 @@ DLL_WIN_SRC := win/src/win_posix.c win/src/win_platform.c \
 
 # Rejeu du journal : code de Linux 6.6 et couche qui le relie a libxfs
 L	:= third_party/linux/fs/xfs
-REPLAY_SRC := $(wildcard replay/*.c) $(wildcard $(L)/*.c)
+REPLAY_SRC := $(wildcard replay/*.c) $(filter-out %/xfs_dir2_readdir.c,$(wildcard $(L)/*.c))
+
+# Coeur de lecture du driver, essaye d'abord dans un programme ordinaire
+CORE_SRC := core/xfs_core.c core/readdir.c
 
 obj = $(patsubst %.c,$(B)/obj/%.o,$(1))
 
 all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/xfs_replay.exe $(B)/open_test.exe \
-	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe
+	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe $(B)/core_dump.exe
 
 $(B)/mkfs.xfs.exe: $(call obj,$(MKFS_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_repair.exe: $(call obj,$(REPAIR_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_replay.exe: $(call obj,$(REPLAY_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(call obj,$(REPLAY_SRC)): CPPFLAGS := -Ireplay -Ireplay/include -I$(L)/libxfs \
 	$(CPPFLAGS) -include replay/include/kernel_shim.h
+$(call obj,$(CORE_SRC)): CPPFLAGS := -Icore -Ireplay -Ireplay/include $(CPPFLAGS)
+$(B)/core_dump.exe: $(call obj,$(CORE_SRC) $(WIN_SRC)) $(B)/obj/tests/core_dump.o $(B)/libxfs.a
+$(B)/obj/tests/core_dump.o: tests/core_dump.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Icore -Iwin/include -c -o $@ $<
 $(B)/open_test.exe: $(call obj,tests/open_test.c $(WIN_SRC)) $(B)/libxfs.a
 %.exe:
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)

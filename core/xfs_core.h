@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Lecture d'un volume XFS avec libxfs. Le meme code sert dans le driver et,
+ * pour les essais, dans un programme ordinaire (tests/core_dump.c).
+ *
+ * L'appelant garantit qu'une seule fonction s'execute a la fois, sauf
+ * mention contraire. Les erreurs sont negatives ; xc_error() les classe.
+ */
+#ifndef OPENXFS_CORE_H
+#define OPENXFS_CORE_H
+
+#include <stdint.h>
+
+#define XC_NAME_MAX	255	/* octets, sans zero final */
+#define XC_LINK_MAX	1024
+#define XC_HOLE		(-1LL)
+
+enum xc_error {
+	XC_OK,
+	XC_NOT_XFS,		/* un autre systeme de fichiers, ou aucun */
+	XC_DIRTY,		/* journal a rejouer */
+	XC_UNSUPPORTED,
+	XC_CORRUPT,
+	XC_IO,
+	XC_NO_MEMORY,
+	XC_NOT_FOUND,
+	XC_INVALID,
+};
+enum xc_error xc_error(int error);
+
+struct xc_vol;
+struct xc_inode;
+
+struct xc_info {
+	uint8_t		uuid[16];
+	char		label[13];
+	uint32_t	block_size;
+	uint32_t	sector_size;
+	uint64_t	total_blocks;
+	uint64_t	free_blocks;
+	uint64_t	root_ino;
+};
+
+struct xc_time {
+	int64_t		sec;		/* depuis 1970, UTC */
+	uint32_t	nsec;
+};
+
+struct xc_stat {
+	uint64_t	ino;
+	uint32_t	mode;		/* valeurs de Linux */
+	uint32_t	nlink;
+	uint32_t	uid, gid;
+	uint64_t	size;
+	uint64_t	allocated;	/* octets occupes, attributs compris */
+	struct xc_time	atime, mtime, ctime;
+	struct xc_time	crtime;		/* nul en v4 */
+};
+
+#define XC_IFMT		0170000
+#define XC_IFREG	0100000
+#define XC_IFDIR	0040000
+#define XC_IFLNK	0120000
+
+/* Une seule fois par chargement : libxfs garde des listes statiques. */
+int xc_init(void);
+void xc_exit(void);
+
+/* fd : descripteur accepte par win_pread() */
+int xc_mount(int fd, uint64_t size, struct xc_vol **volp);
+void xc_umount(struct xc_vol *vol);
+void xc_get_info(struct xc_vol *vol, struct xc_info *info);
+
+int xc_iget(struct xc_vol *vol, uint64_t ino, struct xc_inode **ipp);
+void xc_iput(struct xc_inode *ip);
+void xc_getattr(struct xc_inode *ip, struct xc_stat *st);
+
+/*
+ * Position sur le volume de l'octet `off` du fichier, ou XC_HOLE si cette
+ * partie se lit comme des zeros. *len : longueur contigue, de 1 a len.
+ */
+int xc_map(struct xc_inode *ip, uint64_t off, uint64_t *len, int64_t *disk);
+
+int xc_lookup(struct xc_inode *dir, const char *name, unsigned int len,
+		uint64_t *ino);
+
+/*
+ * Appelle emit() pour chaque entree a partir de *pos, "." et ".." compris.
+ * Si emit() renvoie 0, l'entree n'est pas consommee et xc_readdir() rend la
+ * main. *pos vaut 0 au debut ; *eof est mis a 1 apres la derniere entree.
+ */
+typedef int (*xc_emit_t)(void *ctx, const char *name, unsigned int len,
+		uint64_t ino, uint64_t pos);
+int xc_readdir(struct xc_inode *dir, uint64_t *pos, int *eof, xc_emit_t emit,
+		void *ctx);
+
+/* buf : XC_LINK_MAX + 1 octets, termine par un zero */
+int xc_readlink(struct xc_inode *ip, char *buf);
+
+#endif
