@@ -1,90 +1,89 @@
-# openXFS, étape 1 : le cœur XFS de Linux compilé pour Windows
+[Français](README.fr.md)
 
-`mkfs.xfs.exe` (formatage) et `xfs_repair.exe` (vérification et réparation) sont
-compilés pour Windows x64 à partir de xfsprogs 6.6.0. `xfs_replay.exe` rejoue le
-journal d'un volume coupé sans démontage, avec le code du noyau Linux 6.6. Tout s'exécute en espace
-utilisateur : aucun driver n'est installé.
+# openXFS: XFS for Windows
 
-## Limites
+`mkfs.xfs.exe` (formatting) and `xfs_repair.exe` (check and repair) are built for
+Windows x64 from xfsprogs 6.6.0. `xfs_replay.exe` replays the journal of a volume that
+was cut off without being unmounted, with the code of the Linux 6.6 kernel. Everything
+runs in user space: no driver is installed. The kernel driver is being developed on the
+`driver` branch. It has never been loaded in a real Windows: do not install it.
 
-- Seuls des **fichiers image** sont acceptés. Tout disque, volume ou périphérique
-  Windows est refusé (`win/src/win_image.c`).
-- `xfs_repair` refuse une image dont le journal n'est pas vide : lancer d'abord
-  `xfs_replay`. L'option `-L` de `xfs_repair` **efface** le journal, donc les
-  dernières opérations qu'il contient.
-- `xfs_replay` travaille directement sur l'image : **en faire une copie avant**. S'il
-  est interrompu pendant la dernière phase (opérations inachevées, fichiers
-  supprimés), l'image peut rester incohérente. Un driver journalisera cette phase,
-  comme Linux.
-- `xfs_replay` refuse, avant d'écrire : le format v4, les quotas, la section temps
-  réel, le journal externe et les attributs étendus journalisés.
-- `mkfs.xfs -p` n'accepte que des identifiants numériques d'utilisateur et de groupe.
+## Limits
 
-- `xfsfmt.dll` est la seule partie qui écrit sur un vrai volume : celui que
-  VolFormat lui désigne, après confirmation. Elle n'ouvre rien d'autre.
+- Only **image files** are accepted. Any Windows disk, volume or device is refused
+  (`win/src/win_image.c`).
+- `xfs_repair` refuses an image whose journal is not empty: run `xfs_replay` first.
+  The `-L` option of `xfs_repair` **erases** the journal, and with it the last
+  operations it holds.
+- `xfs_replay` works directly on the image: **make a copy first**. If it is
+  interrupted during its last phase (unfinished operations, deleted files), the image
+  can be left inconsistent. A driver will journal this phase, as Linux does.
+- `xfs_replay` refuses, before writing anything: the v4 format, quotas, the realtime
+  section, an external journal and logged extended attributes.
+- `mkfs.xfs -p` only accepts numeric user and group identifiers.
+- `xfsfmt.dll` is the only part that writes to a real volume: the one VolFormat gives
+  it, after confirmation. It opens nothing else.
 
-## Formatage de disques avec VolFormat
+## Formatting disks with VolFormat
 
-[VolFormat](https://github.com/Alfly-Alyx/VolFormat) est l'utilitaire de formatage.
-`openXFS-setup.exe` y ajoute XFS (`xfsfmt.dll` et une clé de registre). Si VolFormat
-manque, `get_volformat.exe` télécharge la version 1.0 depuis GitHub, vérifie son
-empreinte SHA-256 et l'installe sans fenêtre. L'entrée XFS n'est ajoutée qu'une
-fois VolFormat présent : s'il ne peut pas être installé (sans connexion par exemple),
-openXFS s'installe quand même, sans entrée XFS ; il suffit de relancer l'installation
-plus tard. `/S` installe openXFS sans fenêtre.
+[VolFormat](https://github.com/Alfly-Alyx/VolFormat) is the formatting tool.
+`openXFS-setup.exe` adds XFS to it (`xfsfmt.dll` and a registry key). If VolFormat is
+missing, `get_volformat.exe` downloads version 1.0 from GitHub, checks its SHA-256 hash
+and installs it silently. The XFS entry is only added once VolFormat is present: if it
+can't be installed (no connection, for instance), openXFS is still installed, without
+the XFS entry; run the installer again later. `/S` installs openXFS silently.
 
-- Volume de 300 Mio au minimum, étiquette de 12 octets au plus.
-- Blocs proposés : 1024, 2048 et 4096 octets (4096 par défaut). Linux ne monte les
-  blocs plus grands qu'à partir de la version 6.12.
-- Le superbloc est écrit en dernier : un formatage interrompu laisse un volume non
-  formaté, jamais un volume XFS incomplet.
+- Volumes of at least 300 MiB, labels of at most 12 bytes.
+- Block sizes offered: 1024, 2048 and 4096 bytes (4096 by default). Linux only mounts
+  larger blocks since version 6.12.
+- The superblock is written last: an interrupted format leaves an unformatted volume,
+  never an incomplete XFS volume.
 
-## Utilisation
+## Usage
 
-    fsutil file createnew essai.img 1073741824
-    mkfs.xfs.exe essai.img
-    xfs_repair.exe -n essai.img
+    fsutil file createnew test.img 1073741824
+    mkfs.xfs.exe test.img
+    xfs_repair.exe -n test.img
 
-    xfs_replay.exe -n copie.img     (indique si le journal doit être rejoué)
-    xfs_replay.exe copie.img
+    xfs_replay.exe -n copy.img      (tells whether the journal must be replayed)
+    xfs_replay.exe copy.img
 
-`essai-windows.cmd` crée et vérifie une image dans `%TEMP%`, puis rejoue le journal
-de `journal-a-rejouer.img`, une image coupée en pleine écriture sous Linux.
+`essai-windows.cmd` creates and checks an image in `%TEMP%`, then replays the journal of
+`journal-a-rejouer.img`, an image cut off in the middle of writes on Linux.
 
-## Compilation
+## Building
 
-    make            # Linux, paquet gcc-mingw-w64-x86-64-posix
-    make setup      # programme d'installation, paquet nsis
-    make CROSS=     # Windows, MSYS2 MINGW64 (prévu, non essayé)
+    make            # Linux, gcc-mingw-w64-x86-64-posix package
+    make setup      # installer, nsis package
+    make CROSS=     # Windows, MSYS2 MINGW64 (planned, not tried)
 
 ## Tests
 
-`tests/run.sh`, en root sous Linux avec xfsprogs, wine et le module xfs. Les images
-produites sont comparées à celles du mkfs Linux, relues par `xfs_repair` et montées
-par le noyau Linux.
+`tests/run.sh`, as root on Linux with xfsprogs, wine and the xfs module. The images are
+compared with those of the Linux mkfs, read by `xfs_repair` and mounted by the Linux
+kernel.
 
-`tests/journal.sh` provoque des arrêts brutaux sous Linux pendant une charge aléatoire
-(`tests/journal_workload.py`), puis compare le rejeu de `xfs_replay` à celui du noyau :
-noms, contenus, attributs, dates, taille occupée, espace libre et avis de `xfs_repair`.
-Chaque cas est repris avec la dernière écriture du journal abîmée. `SEED=n` change la
-charge.
+`tests/journal.sh` causes sudden stops on Linux during a random workload
+(`tests/journal_workload.py`), then compares the replay of `xfs_replay` with that of the
+kernel: names, contents, attributes, dates, space used, free space and the verdict of
+`xfs_repair`. Each case is repeated with the last journal write damaged. `SEED=n` changes
+the workload.
 
-`tests/volformat.sh` appelle `xfsfmt.dll` comme VolFormat, sur des volumes simulés par
-des fichiers image : formatage, anciens contenus, refus, annulations et pannes.
+`tests/volformat.sh` calls `xfsfmt.dll` as VolFormat does, on volumes simulated by image
+files: formatting, previous contents, refusals, cancellations and failures.
 
-Wine n'est pas Windows : ces tests ne remplacent pas un essai
-sur Windows 10 ou 11.
+Wine is not Windows: these tests do not replace a trial on Windows 10 or 11.
 
-## Contenu
+## Contents
 
-- `third_party/xfsprogs` : xfsprogs 6.6.0. Le premier commit contient la version
-  d'origine, `git log -p` montre donc toutes les modifications.
-- `third_party/inih` : inih 55 (BSD 3 clauses).
-- `third_party/linux` : code de rejeu de Linux 6.6 ; même principe, les commits
-  « Import » contiennent les fichiers d'origine.
-- `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
-- `third_party/volformat` : interface de VolFormat (MIT), sans modification.
-- `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
-- `win/` : couche d'adaptation Windows.
+- `third_party/xfsprogs`: xfsprogs 6.6.0. The first commit holds the original version, so
+  `git log -p` shows every change.
+- `third_party/inih`: inih 55 (3-clause BSD).
+- `third_party/linux`: replay code of Linux 6.6; likewise, the "Import" commits hold the
+  original files.
+- `replay/`: `xfs_replay` and the layer between this code and libxfs.
+- `third_party/volformat`: VolFormat interface (MIT), unmodified.
+- `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
+- `win/`: Windows adaptation layer.
 
-Licence : GPL-2.0 (voir `third_party/xfsprogs/LICENSES`).
+License: GPL-2.0 (see `LICENSE`).
