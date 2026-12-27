@@ -16,7 +16,8 @@
 #define VOLFORMAT_VERSION	L"1.0"
 #endif
 #ifndef VOLFORMAT_SHA256
-#define VOLFORMAT_SHA256	""	/* a remplir a la publication de VolFormat */
+#define VOLFORMAT_SHA256 \
+	"69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
 #endif
 #ifndef VOLFORMAT_URL
 #define VOLFORMAT_URL	L"https://github.com/Alfly-Alyx/VolFormat/releases/download/v" \
