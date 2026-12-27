@@ -251,7 +251,7 @@ can_write(struct vcb *vcb, const UCHAR *super)
 	if (global.read_only || block < vcb->sector || sector < vcb->sector)
 		return FALSE;
 	/* like FAT: another error does not mean that the disk is protected */
-	status = disk_ioctl(vcb->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0);
+	status = vol_ioctl(vcb, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0);
 	trace("writable", status);
 	return status != STATUS_MEDIA_WRITE_PROTECTED;
 }
@@ -264,7 +264,7 @@ can_vanish(struct vcb *vcb)
 
 	if (vcb->target->Characteristics & FILE_REMOVABLE_MEDIA)
 		return TRUE;
-	return NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0,
+	return NT_SUCCESS(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0,
 				     &info, sizeof(info))) &&
 	       (info.MediaRemovable || info.MediaHotplug || info.DeviceHotplug);
 }
@@ -322,6 +322,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->size = length.Length.QuadPart;
 	vcb->super = super;
 	ExInitializeResourceLite(&vcb->lock);
+	ExInitializeRundownProtection(&vcb->disk_use);
 	InitializeListHead(&vcb->fcbs);
 	InitializeListHead(&vcb->notify);
 	InitializeListHead(&vcb->link);
@@ -551,7 +552,7 @@ same_disk(struct vcb *vcb)
 
 	if (!now)
 		return FALSE;
-	if (NT_SUCCESS(disk_read(vcb->target, vcb->sector, now, vcb->sector, 0)))
+	if (NT_SUCCESS(vol_read(vcb, vcb->sector, now, vcb->sector, 0)))
 		same = RtlCompareMemory(now, vcb->super, vcb->sector) == vcb->sector;
 	ExFreePoolWithTag(now, TAG_FSD);
 	if (same)
@@ -879,10 +880,12 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case IRP_MN_REMOVE_DEVICE:
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		vcb->opens++;
+		vcb->flags |= VCB_LOST;		/* there is nowhere left to write */
 		ExReleaseResourceLite(&vcb->lock);
 		status = send_and_wait(vcb->target, irp);
+		/* after this, the drivers below can be unloaded at any time */
+		ExWaitForRundownProtectionRelease(&vcb->disk_use);
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		vcb->flags |= VCB_LOST;		/* there is nowhere left to write */
 		dismount(vcb);
 		ExReleaseResourceLite(&vcb->lock);
 		release_vcb(vcb);

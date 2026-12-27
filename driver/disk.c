@@ -151,6 +151,50 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 	return status;
 }
 
+/*
+ * Requests to the disk of a mounted volume. When the disk leaves, fsd_pnp() refuses new ones
+ * and waits for the end of the others: the drivers of the disk are unloaded right after.
+ */
+#define FOR_VOLUME(call)						\
+	NTSTATUS	status;						\
+									\
+	if (!ExAcquireRundownProtection(&vcb->disk_use))		\
+		return STATUS_NO_SUCH_DEVICE;				\
+	status = call;							\
+	ExReleaseRundownProtection(&vcb->disk_use);			\
+	return status
+
+NTSTATUS
+vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
+{
+	FOR_VOLUME(disk_read(vcb->target, sector, buf, len, off));
+}
+
+NTSTATUS
+vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
+	ULONG_PTR *done)
+{
+	FOR_VOLUME(disk_mdl(vcb->target, major, mdl, skip, len, off, done));
+}
+
+NTSTATUS
+vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG out_len)
+{
+	FOR_VOLUME(disk_ioctl(vcb->target, code, in, in_len, out, out_len));
+}
+
+NTSTATUS
+vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
+{
+	FOR_VOLUME(disk_write(vcb->target, buf, len, off));
+}
+
+NTSTATUS
+vol_flush(struct vcb *vcb)
+{
+	FOR_VOLUME(disk_flush(vcb->target));
+}
+
 /* The I/O manager frees irp->MdlAddress at the end of the request. */
 NTSTATUS
 lock_user_buffer(PIRP irp, ULONG len, LOCK_OPERATION op)

@@ -31,13 +31,13 @@ read_blocks(struct fcb *fcb, PIRP irp, PUCHAR to, ULONGLONG off, ULONG want, ULO
 		disk = e->disk + (off + at - e->off);
 		whole = ((ULONG)run + mask) & ~mask;
 		if (!((disk | at) & mask) && whole <= len - at) {
-			status = disk_mdl(vcb->target, IRP_MJ_READ, irp->MdlAddress,
+			status = vol_mdl(vcb, IRP_MJ_READ, irp->MdlAddress,
 					  at, whole, disk, NULL);
 		} else {
 			tmp = ExAllocatePoolWithTag(NonPagedPoolNx, (SIZE_T)run, TAG_FSD);
 			if (!tmp)
 				return STATUS_INSUFFICIENT_RESOURCES;
-			status = disk_read(vcb->target, vcb->sector, tmp, (ULONG)run, disk);
+			status = vol_read(vcb, vcb->sector, tmp, (ULONG)run, disk);
 			if (NT_SUCCESS(status))
 				RtlCopyMemory(to + at, tmp, (SIZE_T)run);
 			ExFreePoolWithTag(tmp, TAG_FSD);
@@ -122,7 +122,7 @@ read_volume(struct vcb *vcb, PIRP irp, ULONGLONG off, ULONG len)
 	status = lock_user_buffer(irp, len, IoWriteAccess);
 	if (!NT_SUCCESS(status))
 		return status;
-	return disk_mdl(vcb->target, IRP_MJ_READ, irp->MdlAddress, 0, len, off,
+	return vol_mdl(vcb, IRP_MJ_READ, irp->MdlAddress, 0, len, off,
 			&irp->IoStatus.Information);
 }
 

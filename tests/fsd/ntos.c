@@ -1074,6 +1074,11 @@ NTSTATUS NTAPI my_PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o,
 NTSTATUS NTAPI my_ZwClose(HANDLE h) { (void)h; return STATUS_SUCCESS; }
 NTSTATUS NTAPI my_IoRegisterShutdownNotification(PDEVICE_OBJECT d) { (void)d; return STATUS_SUCCESS; }
 NTSTATUS NTAPI my_RtlQueryRegistryValues(ULONG r, PCWSTR p, PVOID t, PVOID c, PVOID e) { (void)r; (void)p; (void)t; (void)c; (void)e; return STATUS_OBJECT_NAME_NOT_FOUND; }
+/* Count: twice the users, and 1 once closed, like Windows */
+VOID FASTCALL my_ExInitializeRundownProtection(PEX_RUNDOWN_REF r) { r->Count = 0; }
+BOOLEAN FASTCALL my_ExAcquireRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count & 1) return FALSE; r->Count += 2; return TRUE; }
+VOID FASTCALL my_ExReleaseRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count < 2) fatal("rundown non pris"); r->Count -= 2; }
+VOID FASTCALL my_ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF r) { if (r->Count > 1) fatal("attente d'un transfert sans fin"); r->Count = 1; }
 VOID FASTCALL my_ExAcquireFastMutex(PFAST_MUTEX m) { if (m->Contention == 77) fatal("mutex deja pris"); m->Contention = 77; }
 VOID FASTCALL my_ExReleaseFastMutex(PFAST_MUTEX m) { if (m->Contention != 77) fatal("mutex non pris"); m->Contention = 0; }
 NTSTATUS NTAPI my_IoVolumeDeviceToDosName(PVOID d, PUNICODE_STRING n)
@@ -1125,6 +1130,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues),
+	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),
 	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),

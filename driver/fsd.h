@@ -116,6 +116,7 @@ struct dirindex;
 struct vcb {				/* extension of the volume device */
 	struct fcb	volume;			/* open of the volume itself */
 	PDEVICE_OBJECT	device, target;
+	EX_RUNDOWN_REF	disk_use;		/* transfers in progress; see vol_read() */
 	PVPB		vpb, spare_vpb;
 	ERESOURCE	lock;
 	ULONG		flags;
@@ -175,6 +176,14 @@ NTSTATUS disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOI
 		ULONG out_len);
 NTSTATUS disk_write(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS disk_flush(PDEVICE_OBJECT dev);
+/* The same for the disk of a volume: STATUS_NO_SUCH_DEVICE once it has left. */
+NTSTATUS vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off);
+NTSTATUS vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
+		 ULONGLONG off, ULONG_PTR *done);
+NTSTATUS vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out,
+		   ULONG out_len);
+NTSTATUS vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
+NTSTATUS vol_flush(struct vcb *vcb);
 NTSTATUS lock_user_buffer(PIRP irp, ULONG len, LOCK_OPERATION op);
 
 /* names.c */

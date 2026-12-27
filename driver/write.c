@@ -18,7 +18,7 @@ read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off)
 {
 	struct vcb	*vcb = ctx;
 
-	return !NT_SUCCESS(disk_read(vcb->target, vcb->sector, buf, len, off));
+	return !NT_SUCCESS(vol_read(vcb, vcb->sector, buf, len, off));
 }
 
 int
@@ -29,9 +29,9 @@ write_for_core(void *ctx, const void *buf, uint32_t len, uint64_t off)
 
 	if (vcb->flags & VCB_LOST)
 		return 1;
-	status = disk_write(vcb->target, (PVOID)buf, len, off);
+	status = vol_write(vcb, (PVOID)buf, len, off);
 	if (status == STATUS_VERIFY_REQUIRED && same_disk(vcb))
-		status = disk_write(vcb->target, (PVOID)buf, len, off);
+		status = vol_write(vcb, (PVOID)buf, len, off);
 	if (NT_SUCCESS(status) && !off)
 		RtlCopyMemory(vcb->super, buf, min(len, vcb->sector));
 	return !NT_SUCCESS(status);
@@ -42,7 +42,7 @@ flush_for_core(void *ctx)
 {
 	struct vcb	*vcb = ctx;
 
-	return (vcb->flags & VCB_LOST) || !NT_SUCCESS(disk_flush(vcb->target));
+	return (vcb->flags & VCB_LOST) || !NT_SUCCESS(vol_flush(vcb));
 }
 
 /* --- Keeping the FCBs up to date --- */
@@ -141,7 +141,7 @@ read_old(struct fcb *fcb, PUCHAR to, ULONGLONG off, ULONG len)
 			break;
 		run = (ULONG)min(e->off + e->len - off, len);
 		if (e->disk >= 0) {
-			status = disk_read(vcb->target, vcb->sector, to, run,
+			status = vol_read(vcb, vcb->sector, to, run,
 					   e->disk + (off - e->off));
 			if (!NT_SUCCESS(status))
 				return status;
@@ -319,11 +319,11 @@ overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 			return STATUS_NO_SUCH_DEVICE;
 		e = find_extent(fcb, off + at);
 		run = (ULONG)min(e->off + e->len - (off + at), min(len - at, CHUNK));
-		status = disk_mdl(vcb->target, IRP_MJ_WRITE, mdl, at, run,
+		status = vol_mdl(vcb, IRP_MJ_WRITE, mdl, at, run,
 				  e->disk + (off + at - e->off), NULL);
 		if (status == STATUS_VERIFY_REQUIRED &&
 		    NT_SUCCESS(core_run(do_same_disk, &job)) && job.same)
-			status = disk_mdl(vcb->target, IRP_MJ_WRITE, mdl, at, run,
+			status = vol_mdl(vcb, IRP_MJ_WRITE, mdl, at, run,
 					  e->disk + (off + at - e->off), NULL);
 	}
 	return status;
@@ -752,7 +752,7 @@ write_volume(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_SUCCESS;
 	status = lock_user_buffer(irp, len, IoReadAccess);
 	if (NT_SUCCESS(status))
-		status = disk_mdl(vcb->target, IRP_MJ_WRITE, irp->MdlAddress, 0, len, off,
+		status = vol_mdl(vcb, IRP_MJ_WRITE, irp->MdlAddress, 0, len, off,
 				  &irp->IoStatus.Information);
 	if (NT_SUCCESS(status) && (file->Flags & FO_SYNCHRONOUS_IO))
 		file->CurrentByteOffset.QuadPart = off + irp->IoStatus.Information;
@@ -843,7 +843,7 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
 	if (NT_SUCCESS(status) && to_disk && !(vcb->flags & (VCB_LOST | VCB_DISMOUNTED)))
-		status = disk_flush(vcb->target);
+		status = vol_flush(vcb);
 	return status;
 }
 
@@ -859,7 +859,7 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (dev == global.device || !(fcb = FCB(sp->FileObject)))
 		return STATUS_SUCCESS;
 	if (fcb->kind == FCB_VOLUME && (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)))
-		return disk_flush(vcb->target);		/* after a format */
+		return vol_flush(vcb);		/* after a format */
 	if (!vcb->writable)
 		return STATUS_SUCCESS;
 	status = check_volume(vcb);

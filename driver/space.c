@@ -47,7 +47,7 @@ send_trim(struct vcb *vcb, struct trim_batch *b)
 	b->in.head.DataSetRangesOffset = FIELD_OFFSET(struct trim_batch, in.ranges) -
 					 FIELD_OFFSET(struct trim_batch, in);
 	b->in.head.DataSetRangesLength = b->nr * sizeof(b->in.ranges[0]);
-	b->status = disk_ioctl(vcb->target, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, &b->in,
+	b->status = vol_ioctl(vcb, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, &b->in,
 			       b->in.head.DataSetRangesOffset +
 			       b->in.head.DataSetRangesLength, NULL, 0);
 	if (NT_SUCCESS(b->status))
