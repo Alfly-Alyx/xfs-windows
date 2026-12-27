@@ -20,6 +20,24 @@ utilisateur : aucun driver n'est installé.
   réel, le journal externe et les attributs étendus journalisés.
 - `mkfs.xfs -p` n'accepte que des identifiants numériques d'utilisateur et de groupe.
 
+- `xfsfmt.dll` est la seule partie qui écrit sur un vrai volume : celui que
+  VolFormat lui désigne, après confirmation. Elle n'ouvre rien d'autre.
+
+## Formatage de disques avec VolFormat
+
+[VolFormat](https://github.com/Alfly-Alyx/VolFormat) est l'utilitaire de formatage.
+`openXFS-setup.exe` y ajoute XFS (`xfsfmt.dll` et une clé de registre). Si VolFormat
+manque, `get_volformat.exe` télécharge la version 1.0 depuis GitHub, vérifie son
+empreinte SHA-256 et l'installe sans fenêtre. Sans connexion, openXFS s'installe quand
+même ; il suffit de relancer l'installation plus tard. `/S` installe openXFS sans
+fenêtre.
+
+- Volume de 300 Mio au minimum, étiquette de 12 octets au plus.
+- Blocs proposés : 1024, 2048 et 4096 octets (4096 par défaut). Linux ne monte les
+  blocs plus grands qu'à partir de la version 6.12.
+- Le superbloc est écrit en dernier : un formatage interrompu laisse un volume non
+  formaté, jamais un volume XFS incomplet.
+
 ## Utilisation
 
     fsutil file createnew essai.img 1073741824
@@ -35,6 +53,7 @@ de `journal-a-rejouer.img`, une image coupée en pleine écriture sous Linux.
 ## Compilation
 
     make            # Linux, paquet gcc-mingw-w64-x86-64-posix
+    make setup      # programme d'installation, paquet nsis
     make CROSS=     # Windows, MSYS2 MINGW64 (prévu, non essayé)
 
 ## Tests
@@ -49,6 +68,9 @@ noms, contenus, attributs, dates, taille occupée, espace libre et avis de `xfs_
 Chaque cas est repris avec la dernière écriture du journal abîmée. `SEED=n` change la
 charge.
 
+`tests/volformat.sh` appelle `xfsfmt.dll` comme VolFormat, sur des volumes simulés par
+des fichiers image : formatage, anciens contenus, refus, annulations et pannes.
+
 Wine n'est pas Windows : ces tests ne remplacent pas un essai
 sur Windows 10 ou 11.
 
@@ -60,6 +82,8 @@ sur Windows 10 ou 11.
 - `third_party/linux` : code de rejeu de Linux 6.6 ; même principe, les commits
   « Import » contiennent les fichiers d'origine.
 - `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
+- `third_party/volformat` : interface de VolFormat (MIT), sans modification.
+- `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
 - `win/` : couche d'adaptation Windows.
 
 Licence : GPL-2.0 (voir `third_party/xfsprogs/LICENSES`).
