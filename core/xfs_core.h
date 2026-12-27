@@ -25,6 +25,11 @@ enum xc_error {
 	XC_NO_MEMORY,
 	XC_NOT_FOUND,
 	XC_INVALID,
+	XC_NO_SPACE,
+	XC_EXISTS,
+	XC_NOT_EMPTY,
+	XC_READ_ONLY,
+	XC_TOO_BIG,
 };
 enum xc_error xc_error(int error);
 
@@ -55,6 +60,7 @@ struct xc_stat {
 	uint64_t	allocated;	/* octets occupes, attributs compris */
 	struct xc_time	atime, mtime, ctime;
 	struct xc_time	crtime;		/* nul en v4 */
+	int		shared;		/* blocs peut-etre communs a un autre fichier */
 };
 
 #define XC_IFMT		0170000
@@ -135,7 +141,9 @@ int xc_rename(struct xc_inode *from, const char *name, unsigned int len,
 /*
  * Donner des blocs a cette partie du fichier, dont l'appelant ecrit aussitot
  * tout le contenu (xc_map() dit ou), avant tout autre appel de modification.
- * La taille grandit si besoin.
+ * La taille grandit si besoin. Des blocs partages avec un autre fichier sont
+ * remplaces par des neufs : l'appelant lit d'abord ce qu'il veut en garder.
+ * Ni xc_allocate() ni xc_truncate() ne touchent aux dates : voir xc_setattr().
  */
 int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len);
 int xc_truncate(struct xc_inode *ip, uint64_t size);

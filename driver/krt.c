@@ -7,6 +7,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+NTKERNELAPI VOID NTAPI KeQuerySystemTimePrecise(PLARGE_INTEGER time);
+
 #define TAG_CORE	'cSFX'
 
 struct block {
@@ -116,17 +118,35 @@ long long lseek64(int fd, long long off, int whence)
 	UNREFERENCED_PARAMETER(fd); UNREFERENCED_PARAMETER(off); UNREFERENCED_PARAMETER(whence);
 	return -1;
 }
-static long long no_time(long long *t) { if (t) *t = 0; return 0; }
-long long (*__imp__time64)(long long *) = no_time;
+static LONGLONG unix_time(LONGLONG *rest)	/* secondes ; rest : 100 ns */
+{
+	LARGE_INTEGER	now;
+
+	KeQuerySystemTimePrecise(&now);
+	*rest = now.QuadPart % 10000000;
+	return now.QuadPart / 10000000 - 11644473600LL;
+}
+static long long get_time(long long *t)
+{
+	LONGLONG	rest, now = unix_time(&rest);
+
+	if (t)
+		*t = now;
+	return now;
+}
+long long (*__imp__time64)(long long *) = get_time;
 static void *no_localtime(const long long *t) { UNREFERENCED_PARAMETER(t); return NULL; }
 void *(*__imp__localtime64)(const long long *) = no_localtime;
 char *asctime(const void *t) { UNREFERENCED_PARAMETER(t); return ""; }
 
-/* Le rejeu ne date que des inodes qu'il libere, et seulement en memoire. */
 int mingw_gettimeofday(void *tv, void *tz)
 {
+	LONG		*out = tv;		/* struct timeval de Windows */
+	LONGLONG	rest;
+
 	UNREFERENCED_PARAMETER(tz);
-	RtlZeroMemory(tv, 2 * sizeof(LONG));	/* struct timeval de Windows */
+	out[0] = (LONG)unix_time(&rest);
+	out[1] = (LONG)(rest / 10);
 	return 0;
 }
 

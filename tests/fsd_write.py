@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""Ecritures par openxfs.sys (tests/fsd/write.c), verifiees par Linux.
+
+fsd_write.py ops graine nombre secteur >operations
+fsd_write.py check image operations journal-de-fsd_test
+fsd_write.py cut base trace operations dossier graine essais
+
+check : l'arbre lu par Linux est celui du modele, xfs_repair ne trouve rien.
+cut : le disque tel qu'une coupure l'aurait laisse. Ce qui a ete enregistre
+(« commit ») et que rien n'a touche depuis doit etre la, intact.
+"""
+import hashlib
+import os
+import random
+import stat
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from journal_cut import read_trace, run  # noqa: E402
+
+DIR = "dossier"
+PATTERN = b"".join(bytes([i]) * 509 for i in range(256))
+
+
+def pattern(off, n, seed):
+    start = (seed * 509 + off) % len(PATTERN)
+    return (PATTERN * ((start + n) // len(PATTERN) + 1))[start:start + n]
+
+
+class Model:
+    def __init__(self):
+        self.t = {}         # chemin : DIR, ("lien", cible pour Linux, genre) ou numero
+        self.f = {}         # numero : [contenu, attributs, date]
+        self.n = 0
+        self.line = 0
+
+    def drop(self, p):
+        v = self.t.pop(p)
+        if isinstance(v, int) and v not in self.t.values():
+            del self.f[v]
+
+    def new(self, p):
+        self.n += 1
+        self.t[p] = self.n
+        self.f[self.n] = [bytearray(), 0, None]
+
+    def write(self, p, off, n, seed):
+        f = self.f[self.t[p]]
+        if n and len(f[0]) < off + n:
+            f[0].extend(bytes(off + n - len(f[0])))
+        f[0][off:off + n] = pattern(off, n, seed)
+        f[2] = None
+
+    def apply(self, line):
+        """Rend les chemins touches."""
+        self.line += 1
+        op, *a = line.split()
+        t = self.t
+        if op == "mkdir":
+            t[a[0]] = DIR
+        elif op == "create":
+            self.new(a[0])
+        elif op == "write":
+            if a[0] not in t:
+                self.new(a[0])
+            self.write(a[0], int(a[1]), int(a[2]), int(a[3]))
+        elif op == "append":
+            self.write(a[0], int(a[1]), int(a[2]), int(a[3]))
+        elif op == "truncate":
+            f = self.f[t[a[0]]]
+            size = int(a[1])
+            if size != len(f[0]):
+                f[2] = None
+            del f[0][size:]
+            f[0].extend(bytes(size - len(f[0])))
+        elif op == "replace":
+            f = self.f[t[a[0]]]
+            f[0], f[1], f[2] = bytearray(), 0, None
+            self.write(a[0], 0, int(a[1]), int(a[2]))
+        elif op == "rm":
+            self.drop(a[0])
+        elif op == "mv":
+            if a[1] in t and a[0] != a[1]:
+                self.drop(a[1])
+            for p in [p for p in t if p == a[0] or p.startswith(a[0] + "/")]:
+                t[a[1] + p[len(a[0]):]] = t.pop(p)
+            return [a[0], a[1]]
+        elif op == "link":
+            t[a[1]] = t[a[0]]
+            return a[:2]
+        elif op == "symlink":
+            target = a[0]
+            if target.lower().startswith("x:"):
+                target = target[2:]
+            t[a[1]] = ("lien", target, a[2])
+            return [a[1]]
+        elif op == "unlink":
+            kind = t[a[0]][2]
+            self.t[a[0]] = DIR
+            if kind == "f":
+                self.new(a[0])
+        elif op == "attr":
+            f = self.f[t[a[0]]]
+            f[1], f[2] = int(a[1], 16), self.line
+        elif op in ("hash", "sync", "commit", "remount", "lock"):
+            return []
+        return a[:1]
+
+
+def make_ops(seed, count, sector):
+    r = random.Random(seed)
+    m, n = Model(), 0
+
+    def out(*a):
+        line = " ".join(map(str, a))
+        print(line)
+        m.apply(line)
+
+    def path():
+        nonlocal n
+        n += 1
+        d = r.choice([""] + [p for p, v in m.t.items() if v == DIR])
+        if d.count("/") > 6:
+            d = ""
+        return (d + "/" if d else "") + r.choice(("f", "Fichier-", "z.")) + str(n) + "x" * r.choice((0, 0, 3, 40, 200))
+
+    def ro(p):
+        return m.f[m.t[p]][1] & 1
+
+    def under(q, p):
+        return q == p or q.startswith(p + "/")
+
+    for i in range(count):
+        k = r.random()
+        files = [p for p, v in m.t.items() if isinstance(v, int)]
+        rw = [p for p in files if not ro(p)]
+        links = [p for p, v in m.t.items() if isinstance(v, tuple)]
+        dirs = [p for p, v in m.t.items() if v == DIR]
+        if k < .10 or len(rw) < 3:
+            out("create", path())
+        elif k < .15 and len(dirs) < 40:
+            out("mkdir", path())
+        elif k < .45:
+            p = r.choice(rw + [path()])
+            size = len(m.f[m.t[p]][0]) if p in m.t else 0
+            mode = r.choice("ccccddt")
+            off = r.choice((0, size, size, r.randrange(size + 1), size + r.randrange(200000)))
+            length = r.choice((1, 100, 511, 4096, 5000, 65536, 70001, 300000, 1500000 if size < 3000000 else 9))
+            if mode == "d":
+                off, length = off // sector * sector, (length + sector - 1) // sector * sector
+            out("write", p, off, length, r.randrange(256), mode)
+        elif k < .49:
+            p = r.choice(rw)
+            out("append", p, len(m.f[m.t[p]][0]), r.choice((1, 80, 3000, 100000)), r.randrange(256))
+        elif k < .56:
+            p = r.choice(rw)
+            size = len(m.f[m.t[p]][0])
+            out("truncate", p, r.choice((0, r.randrange(size + 1), size + r.randrange(100000), size + 10_000_000 if size < 100 else size)))
+        elif k < .59:
+            # Windows refuse de remplacer un fichier cache ou systeme sans le dire
+            p = r.choice(rw)
+            if m.f[m.t[p]][1] & 6:
+                continue
+            out("replace", p, r.choice((0, 10, 9000, 200000)), r.randrange(256))
+        elif k < .69:
+            p = r.choice(rw + links)
+            out("rm", p, r.choice("dch"))
+        elif k < .75:
+            p = r.choice(files + links)
+            q = r.choice([p for p in rw + links if not (p in m.t and False)]) if r.random() < .3 else path()
+            if r.random() < .15 and "/" not in p:
+                q = p.swapcase()
+            if q == p or m.t.get(q) == m.t[p] and not isinstance(m.t[p], tuple):
+                continue
+            out("mv", p, q)
+        elif k < .78 and dirs:
+            p, q = r.choice(dirs), path()
+            if not under(q, p):
+                out("mv", p, q)
+        elif k < .81:
+            out("link", r.choice(files), path())
+        elif k < .85:
+            kind = r.choice("fdj")
+            target = "X:/a/b" if kind == "j" else r.choice(("a", "../b/c", "/d/e", "x:/Program/f", "e/" * r.randrange(1, 60) + "z"))
+            if kind == "j" and r.random() < .3:
+                target = "D:/ailleurs"
+            out("symlink", target, path(), kind)
+        elif k < .86 and links:
+            out("unlink", r.choice(links))
+        elif k < .89:
+            out("attr", r.choice(files), "%x" % r.choice((0x80, 1, 2, 3, 6, 0x20, 0x80)))
+        elif k < .91:
+            free = [d for d in dirs if not any(x.startswith(d + "/") for x in m.t)]
+            if free:
+                out("rm", r.choice(free), r.choice("dc"))
+        elif k < .95:
+            out("hash", r.choice(files))
+        elif k < .96:
+            out("sync", r.choice(rw))
+        elif k < .985:
+            out("commit")
+        elif k < .993:
+            out("remount")
+        else:
+            out("lock")
+        if r.random() < .01:        # rafale dans un seul dossier, puis nettoyage
+            d = r.choice([""] + [d for d in dirs if m.t.get(d) == DIR])
+            made = []
+            for j in range(r.choice((30, 300))):
+                n += 1
+                made.append((d + "/" if d else "") + f"serie-{n}")
+                out("create", made[-1])
+            for p in made[::2]:
+                out("rm", p, "d")
+    out("commit")
+
+
+def sha(b):
+    return hashlib.sha1(b).hexdigest()
+
+
+def read_tree(top):
+    res = {}
+    for d, ds, fs in os.walk(top):
+        rel = os.path.relpath(d, top)
+        rel = "" if rel == "." else rel + "/"
+        for x in ds + fs:
+            p = os.path.join(d, x)
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                res[rel + x] = ("lien", os.readlink(p))
+            elif stat.S_ISDIR(st.st_mode):
+                res[rel + x] = DIR
+            else:
+                with open(p, "rb") as f:
+                    b = f.read()
+                try:
+                    dos = int(os.getxattr(p, "user.DOSATTRIB"), 16)
+                except OSError:
+                    dos = 0
+                res[rel + x] = (st.st_ino, st.st_nlink, len(b), sha(b), dos | (not st.st_mode & 0o222), st.st_mtime_ns)
+    return res
+
+
+def differences(m, tree, paths, links=True):
+    out = []
+    inos = {}
+    for p in paths:
+        v, w = m.t[p], tree.get(p)
+        if w is None:
+            out.append(f"{p} : absent")
+        elif v == DIR:
+            if w != DIR:
+                out.append(f"{p} : {w} au lieu d'un dossier")
+        elif isinstance(v, tuple):
+            if w != v[:2]:
+                out.append(f"{p} : {w} au lieu de {v}")
+        elif w == DIR or w[0] == "lien":
+            out.append(f"{p} : {w} au lieu d'un fichier")
+        else:
+            data, dos, date = m.f[v]
+            if w[2] != len(data) or w[3] != sha(data):
+                out.append(f"{p} : contenu ({w[2]} octets au lieu de {len(data)})")
+            if w[4] != dos & 7:
+                out.append(f"{p} : attributs {w[4]} au lieu de {dos & 7}")
+            if date and w[5] != (978307200 + date) * 10**9 + 123450000:
+                out.append(f"{p} : date {w[5]}")
+            if links and (w[1] != sum(x == v for x in m.t.values()) or inos.setdefault(v, w[0]) != w[0]):
+                out.append(f"{p} : {w[1]} noms")
+    return out
+
+
+def repair(img):
+    x = run("xfs_repair", "-n", img)
+    return [l for l in x.stdout.splitlines() if "Phase" not in l and " - " not in l][:8] if x.returncode else []
+
+
+def check(img, opsfile, log):
+    ops = open(opsfile).read().splitlines()
+    seen = {int(f[1]): f[2:] for f in (l.split() for l in open(log)) if f and f[0] == "H"}
+    m, bad = Model(), []
+    for i, line in enumerate(ops, 1):
+        m.apply(line)
+        if line.startswith("hash"):
+            v = m.t[line.split()[1]]
+            want = [str(len(m.f[v][0])), str(sum(x == v for x in m.t.values())), sha(m.f[v][0])]
+            if seen.get(i) != want:
+                bad.append(f"ligne {i}, relecture : {seen.get(i)} au lieu de {want}")
+    bad += repair(img)
+    mnt = img + ".mnt"
+    os.makedirs(mnt, exist_ok=True)
+    x = run("mount", "-o", "loop,ro,norecovery,nouuid", img, mnt)
+    if x.returncode:
+        bad.append("montage : " + x.stdout)
+    else:
+        tree = read_tree(mnt)
+        run("umount", mnt)
+        bad += [f"{p} : en trop" for p in tree if p not in m.t]
+        bad += differences(m, tree, m.t)
+    print("\n".join(bad[:12]) or f"{len(ops)} operations, {len(m.t)} noms, {len(seen)} relectures")
+    return bool(bad)
+
+
+def cut(base, trace, opsfile, work, seed, tries):
+    r = random.Random(seed)
+    trace = read_trace(trace)
+    ops = open(opsfile).read().splitlines()
+    log = run("xfs_db", "-r", "-c", "sb 0", "-c", "p sectsize", base).stdout
+    sector = int(log.split(" = ")[1])
+    img, mnt = work + "/coupe.img", work + "/mnt"
+    os.makedirs(mnt, exist_ok=True)
+    places = [i for i, e in enumerate(trace) if e[0] in b"WF"]
+    cuts = sorted(r.choice(places) + 1 for _ in range(tries))
+    subprocess.check_call(["cp", "--sparse=always", base, work + "/cumul.img"])
+    cumul, done = open(work + "/cumul.img", "r+b", 0), 0
+    m, kept, bad = Model(), 0, 0
+    for c in cuts:
+        last = max((i for i in range(c) if trace[i][0] == b"F"), default=-1) + 1
+        for k, off, data in trace[done:last]:
+            if k == b"W":
+                os.pwrite(cumul.fileno(), data, off)
+        done = max(done, last)
+        subprocess.check_call(["cp", "--sparse=always", work + "/cumul.img", img])
+        keep = r.choice((0, .5, .9, 1))
+        with open(img, "r+b", 0) as f:
+            for k, off, data in trace[last:c]:
+                for at in range(0, len(data), sector) if k == b"W" else ():
+                    if r.random() < keep:
+                        os.pwrite(f.fileno(), data[at:at + sector], off + at)
+        low = max((e[1] for e in trace[:c] if e[0] == b"C"), default=0)
+        high = min(max((e[1] for e in trace[:c] if e[0] in b"CO"), default=0) + 1, len(ops))
+        while m.line < low:
+            m.apply(ops[m.line])
+        touched = set()
+        later = Model()
+        later.__dict__.update(t=dict(m.t), f={k: [bytearray(v[0]), *v[1:]] for k, v in m.f.items()}, n=m.n, line=m.line)
+        for i in range(low, high):
+            inodes = [later.t.get(p) for p in ops[i].split()[1:3]]
+            ps = later.apply(ops[i])
+            touched.update(ps)
+            touched.update(p for p, v in m.t.items() if isinstance(v, int) and v in inodes)
+        safe = [p for p in m.t if not any(p == q or p.startswith(q + "/") for q in touched)]
+        x = run("mount", "-o", "loop,nouuid", img, mnt)
+        if x.returncode:
+            wrong = ["montage : " + x.stdout]
+        else:
+            tree = read_tree(mnt)
+            run("umount", mnt)
+            wrong = differences(m, tree, safe, False) + repair(img)
+        kept += len(safe)
+        if wrong:
+            bad += 1
+            os.rename(img, f"{work}/echec{c}.img")
+            print(f"ECHEC coupure {c}/{len(trace)}, operations {low} a {high}, {keep:.0%} conserve\n   " + "\n   ".join(wrong[:8]))
+            if bad > 3:
+                break
+    print(f"{tries} coupures, {kept} noms enregistres verifies, {bad} echecs")
+    return bad
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "ops":
+        make_ops(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
+    elif sys.argv[1] == "check":
+        sys.exit(check(*sys.argv[2:5]))
+    else:
+        sys.exit(1 if cut(*sys.argv[2:6], int(sys.argv[6]), int(sys.argv[7])) else 0)

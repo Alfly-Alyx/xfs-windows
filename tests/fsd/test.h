@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Requetes communes aux essais. */
+#ifndef TEST_H
+#define TEST_H
+
+#include "ntos.h"
+
+int	sscanf(const char *, const char *, ...);
+
+/* Ouvert comme par le gestionnaire d'E/S. */
+struct open {
+	FILE_OBJECT	file;
+	PVPB		vpb;
+	ULONG_PTR	info;
+	WCHAR		*reparse;	/* nouveau chemin complet */
+};
+
+NTSTATUS mount(void);
+NTSTATUS open_at(struct open *o, struct open *from, const WCHAR *path, ULONG chars, ACCESS_MASK access, ULONG share, ULONG disposition, ULONG options, UCHAR sl);
+void close(struct open *o);
+NTSTATUS read_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOOLEAN direct, ULONG *got);
+NTSTATUS query(struct open *o, int class, PVOID buf, ULONG len, ULONG *got);
+NTSTATUS list(struct open *o, int class, const WCHAR *pattern, UCHAR flags, PVOID buf, ULONG len, ULONG *got);
+NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *got);
+NTSTATUS pnp(UCHAR minor);
+void check_clean(const char *when);
+
+void write_test(const char *ops);		/* write.c */
+
+#endif

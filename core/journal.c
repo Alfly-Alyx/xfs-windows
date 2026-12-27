@@ -532,7 +532,8 @@ write_batch(
 		for (l = j->table[i]; l && !w.error; l = l->next)
 			if (l->dirty)
 				put_buffer(&w, l, data);
-	if (j->old_tail) {
+	/* Le contenu des nouveaux blocs doit etre acquis avant leur emplacement. */
+	if (j->old_tail || j->fresh) {
 		write_record(&w);
 		if (!w.error)
 			w.error = flush_log(&w);
@@ -564,6 +565,7 @@ write_batch(
 	j->nr_dirty = 0;
 	j->dirty_bytes = 0;
 	j->freed = false;
+	j->fresh = false;
 	return xc_disk_sync(j->fd);
 }
 

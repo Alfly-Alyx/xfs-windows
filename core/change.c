@@ -7,6 +7,8 @@
 #include "replay.h"
 #include "disk.h"
 #include "vol.h"
+#include "xfs_refcount.h"
+#include "xfs_refcount_btree.h"
 
 /* ili_lock_flags non nul : la transaction ne garde pas l'inode apres sa fin. */
 #define LOCKED	1
@@ -377,6 +379,54 @@ out:
 	return error;
 }
 
+/*
+ * Les blocs de cette partie du fichier sont-ils partages ? *len est reduit a une
+ * partie qui l'est, ou ne l'est pas, tout entiere.
+ */
+static int
+is_shared(
+	struct xfs_trans	*tp,
+	struct xfs_inode	*ip,
+	xfs_fileoff_t		first,
+	xfs_filblks_t		*len,
+	bool			*shared)
+{
+	struct xfs_mount	*mp = ip->i_mount;
+	struct xfs_bmbt_irec	map;
+	struct xfs_btree_cur	*cur;
+	struct xfs_perag	*pag;
+	struct xfs_buf		*agbp;
+	xfs_agblock_t		start, found;
+	xfs_extlen_t		count;
+	int			nr = 1, error;
+
+	*shared = false;
+	error = libxfs_bmapi_read(ip, first, *len, &map, &nr, 0);
+	if (error)
+		return error;
+	if (nr != 1 || map.br_startoff != first || !map.br_blockcount)
+		return -EFSCORRUPTED;
+	*len = map.br_blockcount;
+	if (map.br_startblock == HOLESTARTBLOCK)
+		return 0;
+	start = XFS_FSB_TO_AGBNO(mp, map.br_startblock);
+	pag = libxfs_perag_get(mp, XFS_FSB_TO_AGNO(mp, map.br_startblock));
+	error = libxfs_alloc_read_agf(pag, tp, 0, &agbp);
+	if (!error) {
+		cur = libxfs_refcountbt_init_cursor(mp, tp, agbp, pag);
+		error = xfs_refcount_find_shared(cur, start, *len, &found, &count,
+				false);
+		libxfs_btree_del_cursor(cur, error);
+		libxfs_trans_brelse(tp, agbp);
+	}
+	libxfs_perag_put(pag);
+	if (error || found == NULLAGBLOCK)
+		return error;
+	*shared = found == start;
+	*len = *shared ? count : found - start;
+	return 0;
+}
+
 static NOINLINE int
 do_allocate(
 	struct xc_inode		*xip,
@@ -389,6 +439,8 @@ do_allocate(
 	struct xfs_bmbt_irec	map;
 	struct xfs_trans	*tp;
 	xfs_fileoff_t		first, end;
+	xfs_filblks_t		count;
+	bool			shared;
 	int			nr, error;
 
 	if (!S_ISREG(VFS_I(ip)->i_mode))
@@ -396,8 +448,6 @@ do_allocate(
 	if (!len || off + len < off ||
 	    off + len > XFS_FSB_TO_B(mp, (uint64_t)XFS_MAX_FILEOFF))
 		return -EFBIG;
-	if (xfs_is_reflink_inode(ip))
-		return -EOPNOTSUPP;	/* il faudrait copier les blocs partages */
 
 	/*
 	 * L'appelant ecrit dans ces blocs avant que le lot soit journalise. S'ils
@@ -413,14 +463,28 @@ do_allocate(
 	end = XFS_B_TO_FSB(mp, off + len);
 	while (first < end) {
 		error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_write,
-				XFS_DIOSTRAT_SPACE_RES(mp, end - first), 0, 0, &tp);
+				XFS_DIOSTRAT_SPACE_RES(mp, end - first) +
+				(xfs_is_reflink_inode(ip) ?
+				 XFS_EXTENTADD_SPACE_RES(mp, XFS_DATA_FORK) : 0),
+				0, 0, &tp);
 		if (error)
 			return error;
 		libxfs_trans_ijoin(tp, ip, 0);
+		count = min_t(xfs_filblks_t, end - first, XFS_MAX_BMBT_EXTLEN);
+		error = 0;
+		if (xfs_is_reflink_inode(ip)) {
+			error = is_shared(tp, ip, first, &count, &shared);
+			/* l'autre fichier garde ces blocs ; en prendre d'autres */
+			if (!error && shared)
+				error = libxfs_bunmapi(tp, ip, first, count, 0,
+						1, &nr);
+			if (!error && shared && !nr)
+				error = -EFSCORRUPTED;
+		}
 		nr = 1;
-		error = libxfs_bmapi_write(tp, ip, first,
-				min_t(xfs_filblks_t, end - first,
-				      XFS_MAX_BMBT_EXTLEN), 0, 0, &map, &nr);
+		if (!error)
+			error = libxfs_bmapi_write(tp, ip, first, count, 0, 0,
+					&map, &nr);
 		if (!error && nr == 0)
 			error = -ENOSPC;
 		if (error)
@@ -428,12 +492,12 @@ do_allocate(
 		first = map.br_startoff + map.br_blockcount;
 		if (first >= end && off + len > (uint64_t)ip->i_disk_size)
 			ip->i_disk_size = off + len;
-		libxfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
 		libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 		error = done(vol, true, libxfs_trans_commit(tp));
 		if (error)
 			return error;
 	}
+	vol->journal.fresh = true;
 	return 0;	/* pas de lot ici : le contenu n'est pas encore ecrit */
 }
 
@@ -458,7 +522,6 @@ do_truncate(
 		return error;
 	libxfs_trans_ijoin(tp, ip, 0);
 	ip->i_disk_size = size;
-	libxfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
 	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 	error = replay_itruncate(&tp, ip, XFS_DATA_FORK, XFS_B_TO_FSB(mp, size));
 	if (error)

@@ -9,6 +9,8 @@
 #define STACK	0x11800		/* pile agrandie : KERNEL_LARGE_STACK_SIZE - 2 Kio */
 
 static HANDLE	image;
+static int	writable;
+static FILE	*trace, *lines;
 
 /*
  * Chaque bloc finit contre une page interdite : tout debordement arrete l'essai.
@@ -30,7 +32,8 @@ int host_disk_open(const char *path, uint64_t *size)
 
 	if (image)
 		CloseHandle(image);
-	image = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	image = CreateFileA(path, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ,
+			    NULL, OPEN_EXISTING, 0, NULL);
 	if (image == INVALID_HANDLE_VALUE || !GetFileSizeEx(image, &n))
 		return -1;
 	*size = n.QuadPart;
@@ -43,6 +46,43 @@ int host_disk_read(void *buf, uint32_t len, uint64_t off)
 	DWORD		n;
 
 	return !ReadFile(image, buf, len, &n, &at) || n != len;
+}
+
+void host_trace(char type, uint64_t off, const void *data, uint32_t len)
+{
+	if (!trace)
+		return;
+	fputc(type, trace);
+	fwrite(&off, 8, 1, trace);
+	fwrite(&len, 4, 1, trace);
+	fwrite(data, 1, len, trace);
+}
+
+int host_disk_write(const void *buf, uint32_t len, uint64_t off)
+{
+	OVERLAPPED	at = { .Offset = (DWORD)off, .OffsetHigh = off >> 32 };
+	DWORD		n;
+
+	host_trace('W', off, buf, len);
+	return !WriteFile(image, buf, len, &n, &at) || n != len;
+}
+
+void host_disk_writable(const char *path)
+{
+	writable = 1;
+	if (path && !trace) {
+		trace = fopen(path, "wb");
+		setvbuf(trace, NULL, _IOFBF, 1 << 20);
+	}
+}
+
+char *host_line(const char *path)
+{
+	static char	line[9000];
+
+	if (!lines)
+		lines = fopen(path, "r");
+	return lines ? fgets(line, sizeof(line), lines) : NULL;
 }
 
 struct scopes {
@@ -149,7 +189,7 @@ void *host_load_driver(const char *path)
 }
 
 /* Une vraie pile de la taille de celle du noyau, pour mesurer ce qui en sert. */
-static void	*main_fiber, *kernel_fiber;
+static void	*main_fiber, *kernel_fiber, *thread_fiber, *caller;
 static void	(*job_fn)(void *);
 static void	*job_arg;
 static BYTE	*stack_low;
@@ -160,7 +200,7 @@ static VOID CALLBACK kernel_loop(PVOID unused)
 	(void)unused;
 	for (;;) {
 		job_fn(job_arg);
-		SwitchToFiber(main_fiber);
+		SwitchToFiber(caller);
 	}
 }
 
@@ -168,8 +208,9 @@ void host_on_kernel_stack(void (*fn)(void *), void *arg)
 {
 	BYTE	here, *p;
 
-	if (!main_fiber) {
+	if (!main_fiber)
 		main_fiber = ConvertThreadToFiber(NULL);
+	if (!kernel_fiber) {
 		kernel_fiber = CreateFiberEx(0x40000, 0x40000, 0, kernel_loop, NULL);
 	}
 	if (GetCurrentFiber() == kernel_fiber) {	/* deja dessus */
@@ -178,6 +219,7 @@ void host_on_kernel_stack(void (*fn)(void *), void *arg)
 	}
 	job_fn = fn;
 	job_arg = arg;
+	caller = GetCurrentFiber();
 	SwitchToFiber(kernel_fiber);
 	(void)here;
 	/* haut de la pile dans le contexte de la fibre : champ StackBase */
@@ -192,6 +234,41 @@ void host_on_kernel_stack(void (*fn)(void *), void *arg)
 		if ((size_t)(top - p) > stack_used)
 			stack_used = top - p;
 	}
+}
+
+static void	(*thread_fn)(void *);
+static void	*thread_arg;
+
+static VOID CALLBACK thread_start(PVOID unused)
+{
+	(void)unused;
+	thread_fn(thread_arg);
+	host_exit(9);
+}
+
+void host_thread(void (*fn)(void *), void *arg)
+{
+	thread_fn = fn;
+	thread_arg = arg;
+}
+
+void host_thread_run(void)
+{
+	if (!main_fiber)
+		main_fiber = ConvertThreadToFiber(NULL);
+	if (!kernel_fiber)
+		kernel_fiber = CreateFiberEx(0x40000, 0x40000, 0, kernel_loop, NULL);
+	if (!thread_fiber)
+		thread_fiber = CreateFiberEx(0x40000, 0x40000, 0, thread_start, NULL);
+	SwitchToFiber(thread_fiber);
+}
+
+int host_thread_wait(void)
+{
+	if (!thread_fiber || GetCurrentFiber() != thread_fiber)
+		return 0;
+	SwitchToFiber(main_fiber);
+	return 1;
 }
 
 size_t host_stack_used(void)
@@ -245,4 +322,15 @@ int main(int argc, char **argv)
 
 	fflush(stdout);
 	return r;
+}
+
+long long host_time(void)
+{
+	ULARGE_INTEGER	t;
+	FILETIME	f;
+
+	GetSystemTimeAsFileTime(&f);
+	t.u.LowPart = f.dwLowDateTime;
+	t.u.HighPart = f.dwHighDateTime;
+	return t.QuadPart;
 }

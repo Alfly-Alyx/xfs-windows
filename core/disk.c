@@ -256,7 +256,7 @@ xc_disk_sync(
 	struct chunk		**list, *c;
 	uint8_t			*buf;
 	uint64_t		start = 0, pos;
-	uint32_t		used = 0, i, k, n = 0;
+	uint32_t		used = 0, i, k, n = 0, room;
 	int			error = 0;
 
 	if (!s)
@@ -264,7 +264,8 @@ xc_disk_sync(
 	if (!s->nr)
 		return 0;
 	list = malloc(s->nr * sizeof(*list));
-	buf = malloc(SYNC_CHUNKS * CHUNK_SIZE);
+	room = (s->nr < SYNC_CHUNKS ? s->nr : SYNC_CHUNKS) * CHUNK_SIZE;
+	buf = malloc(room);
 	if (!list || !buf) {
 		free(list);
 		free(buf);
@@ -280,7 +281,7 @@ xc_disk_sync(
 				continue;
 			pos = (list[i]->index << CHUNK_SHIFT) + k * SECTOR;
 			if (used && (pos != start + used ||
-				     used == SYNC_CHUNKS * CHUNK_SIZE)) {
+				     used == room)) {
 				error = xc_disk_write(fd, buf, used, start);
 				used = 0;
 			}

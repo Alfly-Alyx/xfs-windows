@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * fsd_test.exe openxfs.sys image ecrire operations trace [secteur] [externe]
+ *
+ * Execute les operations de tests/fsd_write.py avec les requetes qu'enverrait
+ * Windows. Entre elles, le cache ecrit une partie de ses pages quand il veut.
+ */
+#include "test.h"
+
+#define ANY	7		/* tous les partages */
+
+static UCHAR	data[4 << 20];
+static ULONG	line;
+
+/* Contenu : l'octet o du fichier vaut (graine + o / 509) & 255. */
+static void fill(ULONGLONG off, ULONG len, ULONG seed)
+{
+	ULONG	i;
+
+	for (i = 0; i < len; i++)
+		data[i] = (UCHAR)(seed + (off + i) / 509);
+}
+
+static NTSTATUS write_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOOLEAN direct)
+{
+	PIRP			irp = new_irp(IRP_MJ_WRITE, 0, &o->file);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS		s;
+
+	irp->UserBuffer = buf;
+	irp->Flags = direct ? IRP_NOCACHE : 0;
+	sp->Parameters.Write.Length = len;
+	sp->Parameters.Write.ByteOffset.QuadPart = off;
+	s = send(o->vpb->DeviceObject, irp);
+	check(!NT_SUCCESS(s) || irp->IoStatus.Information == len, "longueur ecrite");
+	free_irp(irp);
+	return s;
+}
+
+static NTSTATUS set(struct open *o, int class, PVOID buf, ULONG len, struct open *target, BOOLEAN replace)
+{
+	PIRP			irp = new_irp(IRP_MJ_SET_INFORMATION, 0, &o->file);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS		s;
+
+	irp->AssociatedIrp.SystemBuffer = buf;
+	sp->Parameters.SetFile.Length = len;
+	sp->Parameters.SetFile.FileInformationClass = class;
+	sp->Parameters.SetFile.FileObject = target ? &target->file : NULL;
+	sp->Parameters.SetFile.ReplaceIfExists = replace;
+	s = send(o->vpb->DeviceObject, irp);
+	free_irp(irp);
+	return s;
+}
+
+static NTSTATUS flush(struct open *o)
+{
+	PIRP		irp = new_irp(IRP_MJ_FLUSH_BUFFERS, 0, &o->file);
+	NTSTATUS	s = send(o->vpb->DeviceObject, irp);
+
+	free_irp(irp);
+	return s;
+}
+
+static NTSTATUS set_reparse(struct open *o, PVOID buf, ULONG len, ULONG code)
+{
+	PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &o->file);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS		s;
+
+	irp->AssociatedIrp.SystemBuffer = buf;
+	sp->Parameters.FileSystemControl.FsControlCode = code;
+	sp->Parameters.FileSystemControl.InputBufferLength = len;
+	s = send(o->vpb->DeviceObject, irp);
+	free_irp(irp);
+	return s;
+}
+
+/* « a/b » devient « \a\b » */
+static WCHAR *widen(const char *path, WCHAR *out)
+{
+	WCHAR	*w = out;
+
+	*w++ = L'\\';
+	for (; *path; path++)
+		*w++ = *path == '/' ? L'\\' : (WCHAR)(UCHAR)*path;
+	*w = 0;
+	return out;
+}
+
+static NTSTATUS open_as(struct open *o, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options)
+{
+	static WCHAR	w[5000];
+
+	widen(path, w);
+	return open_at(o, NULL, w, (ULONG)wcslen(w), access, ANY, disposition, options, 0);
+}
+
+static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, int class)
+{
+	static WCHAR	w[5000];
+	static union { FILE_RENAME_INFORMATION r; UCHAR room[11000]; } u;
+	struct open	o, dir;
+	NTSTATUS	s;
+	BOOLEAN		same;
+	const char	*a = strrchr(from, '/'), *b = strrchr(to, '/');
+
+	/* dans le meme dossier, Windows ne donne que le nouveau nom */
+	same = (a ? a - from : 0) == (b ? b - to : 0) && !memcmp(from, to, a ? a - from : 0);
+	s = open_as(&o, from, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+	if (!NT_SUCCESS(s))
+		return s;
+	widen(to, w);
+	if (same && rnd(2)) {
+		WCHAR	*name = wcsrchr(w, L'\\') + 1;
+
+		u.r.FileNameLength = (ULONG)wcslen(name) * 2;
+		memcpy(u.r.FileName, name, u.r.FileNameLength);
+		s = set(&o, class, &u, FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + u.r.FileNameLength, NULL, replace);
+	} else {
+		s = open_at(&dir, NULL, w, (ULONG)wcslen(w), FILE_ADD_FILE, ANY, FILE_OPEN, 0, SL_OPEN_TARGET_DIRECTORY);
+		if (NT_SUCCESS(s)) {
+			check(dir.info == FILE_EXISTS || dir.info == FILE_DOES_NOT_EXIST, "dossier d'arrivee");
+			u.r.FileNameLength = (ULONG)wcslen(w) * 2;
+			memcpy(u.r.FileName, w, u.r.FileNameLength);
+			s = set(&o, class, &u, FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + u.r.FileNameLength, &dir, replace);
+			close(&dir);
+		}
+	}
+	close(&o);
+	return s;
+}
+
+/* mode : d (demande), c (a la fermeture), h (une autre poignee reste ouverte) */
+static NTSTATUS delete_file(const char *path, char mode)
+{
+	FILE_DISPOSITION_INFORMATION	d = { TRUE };
+	struct open	o, other, third;
+	NTSTATUS	s;
+
+	if (mode == 'h') {
+		s = open_as(&other, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+		if (!NT_SUCCESS(s))
+			return s;
+	}
+	s = open_as(&o, path, DELETE, FILE_OPEN, FILE_OPEN_REPARSE_POINT | (mode == 'c' ? FILE_DELETE_ON_CLOSE : 0));
+	if (NT_SUCCESS(s) && mode != 'c')
+		s = set(&o, FileDispositionInformation, &d, sizeof(d), NULL, FALSE);
+	if (o.file.FsContext)
+		close(&o);
+	if (mode == 'h') {
+		check(open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT) ==
+		      STATUS_DELETE_PENDING, "fichier en cours de suppression");
+		close(&other);
+	}
+	if (NT_SUCCESS(s))
+		check(open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT) ==
+		      STATUS_OBJECT_NAME_NOT_FOUND, "fichier supprime");
+	return s;
+}
+
+/* kind : f ou d (lien vers un fichier, un dossier), j (jonction) */
+static NTSTATUS make_link(const char *target, const char *path, char kind)
+{
+	static union { REPARSE_DATA_BUFFER r; UCHAR room[17000]; } u, back;
+	struct open	o;
+	NTSTATUS	s;
+	WCHAR		*out;
+	ULONG		n = 0, i, head, print, got;
+	BOOLEAN		absolute = target[1] == ':';
+
+	memset(&u, 0, sizeof(u));
+	out = kind == 'j' ? u.r.MountPointReparseBuffer.PathBuffer : u.r.SymbolicLinkReparseBuffer.PathBuffer;
+	head = kind == 'j' ? 8 : 12;
+	if (absolute || kind == 'j')
+		memcpy(out, L"\\??\\", 8), n = 4;
+	for (i = 0; target[i]; i++)
+		out[n++] = target[i] == '/' ? L'\\' : (WCHAR)(UCHAR)target[i];
+	print = n + (kind == 'j');
+	for (i = 0; target[i]; i++)
+		out[print + i] = target[i] == '/' ? L'\\' : (WCHAR)(UCHAR)target[i];
+	u.r.ReparseTag = kind == 'j' ? IO_REPARSE_TAG_MOUNT_POINT : IO_REPARSE_TAG_SYMLINK;
+	u.r.SymbolicLinkReparseBuffer.SubstituteNameLength = (USHORT)(n * 2);
+	u.r.SymbolicLinkReparseBuffer.PrintNameOffset = (USHORT)(print * 2);
+	u.r.SymbolicLinkReparseBuffer.PrintNameLength = (USHORT)(i * 2);
+	if (kind != 'j')
+		u.r.SymbolicLinkReparseBuffer.Flags = !absolute;
+	u.r.ReparseDataLength = (USHORT)(head + (print + i + (kind == 'j')) * 2);
+
+	s = open_as(&o, path, FILE_WRITE_ATTRIBUTES | DELETE, FILE_CREATE, FILE_OPEN_REPARSE_POINT |
+		    (kind == 'f' ? FILE_NON_DIRECTORY_FILE : FILE_DIRECTORY_FILE));
+	if (!NT_SUCCESS(s))
+		return s;
+	s = set_reparse(&o, &u, 8 + u.r.ReparseDataLength, FSCTL_SET_REPARSE_POINT);
+	if (NT_SUCCESS(s) && rnd(2)) {		/* relu par la meme poignee, ou une autre */
+		close(&o);
+		s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+	}
+	if (NT_SUCCESS(s)) {
+		FILE_ATTRIBUTE_TAG_INFORMATION	t;
+
+		s = query(&o, FileAttributeTagInformation, &t, sizeof(t), &got);
+		check(NT_SUCCESS(s) && t.ReparseTag == u.r.ReparseTag && (t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+		      !(t.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == (kind == 'f'), "attributs du lien");
+		memset(&back, 0, sizeof(back));
+		s = fsctl(&o, FSCTL_GET_REPARSE_POINT, &back, sizeof(back), &got);
+		if (kind != 'j' && !absolute) {		/* « ./ » et « // » sont simplifies */
+			check(NT_SUCCESS(s) && back.r.ReparseTag == u.r.ReparseTag, "lien relu");
+		} else {
+			check(NT_SUCCESS(s) && got == 8u + u.r.ReparseDataLength && !memcmp(&back, &u, got),
+			      "lien relu a l'identique");
+		}
+	}
+	close(&o);
+	return s;
+}
+
+static NTSTATUS set_size(struct open *o, LONGLONG size)
+{
+	FILE_END_OF_FILE_INFORMATION	e = { .EndOfFile.QuadPart = size };
+
+	return set(o, FileEndOfFileInformation, &e, sizeof(e), NULL, FALSE);
+}
+
+static NTSTATUS digest(const char *path, BOOLEAN direct)
+{
+	FILE_STANDARD_INFORMATION	info;
+	struct open	o;
+	NTSTATUS	s;
+	LONGLONG	off = 0, size;
+	ULONG		got;
+	char		hex[41];
+
+	s = open_as(&o, path, FILE_READ_DATA, FILE_OPEN, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	s = query(&o, FileStandardInformation, &info, sizeof(info), &got);
+	size = info.EndOfFile.QuadPart;
+	host_sha1(0, NULL, 0, NULL);
+	while (NT_SUCCESS(s) && off < size) {
+		s = read_at(&o, data, direct ? 1 << 20 : 700001, off, direct, &got);
+		if (NT_SUCCESS(s))
+			host_sha1(1, data, got, NULL);
+		off += got;
+	}
+	host_sha1(2, NULL, 0, hex);
+	close(&o);
+	host_printf("H %u %lld %u %s\n", line, size, info.NumberOfLinks, hex);
+	return s;
+}
+
+static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
+{
+	unsigned long long	off, len;
+	ULONG		seed, access = FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE;
+	struct open	o;
+	NTSTATUS	s;
+	char		mode;
+
+	if (!strcmp(op, "create") || !strcmp(op, "mkdir")) {
+		s = open_as(&o, a, access, FILE_CREATE, *op == 'm' ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE);
+		if (NT_SUCCESS(s)) {
+			check(o.info == FILE_CREATED, "FILE_CREATED");
+			close(&o);
+		}
+	} else if (!strcmp(op, "write") && sscanf(text, "%*s %*s %llu %llu %lu %c", &off, &len, &seed, &mode) == 4) {
+		s = open_as(&o, a, access, FILE_OPEN_IF, mode == 't' ? FILE_WRITE_THROUGH : 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		if (mode == 't')
+			o.file.Flags |= FO_WRITE_THROUGH;
+		while (len && NT_SUCCESS(s)) {		/* en plusieurs fois */
+			ULONG	n = (ULONG)min(len, sizeof(data));
+
+			if (n > 70000 && rnd(2))
+				n = 65536;
+			fill(off, n, seed);
+			s = write_at(&o, data, n, off, mode == 'd');
+			off += n;
+			len -= n;
+		}
+		close(&o);
+	} else if (!strcmp(op, "append") && sscanf(text, "%*s %*s %llu %llu %lu", &off, &len, &seed) == 3) {
+		s = open_as(&o, a, FILE_APPEND_DATA, FILE_OPEN, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		fill(off, (ULONG)len, seed);
+		s = write_at(&o, data, (ULONG)len, -1, FALSE);
+		close(&o);
+	} else if (!strcmp(op, "truncate") && sscanf(text, "%*s %*s %llu", &off) == 1) {
+		s = open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0);
+		if (NT_SUCCESS(s)) {
+			s = set_size(&o, off);
+			close(&o);
+		}
+	} else if (!strcmp(op, "replace") && sscanf(text, "%*s %*s %llu %lu", &len, &seed) == 2) {
+		s = open_as(&o, a, FILE_WRITE_DATA, line & 1 ? FILE_OVERWRITE_IF : FILE_SUPERSEDE, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		check(o.info == (line & 1 ? FILE_OVERWRITTEN : FILE_SUPERSEDED), "FILE_OVERWRITTEN");
+		fill(0, (ULONG)len, seed);
+		if (len)
+			s = write_at(&o, data, (ULONG)len, 0, FALSE);
+		close(&o);
+	} else if (!strcmp(op, "rm")) {
+		s = delete_file(a, *b);
+	} else if (!strcmp(op, "mv")) {
+		s = rename_link(a, b, TRUE, FileRenameInformation);
+	} else if (!strcmp(op, "link")) {
+		s = rename_link(a, b, FALSE, FileLinkInformation);
+	} else if (!strcmp(op, "symlink") && sscanf(text, "%*s %*s %*s %c", &mode) == 1) {
+		s = make_link(a, b, mode);
+	} else if (!strcmp(op, "unlink")) {		/* un lien redevient un dossier vide */
+		static union { REPARSE_DATA_BUFFER r; UCHAR room[64]; } u;
+		FILE_ATTRIBUTE_TAG_INFORMATION	t;
+		ULONG	got;
+
+		s = open_as(&o, a, FILE_WRITE_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+		if (!NT_SUCCESS(s))
+			return s;
+		query(&o, FileAttributeTagInformation, &t, sizeof(t), &got);
+		u.r.ReparseTag = t.ReparseTag;
+		s = set_reparse(&o, &u, 8, FSCTL_DELETE_REPARSE_POINT);
+		close(&o);
+	} else if (!strcmp(op, "attr") && sscanf(text, "%*s %*s %lx", &seed) == 1) {
+		FILE_BASIC_INFORMATION	i = { .FileAttributes = seed };
+		ULONG	got;
+
+		/* 2001-01-01, plus tant de secondes */
+		i.LastWriteTime.QuadPart = 126227808000000000LL + line * 10000000LL + 1234500;
+		s = open_as(&o, a, FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0);
+		if (NT_SUCCESS(s)) {
+			s = set(&o, FileBasicInformation, &i, sizeof(i), NULL, FALSE);
+			close(&o);
+		}
+		if (NT_SUCCESS(s))
+			s = open_as(&o, a, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+		if (NT_SUCCESS(s)) {
+			LONGLONG	want = i.LastWriteTime.QuadPart;
+
+			s = query(&o, FileBasicInformation, &i, sizeof(i), &got);
+			check(i.LastWriteTime.QuadPart == want, "date de modification");
+			check((i.FileAttributes & 7) == (seed & 7), "attributs");
+			close(&o);
+		}
+	} else if (!strcmp(op, "sync")) {
+		s = open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0);
+		if (NT_SUCCESS(s)) {
+			s = flush(&o);
+			close(&o);
+		}
+	} else if (!strcmp(op, "commit")) {		/* le volume entier */
+		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+		if (NT_SUCCESS(s)) {
+			s = flush(&o);
+			close(&o);
+		}
+	} else if (!strcmp(op, "hash")) {
+		s = digest(a, line & 1);
+	} else if (!strcmp(op, "remount")) {
+		s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
+		host_thread_run();		/* fermetures remises a plus tard */
+		check_clean("ejection");
+		if (NT_SUCCESS(s))
+			s = mount();
+	} else if (!strcmp(op, "lock")) {		/* verrouiller, puis rendre le volume */
+		ULONG	got;
+
+		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+		if (NT_SUCCESS(s)) {
+			s = fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, &got);
+			if (NT_SUCCESS(s))
+				s = fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, &got);
+			close(&o);
+			/* des fichiers encore tenus par le cache : volume a remonter */
+			if (NT_SUCCESS(s) && !(disk.dev.Vpb->Flags & VPB_MOUNTED)) {
+				host_thread_run();
+				s = mount();
+			}
+		}
+	} else {
+		s = STATUS_NOT_IMPLEMENTED;
+	}
+	return s;
+}
+
+void write_test(const char *ops)
+{
+	static char	op[20], a[5000], b[5000];
+	char		*text;
+	NTSTATUS	s;
+
+	while ((text = host_line(ops))) {
+		line++;
+		*a = *b = 0;
+		sscanf(text, "%19s %4999s %4999s", op, a, b);
+		busy_close = !rnd(5);
+		s = one(op, a, b, text);
+		busy_close = FALSE;
+		if (!NT_SUCCESS(s)) {
+			host_printf("ERREUR ligne %u : %x : %.200s\n", line, s, text);
+			if (++errors > 5)
+				return;
+		}
+		host_trace(!strcmp(op, "commit") || !strcmp(op, "remount") || !strcmp(op, "lock") ? 'C' : 'O', line, NULL, 0);
+		if (!rnd(4))
+			lazy_writer(1 + rnd(4));
+		if (!rnd(4))
+			host_thread_run();
+	}
+	s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
+	if (s)
+		check(FALSE, "ejection a la fin");
+	host_thread_run();
+	check_clean("fin");
+	host_printf("%u operations, %u signalements\n", line, reports);
+}

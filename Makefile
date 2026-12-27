@@ -80,13 +80,17 @@ KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-pr
 DRV_SRC := $(wildcard driver/*.c)
 DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
 driver: $(B)/openxfs.sys $(B)/openxfs-debug.sys
+# --disable-tsaware : avec ce drapeau, Windows refuse de charger (0xc0000018)
 KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
-	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat
+	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat --disable-tsaware
 # Memes adresses dans les deux : openxfs-debug.sys sert a lire une pile
-$(B)/openxfs.sys: $(DRV_OBJ)
+$(B)/openxfs.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
-$(B)/openxfs-debug.sys: $(DRV_OBJ)
+$(B)/openxfs-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
 	@echo "  LD $@"; $(KLINK) -o $@ $^ $(NTLIB)
+$(B)/ntoskrnl.a: driver/ntoskrnl.def
+	@mkdir -p $(@D)
+	x86_64-w64-mingw32-dlltool -d $< -l $@
 # Outils de tests/vm
 $(B)/probe.sys: $(B)/sys/tests/vm/probe.o
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
@@ -100,14 +104,14 @@ $(B)/win_tree.exe: tests/vm/win_tree.c
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lbcrypt
 
 # Banc d'essai : charge openxfs.sys dans un programme ordinaire
-FSD_TEST := $(B)/sys/tests/fsd/ntos.o $(B)/sys/tests/fsd/test.o $(B)/obj/tests/fsd/host.o
+FSD_TEST := $(B)/sys/tests/fsd/ntos.o $(B)/sys/tests/fsd/test.o $(B)/sys/tests/fsd/write.o $(B)/obj/tests/fsd/host.o
 $(B)/fsd_test.exe: $(FSD_TEST)
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -Wl,--allow-multiple-definition -o $@ $^ -lbcrypt -lntdll
 $(B)/obj/tests/fsd/host.o: tests/fsd/host.c tests/fsd/host.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
-$(B)/sys/tests/fsd/%.o: tests/fsd/ntos.h tests/fsd/host.h
-$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/vm/probe.c tests/fsd/ntos.c tests/fsd/test.c): $(B)/sys/%.o: %.c
+$(filter $(B)/sys/tests/fsd/%.o,$(FSD_TEST)): tests/fsd/ntos.h tests/fsd/host.h tests/fsd/test.h
+$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/vm/probe.c tests/fsd/ntos.c tests/fsd/test.c tests/fsd/write.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
 		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<

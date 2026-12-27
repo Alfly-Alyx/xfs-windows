@@ -21,7 +21,9 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	FsRtlSetupAdvancedHeader(&fcb->header, &fcb->mutex);
 	fcb->vcb = vcb;
 	fcb->kind = kind;
+	ExInitializeResourceLite(&fcb->map_lock);
 	InitializeListHead(&fcb->link);
+	InitializeListHead(&fcb->names);
 	return STATUS_SUCCESS;
 }
 
@@ -32,6 +34,7 @@ uninit_fcb(struct fcb *fcb)
 	FsRtlFreeFileLock(fcb->lock);
 	ExDeleteResourceLite(&fcb->resource);
 	ExDeleteResourceLite(&fcb->paging);
+	ExDeleteResourceLite(&fcb->map_lock);
 }
 
 static void
@@ -46,6 +49,7 @@ put_fcb(struct fcb *fcb)
 	if (--fcb->opens || fcb->kind == FCB_VOLUME)
 		return;
 	RemoveEntryList(&fcb->link);
+	map_cut(fcb, 0);		/* rend la place promise */
 	if (fcb->ip)
 		core_run(do_iput, fcb->ip);
 	fsd_free(fcb->map);
@@ -74,14 +78,6 @@ struct mount_job {
 	int		error, replayed;
 };
 
-static int
-read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off)
-{
-	struct vcb	*vcb = ctx;
-
-	return !NT_SUCCESS(disk_read(vcb->target, vcb->sector, buf, len, off));
-}
-
 static void
 do_mount(void *arg)
 {
@@ -90,11 +86,18 @@ do_mount(void *arg)
 		.read	= read_for_core,
 		.ctx	= job->vcb,
 		.size	= job->vcb->size,
+		.write	= job->vcb->writable ? write_for_core : NULL,
+		.flush	= job->vcb->writable ? flush_for_core : NULL,
 	};
 
 	job->error = xc_mount(&disk, &job->vcb->vol, &job->replayed);
-	if (!job->error)
-		xc_get_info(job->vcb->vol, &job->vcb->info);
+	if (job->error) {
+		job->vcb->vol = NULL;
+		job->vcb->writable = FALSE;
+		return;
+	}
+	xc_get_info(job->vcb->vol, &job->vcb->info);
+	job->vcb->writable = job->vcb->writable && xc_writable(job->vcb->vol);
 }
 
 static void
@@ -104,7 +107,32 @@ do_umount(void *arg)
 
 	free_indexes(vcb);
 	if (vcb->vol)
-		xc_umount(vcb->vol);
+		xc_umount(vcb->vol);		/* journalise, puis le laisse vide */
+	vcb->vol = NULL;
+	vcb->dirty = FALSE;
+}
+
+/*
+ * Rendre le volume : apres cela, le coeur n'ecrira plus rien sur ce disque, et les
+ * fichiers encore ouverts ne sont plus lisibles. vcb->lock exclusif.
+ */
+static void
+close_core(struct vcb *vcb)
+{
+	PLIST_ENTRY	e;
+	struct fcb	*fcb;
+
+	for (e = vcb->fcbs.Flink; e != &vcb->fcbs; e = e->Flink) {
+		fcb = CONTAINING_RECORD(e, struct fcb, link);
+		ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
+		fcb->mapped = FALSE;
+		map_cut(fcb, 0);
+		if (fcb->ip)
+			core_run(do_iput, fcb->ip);
+		fcb->ip = NULL;
+		ExReleaseResourceLite(&fcb->map_lock);
+	}
+	core_run(do_umount, vcb);
 }
 
 static PVPB
@@ -146,6 +174,30 @@ set_label(struct vcb *vcb)
 	vcb->vpb->VolumeLabelLength = (USHORT)(chars * sizeof(WCHAR));
 	RtlCopyMemory(vcb->vpb->VolumeLabel, label, chars * sizeof(WCHAR));
 	vcb->vpb->SerialNumber = uuid[0] ^ uuid[1] ^ uuid[2] ^ uuid[3];
+}
+
+/* Le disque et le driver savent-ils tous deux ecrire ce volume ? */
+static BOOLEAN
+can_write(struct vcb *vcb, const UCHAR *super)
+{
+	ULONG	block = (ULONG)super[4] << 24 | super[5] << 16 | super[6] << 8 | super[7];
+	ULONG	sector = super[102] << 8 | super[103];
+
+	return !global.read_only && block >= vcb->sector && sector >= vcb->sector &&
+	       NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0));
+}
+
+/* Une cle ou un disque externe peut partir a tout moment. */
+static BOOLEAN
+can_vanish(struct vcb *vcb)
+{
+	STORAGE_HOTPLUG_INFO	info;
+
+	if (vcb->target->Characteristics & FILE_REMOVABLE_MEDIA)
+		return TRUE;
+	return NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0,
+				     &info, sizeof(info))) &&
+	       (info.MediaRemovable || info.MediaHotplug || info.DeviceHotplug);
 }
 
 static NTSTATUS
@@ -203,6 +255,10 @@ mount_volume(PIO_STACK_LOCATION sp)
 	ExInitializeResourceLite(&vcb->lock);
 	InitializeListHead(&vcb->fcbs);
 	InitializeListHead(&vcb->notify);
+	InitializeListHead(&vcb->link);
+	vcb->writable = can_write(vcb, super);
+	if (can_vanish(vcb))
+		vcb->flags |= VCB_HOTPLUG;
 	vcb->spare_vpb = alloc_vpb();
 	status = init_fcb(&vcb->volume, vcb, FCB_VOLUME);
 	if (NT_SUCCESS(status) && !vcb->spare_vpb)
@@ -245,6 +301,10 @@ mount_volume(PIO_STACK_LOCATION sp)
 	}
 	set_label(vcb);
 
+	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
+	InsertTailList(&global.vcbs, &vcb->link);
+	ExReleaseResourceLite(&global.lock);
+
 	/* une reference de plus : le VPB nous appartient jusqu'a la fin */
 	IoAcquireVpbSpinLock(&irql);
 	vpb->DeviceObject = device;
@@ -285,6 +345,7 @@ dismount(struct vcb *vcb)
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
+	flush_volume(vcb);
 	IoAcquireVpbSpinLock(&irql);
 	vcb->flags |= VCB_DISMOUNTED;
 	if (real->Vpb == vcb->vpb) {
@@ -303,6 +364,8 @@ dismount(struct vcb *vcb)
 		CONTAINING_RECORD(e, struct fcb, link)->header.IsFastIoPossible =
 			FastIoIsNotPossible;
 	purge(vcb);
+	/* avant qu'un nouveau montage lise le disque */
+	close_core(vcb);
 }
 
 /*
@@ -333,8 +396,10 @@ try_delete_vcb(struct vcb *vcb, LONG busy)
 	IoReleaseVpbSpinLock(irql);
 	if (free_vpb)
 		ExFreePool(vpb);
-	if (gone)
+	if (gone) {
+		RemoveEntryList(&vcb->link);
 		free_vcb(vcb);
+	}
 	ExReleaseResourceLite(&global.lock);
 	return gone;
 }
@@ -354,35 +419,60 @@ check_volume(struct vcb *vcb)
 	return vcb->flags & VCB_DISMOUNTED ? STATUS_VOLUME_DISMOUNTED : STATUS_SUCCESS;
 }
 
+/*
+ * Tout le superbloc : Linux le modifie a chaque montage, et un disque revenu avec
+ * un autre contenu doit etre relu.
+ */
+BOOLEAN
+same_disk(struct vcb *vcb)
+{
+	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
+	PVOID		now = ExAllocatePoolWithTag(NonPagedPoolNx, vcb->sector, TAG_FSD);
+	BOOLEAN		same = FALSE;
+
+	if (!now)
+		return FALSE;
+	if (NT_SUCCESS(disk_read(vcb->target, vcb->sector, now, vcb->sector, 0)))
+		same = RtlCompareMemory(now, vcb->super, vcb->sector) == vcb->sector;
+	ExFreePoolWithTag(now, TAG_FSD);
+	if (same)
+		real->Flags &= ~DO_VERIFY_VOLUME;
+	else
+		vcb->flags |= VCB_LOST;
+	return same;
+}
+
+struct verify_job {
+	struct vcb	*vcb;
+	BOOLEAN		same;
+};
+
+static void
+do_verify(void *arg)
+{
+	struct verify_job	*job = arg;
+
+	job->same = same_disk(job->vcb);
+}
+
 static NTSTATUS
 verify_volume(struct vcb *vcb)
 {
 	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
+	struct verify_job job = { vcb, FALSE };
 	NTSTATUS	status = STATUS_SUCCESS;
-	PVOID		now;
 
-	now = ExAllocatePoolWithTag(NonPagedPoolNx, vcb->sector, TAG_FSD);
-	if (!now)
-		return STATUS_INSUFFICIENT_RESOURCES;
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 	if (vcb->flags & VCB_DISMOUNTED) {
 		status = STATUS_WRONG_VOLUME;
 	} else if (real->Flags & DO_VERIFY_VOLUME) {
-		status = disk_read(vcb->target, vcb->sector, now, vcb->sector, 0);
-		/*
-		 * Tout le superbloc : Linux le modifie a chaque montage, et un
-		 * disque revenu avec un autre contenu doit etre relu.
-		 */
-		if (!NT_SUCCESS(status) ||
-		    RtlCompareMemory(now, vcb->super, vcb->sector) != vcb->sector) {
+		status = core_run(do_verify, &job);
+		if (NT_SUCCESS(status) && !job.same) {
 			dismount(vcb);
 			status = STATUS_WRONG_VOLUME;
-		} else {
-			real->Flags &= ~DO_VERIFY_VOLUME;
 		}
 	}
 	ExReleaseResourceLite(&vcb->lock);
-	ExFreePoolWithTag(now, TAG_FSD);
 	return status;
 }
 
@@ -391,13 +481,19 @@ verify_volume(struct vcb *vcb)
 static NTSTATUS
 lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 {
-	KIRQL	irql;
+	NTSTATUS	status;
+	KIRQL		irql;
 
 	/* file : seul fichier ouvert permis */
 	if ((vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)) ||
 	    vcb->handles > (file ? 1 : 0))
 		return STATUS_ACCESS_DENIED;
+	/* un outil doit trouver le disque a jour, journal vide */
+	status = flush_volume(vcb);
+	if (!NT_SUCCESS(status))
+		return status;
 	purge(vcb);
+	close_core(vcb);
 	vcb->flags |= VCB_LOCKED;
 	vcb->locker = file;
 	IoAcquireVpbSpinLock(&irql);
@@ -409,48 +505,89 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 void
 unlock_volume(struct vcb *vcb)
 {
-	KIRQL	irql;
+	struct mount_job job = { .vcb = vcb };
+	KIRQL		irql;
 
 	vcb->flags &= ~VCB_LOCKED;
 	vcb->locker = NULL;
 	IoAcquireVpbSpinLock(&irql);
 	vcb->vpb->Flags &= ~VPB_LOCKED;
 	IoReleaseVpbSpinLock(irql);
-	if (vcb->flags & VCB_REWRITTEN)
-		dismount(vcb);		/* ce que le coeur a lu est perime */
+	if (vcb->flags & VCB_DISMOUNTED)
+		return;
+	/* autre contenu, ou fichiers encore tenus par le cache : tout reprendre */
+	if ((vcb->flags & VCB_REWRITTEN) || !IsListEmpty(&vcb->fcbs)) {
+		dismount(vcb);
+		return;
+	}
+	if (vcb->bad)
+		return;
+	vcb->writable = can_write(vcb, vcb->super);
+	if (!NT_SUCCESS(core_run(do_mount, &job)) || job.error)
+		dismount(vcb);
 }
 
 /* --- IRP_MJ_FILE_SYSTEM_CONTROL --- */
 
+struct link_job {
+	struct fcb		*fcb;
+	REPARSE_DATA_BUFFER	*r;
+	ULONG			size;
+	int			error;
+};
+
+static void
+do_read_link(void *arg)
+{
+	struct link_job	*job = arg;
+
+	job->error = job->fcb->ip ? read_reparse(job->fcb->ip, job->r, &job->size) : -EIO;
+}
+
 static NTSTATUS
 get_reparse(struct fcb *fcb, PIRP irp, ULONG max)
 {
-	struct { char link[XC_LINK_MAX + 8]; } *job;
 	PVOID		out = irp->AssociatedIrp.SystemBuffer;
-	REPARSE_DATA_BUFFER *r;
+	struct link_job	job = { fcb };
 	NTSTATUS	status;
 	ULONG		size;
 
 	if (fcb->kind != FCB_LINK)
 		return STATUS_NOT_A_REPARSE_POINT;
-	job = fsd_alloc(sizeof(*job) + REPARSE_MAX);
-	if (!job)
+	job.r = fsd_alloc(REPARSE_MAX);
+	if (!job.r)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	r = (PVOID)(job + 1);
-	status = read_link(fcb->ip, job->link);
+	status = core_run(do_read_link, &job);
+	if (NT_SUCCESS(status))
+		status = core_status(job.error);
 	if (NT_SUCCESS(status)) {
-		size = fill_reparse(job->link, r);
+		size = job.size;
 		if (max < REPARSE_DATA_BUFFER_HEADER_SIZE) {
 			status = STATUS_BUFFER_TOO_SMALL;
 		} else {
 			irp->IoStatus.Information = min(size, max);
-			RtlCopyMemory(out, r, irp->IoStatus.Information);
+			RtlCopyMemory(out, job.r, irp->IoStatus.Information);
 			if (size > max)
 				status = STATUS_BUFFER_OVERFLOW;
 		}
 	}
-	fsd_free(job);
+	fsd_free(job.r);
 	return status;
+}
+
+static NTSTATUS
+change_reparse(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN set)
+{
+	REPARSE_DATA_BUFFER	*r = irp->AssociatedIrp.SystemBuffer;
+	ULONG			len = sp->Parameters.FileSystemControl.InputBufferLength;
+
+	if (!vcb->writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	if (!r || len < REPARSE_DATA_BUFFER_HEADER_SIZE ||
+	    len < REPARSE_DATA_BUFFER_HEADER_SIZE + (ULONG)r->ReparseDataLength)
+		return STATUS_IO_REPARSE_DATA_INVALID;
+	return set ? set_reparse(vcb, sp->FileObject, r, len) :
+			delete_reparse(vcb, sp->FileObject, r->ReparseTag);
 }
 
 static NTSTATUS
@@ -477,11 +614,17 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		irp->IoStatus.Information = sizeof(ULONG);
 		return STATUS_SUCCESS;
 	case FSCTL_SET_REPARSE_POINT:
+		return change_reparse(vcb, irp, sp, TRUE);
 	case FSCTL_DELETE_REPARSE_POINT:
-	case FSCTL_SET_COMPRESSION:
+		return change_reparse(vcb, irp, sp, FALSE);
 	case FSCTL_SET_SPARSE:
+		/* un fichier XFS peut toujours avoir des trous */
+		return !vcb->writable ? STATUS_MEDIA_WRITE_PROTECTED :
+		       fcb->kind == FCB_FILE ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+	case FSCTL_SET_COMPRESSION:
 	case FSCTL_SET_ZERO_DATA:
-		return STATUS_MEDIA_WRITE_PROTECTED;
+		return vcb->writable ? STATUS_INVALID_DEVICE_REQUEST :
+				STATUS_MEDIA_WRITE_PROTECTED;
 	case FSCTL_LOCK_VOLUME:
 	case FSCTL_UNLOCK_VOLUME:
 	case FSCTL_DISMOUNT_VOLUME:
@@ -606,6 +749,7 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case IRP_MN_REMOVE_DEVICE:
 		status = send_and_wait(vcb->target, irp);
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		vcb->flags |= VCB_LOST;		/* il n'y a plus ou ecrire */
 		dismount(vcb);
 		ExReleaseResourceLite(&vcb->lock);
 		try_delete_vcb(vcb, 0);

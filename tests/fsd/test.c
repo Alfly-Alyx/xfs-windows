@@ -4,9 +4,10 @@
  *   fsd_test.exe openxfs.sys image arbre    decrit tout le volume (voir fsd_tree.py)
  *   fsd_test.exe openxfs.sys image limite  pareil, debut et fin des grands fichiers seulement
  *   fsd_test.exe openxfs.sys image regles   ouvertures refusees, demontage, retrait...
+ *   fsd_test.exe openxfs.sys image ecrire operations trace [secteur [externe]]
  *   fsd_test.exe openxfs.sys image memoire  refuse chaque allocation, l'une apres l'autre
  */
-#include "ntos.h"
+#include "test.h"
 
 static char	*sys_path, *image_path;
 static LONG	base_pools;
@@ -14,7 +15,7 @@ static BOOLEAN	skip_middle;	/* une taille abimee peut depasser 2^60 */
 
 static PDEVICE_OBJECT vdev(void) { return disk.dev.Vpb->DeviceObject; }
 
-static NTSTATUS mount(void)
+NTSTATUS mount(void)
 {
 	PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_MOUNT_VOLUME, NULL);
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
@@ -31,24 +32,6 @@ static NTSTATUS mount(void)
 
 /* --- Ouvrir comme le gestionnaire d'E/S --- */
 
-struct open {
-	FILE_OBJECT	file;
-	PVPB		vpb;
-	ULONG_PTR	info;
-	WCHAR		*reparse;	/* nouveau chemin complet */
-};
-
-static void drop_vpb(PVPB vpb)
-{
-	if (!--vpb->ReferenceCount && vpb->RealDevice->Vpb != vpb &&
-	    !(vpb->Flags & VPB_PERSISTENT)) {
-		LONG	f = fail_in;
-
-		fail_in = 0;
-		((void (NTAPI *)(PVOID))mock_symbol("ExFreePool"))(vpb);
-		fail_in = f;
-	}
-}
 
 static PVOID pool(SIZE_T n)
 {
@@ -108,7 +91,7 @@ static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
 	return out;
 }
 
-static NTSTATUS open_at(struct open *o, struct open *from, const WCHAR *path, ULONG chars,
+NTSTATUS open_at(struct open *o, struct open *from, const WCHAR *path, ULONG chars,
 			ACCESS_MASK access, ULONG share, ULONG disposition, ULONG options, UCHAR sl)
 {
 	PIRP			irp = new_irp(IRP_MJ_CREATE, 0, &o->file);
@@ -157,23 +140,26 @@ static NTSTATUS open_path(struct open *o, const WCHAR *path, ACCESS_MASK access,
 	return open_at(o, NULL, path, (ULONG)wcslen(path), access, 7, FILE_OPEN, options, 0);
 }
 
-static void close(struct open *o)
+void close(struct open *o)
 {
 	PDEVICE_OBJECT	dev = o->vpb->DeviceObject;
 	PIRP		irp = new_irp(IRP_MJ_CLEANUP, 0, &o->file);
 
 	check(NT_SUCCESS(send(dev, irp)), "IRP_MJ_CLEANUP");
 	free_irp(irp);
+	unpool(o->file.FileName.Buffer);
+	o->file.FileName.Buffer = NULL;
+	if (cache_keeps(&o->file, o->vpb))
+		return;
 	irp = new_irp(IRP_MJ_CLOSE, 0, &o->file);
 	check(NT_SUCCESS(send(dev, irp)), "IRP_MJ_CLOSE");
 	free_irp(irp);
-	unpool(o->file.FileName.Buffer);
 	drop_vpb(o->vpb);
 }
 
 /* --- Autres requetes --- */
 
-static NTSTATUS read_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOOLEAN direct, ULONG *got)
+NTSTATUS read_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOOLEAN direct, ULONG *got)
 {
 	PIRP			irp = new_irp(IRP_MJ_READ, 0, &o->file);
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
@@ -189,7 +175,7 @@ static NTSTATUS read_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOOL
 	return s;
 }
 
-static NTSTATUS query(struct open *o, int class, PVOID buf, ULONG len, ULONG *got)
+NTSTATUS query(struct open *o, int class, PVOID buf, ULONG len, ULONG *got)
 {
 	PIRP			irp = new_irp(IRP_MJ_QUERY_INFORMATION, 0, &o->file);
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
@@ -205,7 +191,7 @@ static NTSTATUS query(struct open *o, int class, PVOID buf, ULONG len, ULONG *go
 	return s;
 }
 
-static NTSTATUS list(struct open *o, int class, const WCHAR *pattern, UCHAR flags, PVOID buf, ULONG len, ULONG *got)
+NTSTATUS list(struct open *o, int class, const WCHAR *pattern, UCHAR flags, PVOID buf, ULONG len, ULONG *got)
 {
 	PIRP			irp = new_irp(IRP_MJ_DIRECTORY_CONTROL, IRP_MN_QUERY_DIRECTORY, &o->file);
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
@@ -228,7 +214,7 @@ static NTSTATUS list(struct open *o, int class, const WCHAR *pattern, UCHAR flag
 	return s;
 }
 
-static NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *got)
+NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *got)
 {
 	PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &o->file);
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
@@ -244,7 +230,7 @@ static NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *g
 	return s;
 }
 
-static NTSTATUS pnp(UCHAR minor)
+NTSTATUS pnp(UCHAR minor)
 {
 	PIRP		irp = new_irp(IRP_MJ_PNP, minor, NULL);
 	NTSTATUS	s;
@@ -486,7 +472,7 @@ next:
 }
 
 /* Plus rien ne doit rester apres un demontage. */
-static void check_clean(const char *when)
+void check_clean(const char *when)
 {
 	check(devices == 1, when);
 	check(pools == base_pools + 1, when);		/* + le VPB du disque */
@@ -812,6 +798,14 @@ int test_main(int argc, char **argv)
 	sys_path = argv[1];
 	image_path = argv[2];
 	disk.sector = argc > 4 ? 4096 : 512;
+	if (argv[3][0] == 'e') {
+		if (argc < 6)
+			return 2;
+		disk.writable = TRUE;
+		disk.sector = argc > 6 && argv[6][0] == '4' ? 4096 : 512;
+		disk.hotplug = argc > 7;
+		host_disk_writable(argv[5]);
+	}
 	if (host_disk_open(image_path, &disk.size)) {
 		host_printf("image illisible\n");
 		return 2;
@@ -847,6 +841,9 @@ int test_main(int argc, char **argv)
 		break;
 	case 'r':
 		rules();
+		break;
+	case 'e':
+		write_test(argv[4]);
 		break;
 	case 'm':
 		memory();

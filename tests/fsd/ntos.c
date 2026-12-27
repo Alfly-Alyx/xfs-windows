@@ -54,7 +54,7 @@ PVOID NTAPI my_ExAllocatePoolWithTag(POOL_TYPE type, SIZE_T size, ULONG tag)
 	p->size = size;
 	p->tag = tag;
 	p->from = __builtin_return_address(0);
-	memset(p + 1, 0xCD, size);
+	memset(p + 1, 0xCD, min(size, 65536));
 	memset((PUCHAR)(p + 1) + size, END, 16);
 	if (tag == 'cSFX')
 		pools_core++;
@@ -99,23 +99,30 @@ NTSTATUS NTAPI my_ExDeleteResourceLite(PERESOURCE r)
 	r->NumberOfSharedWaiters = 0;
 	return 0;
 }
-static BOOLEAN acquire(PERESOURCE r)
+/* NumberOfExclusiveWaiters : prises exclusives. */
+static BOOLEAN acquire(PERESOURCE r, BOOLEAN exclusive)
 {
 	if (r->NumberOfSharedWaiters != 0x5152)
 		fatal("verrou invalide");
 	if (!critical)
 		fatal("verrou pris hors d'une region critique");
+	if (exclusive && r->ActiveCount && !r->NumberOfExclusiveWaiters)
+		fatal("verrou exclusif demande par qui le partage deja");
+	if (exclusive || r->NumberOfExclusiveWaiters)
+		r->NumberOfExclusiveWaiters++;
 	r->ActiveCount++;
 	held++;
 	return TRUE;
 }
-BOOLEAN NTAPI my_ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w) { (void)w; return acquire(r); }
-BOOLEAN NTAPI my_ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { (void)w; return acquire(r); }
+BOOLEAN NTAPI my_ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w) { if (!w && busy_close) return FALSE; return acquire(r, TRUE); }
+BOOLEAN NTAPI my_ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { (void)w; return acquire(r, FALSE); }
 VOID FASTCALL my_ExReleaseResourceLite(PERESOURCE r)
 {
 	if (r->NumberOfSharedWaiters != 0x5152 || r->ActiveCount <= 0)
 		fatal("verrou rendu sans avoir ete pris");
 	r->ActiveCount--;
+	if (r->NumberOfExclusiveWaiters)
+		r->NumberOfExclusiveWaiters--;
 	held--;
 }
 VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
@@ -124,7 +131,9 @@ VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; 
 LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; return 0; }
 NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {
-	(void)r; (void)m; (void)a; (void)t;
+	(void)r; (void)m; (void)a;
+	if (t && host_thread_wait())
+		return STATUS_TIMEOUT;
 	if (!((PRKEVENT)o)->Header.SignalState)
 		fatal("attente sans fin");
 	return 0;
@@ -376,7 +385,10 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		if (sp->MajorFunction == IRP_MJ_WRITE) {
 			disk.writes++;
 			disk.written += len;
-			return finish(irp, STATUS_SUCCESS, len);
+			if (!disk.writable)
+				return finish(irp, STATUS_SUCCESS, len);
+			return host_disk_write(mdl_va(irp->MdlAddress), len, off) ?
+				finish(irp, STATUS_IO_DEVICE_ERROR, 0) : finish(irp, STATUS_SUCCESS, len);
 		}
 		disk.reads++;
 		return host_disk_read(mdl_va(irp->MdlAddress), len, off) ?
@@ -393,6 +405,15 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		case IOCTL_DISK_GET_LENGTH_INFO:
 			((PGET_LENGTH_INFORMATION)irp->UserBuffer)->Length.QuadPart = disk.size;
 			return finish(irp, STATUS_SUCCESS, 8);
+		case IOCTL_DISK_IS_WRITABLE:
+			return finish(irp, disk.writable ? STATUS_SUCCESS : STATUS_MEDIA_WRITE_PROTECTED, 0);
+		case IOCTL_STORAGE_GET_HOTPLUG_INFO: {
+			PSTORAGE_HOTPLUG_INFO	h = irp->UserBuffer;
+
+			memset(h, 0, sizeof(*h));
+			h->DeviceHotplug = disk.hotplug;
+			return finish(irp, STATUS_SUCCESS, sizeof(*h));
+		}
 		case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME: {
 			PMOUNTDEV_NAME	n = irp->UserBuffer;
 
@@ -402,8 +423,10 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		}
 		}
 		return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
-	case IRP_MJ_PNP:
 	case IRP_MJ_FLUSH_BUFFERS:
+		host_trace('F', 0, NULL, 0);
+		/* fall through */
+	case IRP_MJ_PNP:
 		return finish(irp, STATUS_SUCCESS, 0);
 	}
 	return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
@@ -428,6 +451,17 @@ void insert_disk(void)
 	disk.vpb->Size = sizeof(VPB);
 	disk.vpb->RealDevice = &disk.dev;
 	disk.dev.Vpb = disk.vpb;
+}
+
+void drop_vpb(PVPB vpb)
+{
+	if (!--vpb->ReferenceCount && vpb->RealDevice->Vpb != vpb && !(vpb->Flags & VPB_PERSISTENT)) {
+		LONG	f = fail_in;
+
+		fail_in = 0;
+		my_ExFreePool(vpb);
+		fail_in = f;
+	}
 }
 
 /* --- Appels au driver --- */
@@ -493,43 +527,357 @@ NTSTATUS NTAPI my_IoVerifyVolume(PDEVICE_OBJECT dev, BOOLEAN raw)
 	return s;
 }
 
-/* --- Cache : chaque lecture relit les pages par le driver --- */
+/*
+ * --- Cache ---
+ *
+ * Les pages ecrites restent ici jusqu'a leur vidage, comme dans Windows ; les
+ * autres sont relues chaque fois. Le cache garde un fichier ferme tant qu'il a des
+ * pages a ecrire : son IRP_MJ_CLOSE arrive bien plus tard, au milieu d'une autre
+ * operation s'il le faut.
+ */
+#define PAGE	4096
+#define SLOTS	1024
+
+VOID NTAPI RtlRaiseStatus(NTSTATUS s);
+
+struct page {
+	struct page	*next;
+	LONGLONG	no;
+	BOOLEAN		dirty;
+	UCHAR		data[PAGE];
+};
+struct cache {
+	struct cache	*next;
+	PSECTION_OBJECT_POINTERS section;
+	PVOID		context;
+	CACHE_MANAGER_CALLBACKS calls;
+	PDEVICE_OBJECT	dev;
+	FILE_OBJECT	file;			/* pour les IRP */
+	LONG		users;
+	LONGLONG	size;
+	struct page	*slots[SLOTS];
+	ULONG		dirty;
+	struct zombie { struct zombie *next; FILE_OBJECT file; PVPB vpb; } *zombies;
+};
+static struct cache	*caches;
+BOOLEAN			busy_close;
+
+ULONG rnd(ULONG n)
+{
+	static uint64_t	x = 88172645463325252ULL;
+
+	x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+	return (ULONG)((x >> 20) % n);
+}
+
+static struct cache *cache_of(PSECTION_OBJECT_POINTERS s) { return s->DataSectionObject; }
+
+static struct page *find_page(struct cache *c, LONGLONG no)
+{
+	struct page	*p;
+
+	for (p = c->slots[no % SLOTS]; p && p->no != no; p = p->next)
+		;
+	return p;
+}
+
+static void drop_pages(struct cache *c, LONGLONG from, LONGLONG to)
+{
+	struct page	**pp, *p;
+	ULONG		i;
+
+	for (i = 0; i < SLOTS; i++) {
+		for (pp = &c->slots[i]; (p = *pp); ) {
+			if (p->no < from || p->no >= to) {
+				pp = &p->next;
+				continue;
+			}
+			*pp = p->next;
+			c->dirty -= p->dirty;
+			host_free(p);
+		}
+	}
+}
+
+/* Plus personne, plus rien a ecrire : le cache rend ses fichiers. */
+static void release_cache(struct cache *c)
+{
+	struct cache	**pp;
+	struct zombie	*z, *list = c->zombies;
+
+	if (c->users || c->dirty)
+		return;
+	drop_pages(c, 0, MAXLONGLONG);
+	for (pp = &caches; *pp != c; pp = &(*pp)->next)
+		;
+	*pp = c->next;
+	c->section->DataSectionObject = c->section->SharedCacheMap = NULL;
+	host_free(c);
+	while ((z = list)) {
+		PIRP	irp = new_irp(IRP_MJ_CLOSE, 0, &z->file);
+
+		list = z->next;
+		check(NT_SUCCESS(send(z->vpb->DeviceObject, irp)), "IRP_MJ_CLOSE du cache");
+		free_irp(irp);
+		drop_vpb(z->vpb);
+		host_free(z);
+	}
+}
+
+BOOLEAN cache_keeps(PFILE_OBJECT f, PVPB vpb)
+{
+	struct cache	*c = f->SectionObjectPointer ? cache_of(f->SectionObjectPointer) : NULL;
+	struct zombie	*z;
+
+	if (!c)
+		return FALSE;
+	z = host_alloc(sizeof(*z));
+	z->file = *f;
+	z->vpb = vpb;
+	z->next = c->zombies;
+	c->zombies = z;
+	release_cache(c);
+	return TRUE;
+}
 
 VOID NTAPI my_CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES sizes, BOOLEAN pin, PCACHE_MANAGER_CALLBACKS cb, PVOID ctx)
 {
-	(void)pin; (void)cb; (void)ctx;
+	struct cache	*c = cache_of(f->SectionObjectPointer);
+
+	(void)pin;
 	check(sizes->FileSize.QuadPart == sizes->ValidDataLength.QuadPart &&
 	      sizes->AllocationSize.QuadPart >= sizes->FileSize.QuadPart, "tailles donnees au cache");
+	if (f->PrivateCacheMap)
+		fatal("cache deja prepare pour ce fichier");
+	if (!c) {
+		c = host_alloc(sizeof(*c));
+		memset(c, 0, sizeof(*c));
+		c->section = f->SectionObjectPointer;
+		c->context = ctx;
+		c->calls = *cb;
+		c->dev = f->Vpb->DeviceObject;
+		c->file = *f;
+		c->size = sizes->FileSize.QuadPart;
+		c->next = caches;
+		caches = c;
+		c->section->DataSectionObject = c;
+	}
+	c->section->SharedCacheMap = c;
+	c->users++;
 	f->PrivateCacheMap = f;
 }
-BOOLEAN NTAPI my_CcUninitializeCacheMap(PFILE_OBJECT f, PLARGE_INTEGER s, PCACHE_UNINITIALIZE_EVENT e) { (void)s; (void)e; f->PrivateCacheMap = NULL; return TRUE; }
-BOOLEAN NTAPI my_CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER o, ULONG l, ULONG u) { (void)s; (void)o; (void)l; (void)u; return TRUE; }
-BOOLEAN NTAPI my_MmFlushImageSection(PSECTION_OBJECT_POINTERS s, MMFLUSH_TYPE t) { (void)s; (void)t; return TRUE; }
 
-VOID NTAPI RtlRaiseStatus(NTSTATUS s);
+BOOLEAN NTAPI my_CcUninitializeCacheMap(PFILE_OBJECT f, PLARGE_INTEGER s, PCACHE_UNINITIALIZE_EVENT e)
+{
+	struct cache	*c = f->SectionObjectPointer ? cache_of(f->SectionObjectPointer) : NULL;
+
+	(void)e;
+	if (c && s)
+		drop_pages(c, (s->QuadPart + PAGE - 1) / PAGE, MAXLONGLONG);
+	if (f->PrivateCacheMap) {
+		f->PrivateCacheMap = NULL;
+		c->users--;
+		if (!c->dirty && !c->zombies)
+			release_cache(c);
+	}
+	return TRUE;
+}
+
+VOID NTAPI my_CcSetFileSizes(PFILE_OBJECT f, PCC_FILE_SIZES sizes)
+{
+	struct cache	*c = cache_of(f->SectionObjectPointer);
+
+	if (!c)
+		fatal("CcSetFileSizes sans cache");
+	/* comme Windows : la fin de la derniere page garde son ancien contenu */
+	if (sizes->FileSize.QuadPart < c->size)
+		drop_pages(c, (sizes->FileSize.QuadPart + PAGE - 1) / PAGE, MAXLONGLONG);
+	c->size = sizes->FileSize.QuadPart;
+}
+
+BOOLEAN NTAPI my_CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER o, ULONG l, ULONG u)
+{
+	struct cache	*c = cache_of(s);
+
+	(void)u;
+	if (!c)
+		return TRUE;
+	drop_pages(c, o ? o->QuadPart / PAGE : 0,
+		   o && l ? (o->QuadPart + l + PAGE - 1) / PAGE : MAXLONGLONG);
+	release_cache(c);
+	return TRUE;
+}
+BOOLEAN NTAPI my_MmFlushImageSection(PSECTION_OBJECT_POINTERS s, MMFLUSH_TYPE t) { (void)s; (void)t; return TRUE; }
+BOOLEAN NTAPI my_MmCanFileBeTruncated(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER n) { (void)s; (void)n; return TRUE; }
+BOOLEAN NTAPI my_CcCanIWrite(PFILE_OBJECT f, ULONG n, BOOLEAN w, UCHAR r) { (void)f; (void)n; (void)w; (void)r; check(!held, "CcCanIWrite avec un verrou"); return TRUE; }
+
+static NTSTATUS paging_io(PDEVICE_OBJECT dev, PFILE_OBJECT f, UCHAR major, PVOID buf, LONGLONG off, ULONG len, ULONG_PTR *got)
+{
+	PIRP			irp = new_irp(major, 0, f);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	LONG			keep = fail_in;
+	NTSTATUS		s;
+
+	irp->Flags = IRP_PAGING_IO | IRP_NOCACHE;
+	irp->UserBuffer = buf;
+	irp->RequestorMode = KernelMode;
+	fail_in = 0;
+	my_IoAllocateMdl(buf, len, FALSE, FALSE, irp);
+	fail_in = keep;
+	irp->MdlAddress->MdlFlags |= MDL_PAGES_LOCKED;
+	sp->Parameters.Read.Length = len;
+	sp->Parameters.Read.ByteOffset.QuadPart = off;
+	s = send(dev, irp);
+	*got = irp->IoStatus.Information;
+	free_irp(irp);
+	return s;
+}
+
+static NTSTATUS flush_pages(struct cache *c, LONGLONG from, LONGLONG to, ULONG one_in)
+{
+	static UCHAR	run[16 * PAGE];
+	struct page	*p, *q[16];
+	NTSTATUS	s, status = STATUS_SUCCESS;
+	ULONG_PTR	got;
+	ULONG		i, n, k;
+
+	for (i = 0; i < SLOTS && c->dirty; i++) {
+		for (p = c->slots[i]; p; p = p->next) {
+			if (!p->dirty || p->no < from || p->no >= to || rnd(one_in))
+				continue;
+			for (n = 0; n < 16; n++) {
+				q[n] = n ? find_page(c, p->no + n) : p;
+				if (!q[n] || !q[n]->dirty || q[n]->no >= to)
+					break;
+				memcpy(run + n * PAGE, q[n]->data, PAGE);
+			}
+			s = paging_io(c->dev, &c->file, IRP_MJ_WRITE, run, p->no * PAGE, n * PAGE, &got);
+			if (!NT_SUCCESS(s)) {
+				status = s;
+				continue;
+			}
+			for (k = 0; k < n; k++)
+				q[k]->dirty = FALSE;
+			c->dirty -= n;
+		}
+	}
+	return status;
+}
+
+VOID NTAPI my_CcFlushCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER o, ULONG l, PIO_STATUS_BLOCK ios)
+{
+	struct cache	*c = cache_of(s);
+
+	ios->Information = 0;
+	ios->Status = c ? flush_pages(c, o ? o->QuadPart / PAGE : 0,
+			o && l ? (o->QuadPart + l + PAGE - 1) / PAGE : MAXLONGLONG, 1) : STATUS_SUCCESS;
+}
+
+void lazy_writer(ULONG one_in)
+{
+	struct cache	*c, *next;
+
+	for (c = caches; c; c = next) {
+		next = c->next;
+		my_KeEnterCriticalRegion();
+		if (c->dirty && c->calls.AcquireForLazyWrite(c->context, TRUE)) {
+			flush_pages(c, 0, MAXLONGLONG, one_in);
+			c->calls.ReleaseFromLazyWrite(c->context);
+		}
+		my_KeLeaveCriticalRegion();
+		release_cache(c);
+	}
+}
+
+/* Une page a modifier. whole : son contenu actuel ne compte pas. */
+static struct page *get_page(PFILE_OBJECT f, LONGLONG no, BOOLEAN whole)
+{
+	struct cache	*c = cache_of(f->SectionObjectPointer);
+	struct page	*p = find_page(c, no);
+	ULONG_PTR	got;
+	NTSTATUS	s;
+
+	if (!p) {
+		p = host_alloc(sizeof(*p));
+		memset(p, 0, sizeof(*p));
+		p->no = no;
+		if (!whole) {
+			memset(p->data, 0xEE, PAGE);
+			s = paging_io(c->dev, f, IRP_MJ_READ, p->data, no * PAGE, PAGE, &got);
+			if (s == STATUS_END_OF_FILE) {
+				memset(p->data, 0, PAGE);
+			} else if (!NT_SUCCESS(s)) {
+				host_free(p);
+				RtlRaiseStatus(s);
+			}
+		}
+		p->next = c->slots[no % SLOTS];
+		c->slots[no % SLOTS] = p;
+	}
+	c->dirty += !p->dirty;
+	p->dirty = TRUE;
+	return p;
+}
+
+static void change(PFILE_OBJECT f, LONGLONG off, ULONG len, const UCHAR *from)
+{
+	struct cache	*c = cache_of(f->SectionObjectPointer);
+	struct page	*p;
+	ULONG		at, n;
+
+	if (!f->PrivateCacheMap || !c)
+		fatal("ecriture dans un cache absent");
+	if (off + len > c->size)
+		fatal("ecriture dans le cache apres la fin du fichier");
+	for (; len; off += n, len -= n) {
+		at = (ULONG)(off % PAGE);
+		n = min(len, PAGE - at);
+		p = get_page(f, off / PAGE, n == PAGE);
+		if (from)
+			memcpy(p->data + at, from, n), from += n;
+		else
+			memset(p->data + at, 0, n);
+	}
+}
+
+BOOLEAN NTAPI my_CcCopyWrite(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOLEAN wait, PVOID from)
+{
+	(void)wait;
+	change(f, off->QuadPart, len, from);
+	if (f->Flags & FO_WRITE_THROUGH) {
+		IO_STATUS_BLOCK	ios;
+
+		my_CcFlushCache(f->SectionObjectPointer, off, len, &ios);
+	}
+	return TRUE;
+}
+BOOLEAN NTAPI my_CcZeroData(PFILE_OBJECT f, PLARGE_INTEGER a, PLARGE_INTEGER b, BOOLEAN wait)
+{
+	(void)wait;
+	change(f, a->QuadPart, (ULONG)(b->QuadPart - a->QuadPart), NULL);
+	return TRUE;
+}
+
 BOOLEAN NTAPI my_CcCopyRead(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOLEAN wait, PVOID to, PIO_STATUS_BLOCK ios)
 {
-	LONGLONG	first = off->QuadPart & ~0xfffLL, end = (off->QuadPart + len + 0xfff) & ~0xfffLL;
+	LONGLONG	first = off->QuadPart & ~0xfffLL, end = (off->QuadPart + len + 0xfff) & ~0xfffLL, no;
 	PUCHAR		pages = host_alloc((SIZE_T)(end - first));
-	PIRP		irp = new_irp(IRP_MJ_READ, 0, f);
-	PIO_STACK_LOCATION sp = IoGetNextIrpStackLocation(irp);
+	struct cache	*c = cache_of(f->SectionObjectPointer);
+	struct page	*p;
+	ULONG_PTR	got;
 	NTSTATUS	s;
-	LONG		h = held;
 
 	(void)wait;
 	memset(pages, 0xEE, (SIZE_T)(end - first));
-	irp->Flags = IRP_PAGING_IO | IRP_NOCACHE;
-	irp->UserBuffer = pages;
-	irp->RequestorMode = KernelMode;
-	sp->Parameters.Read.Length = (ULONG)(end - first);
-	sp->Parameters.Read.ByteOffset.QuadPart = first;
-	check(h == 0, "lecture du cache avec un verrou pris");
-	s = send(f->Vpb->DeviceObject, irp);
+	check(held == 0, "lecture du cache avec un verrou pris");
+	s = paging_io(f->Vpb->DeviceObject, f, IRP_MJ_READ, pages, first, (ULONG)(end - first), &got);
 	if (NT_SUCCESS(s)) {
-		check(irp->IoStatus.Information >= off->QuadPart - first + len, "lecture de page trop courte");
+		check((LONGLONG)got >= off->QuadPart - first + len, "lecture de page trop courte");
+		for (no = first / PAGE; c && c->dirty && no < end / PAGE; no++)
+			if ((p = find_page(c, no)))
+				memcpy(pages + (no * PAGE - first), p->data, PAGE);
 		memcpy(to, pages + (off->QuadPart - first), len);
 	}
-	free_irp(irp);
 	host_free(pages);
 	if (!NT_SUCCESS(s))
 		RtlRaiseStatus(s);
@@ -537,6 +885,8 @@ BOOLEAN NTAPI my_CcCopyRead(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOLE
 	ios->Information = len;
 	return TRUE;
 }
+VOID NTAPI my_CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i) { (void)f; (void)o; (void)l; (void)m; (void)i; fatal("CcPrepareMdlWrite non simule"); }
+VOID NTAPI my_CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m) { (void)f; (void)o; (void)m; fatal("CcMdlWriteComplete non simule"); }
 VOID NTAPI my_CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i) { (void)f; (void)o; (void)l; (void)m; (void)i; fatal("CcMdlRead non simule"); }
 VOID NTAPI my_CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { (void)f; (void)m; fatal("CcMdlReadComplete non simule"); }
 VOID NTAPI unused(VOID) { fatal("fonction FastIo appelee"); }
@@ -625,11 +975,12 @@ NTSTATUS NTAPI my_IoCheckShareAccess(ACCESS_MASK a, ULONG s, PFILE_OBJECT f, PSH
 {
 	SHARE_ACCESS	one;
 
-	(void)up;
 	my_IoSetShareAccess(a, s, f, &one);
 	if ((f->ReadAccess && x->SharedRead < x->OpenCount) || (f->WriteAccess && x->SharedWrite < x->OpenCount) ||
 	    (x->Readers && !f->SharedRead) || (x->Writers && !f->SharedWrite))
 		return STATUS_SHARING_VIOLATION;
+	if (!up)
+		return STATUS_SUCCESS;
 	x->OpenCount++;
 	x->Readers += one.Readers;
 	x->Writers += one.Writers;
@@ -662,6 +1013,45 @@ ULONG __cdecl my_DbgPrintEx(ULONG id, ULONG level, PCSTR fmt, ...)
 	return 0;
 }
 
+/* --- Fil systeme, registre, signalements --- */
+
+NTSTATUS NTAPI my_PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o, HANDLE p, PCLIENT_ID c, PKSTART_ROUTINE fn, PVOID arg)
+{
+	(void)a; (void)o; (void)p; (void)c;
+	host_thread((void (*)(void *))fn, arg);
+	*h = NULL;
+	return STATUS_SUCCESS;
+}
+NTSTATUS NTAPI my_ZwClose(HANDLE h) { (void)h; return STATUS_SUCCESS; }
+NTSTATUS NTAPI my_IoRegisterShutdownNotification(PDEVICE_OBJECT d) { (void)d; return STATUS_SUCCESS; }
+NTSTATUS NTAPI my_RtlQueryRegistryValues(ULONG r, PCWSTR p, PVOID t, PVOID c, PVOID e) { (void)r; (void)p; (void)t; (void)c; (void)e; return STATUS_OBJECT_NAME_NOT_FOUND; }
+VOID FASTCALL my_ExAcquireFastMutex(PFAST_MUTEX m) { if (m->Contention == 77) fatal("mutex deja pris"); m->Contention = 77; }
+VOID FASTCALL my_ExReleaseFastMutex(PFAST_MUTEX m) { if (m->Contention != 77) fatal("mutex non pris"); m->Contention = 0; }
+NTSTATUS NTAPI my_IoVolumeDeviceToDosName(PVOID d, PUNICODE_STRING n)
+{
+	(void)d;
+	check(!held, "IoVolumeDeviceToDosName avec un verrou");
+	n->Buffer = my_ExAllocatePoolWithTag(PagedPool, 6, 'soD ');
+	if (!n->Buffer)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	memcpy(n->Buffer, L"X:", 6);
+	n->Length = 4;
+	n->MaximumLength = 6;
+	return STATUS_SUCCESS;
+}
+ULONG	reports;
+WCHAR	last_report[600];
+VOID NTAPI my_FsRtlNotifyFullReportChange(PNOTIFY_SYNC s, PLIST_ENTRY l, PSTRING path, USHORT at, PSTRING stream, PSTRING norm, ULONG f, ULONG action, PVOID ctx)
+{
+	(void)s; (void)l; (void)stream; (void)norm; (void)ctx;
+	check(f && action && at < path->Length && ((PWCH)path->Buffer)[at / 2 - 1] == L'\\', "signalement mal forme");
+	reports++;
+	memset(last_report, 0, sizeof(last_report));
+	memcpy(last_report, path->Buffer, min(path->Length, sizeof(last_report) - 2));
+}
+BOOLEAN NTAPI my_FsRtlCheckLockForWriteAccess(PFILE_LOCK l, PIRP i) { (void)l; (void)i; return TRUE; }
+VOID NTAPI my_KeQuerySystemTimePrecise(PLARGE_INTEGER t) { t->QuadPart = host_time(); }
+
 #define S(n) { #n, (void *)my_##n }
 static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExAllocatePoolWithTag), S(ExFreePoolWithTag), S(ExFreePool), S(ExInitializeResourceLite),
@@ -683,7 +1073,12 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlNotifyFullChangeDirectory), S(FsRtlNotifyCleanup), S(FsRtlNotifyVolumeEvent),
 	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
 	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess),
-	S(ProbeForWrite), S(DbgPrintEx),
+	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
+	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
+	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues),
+	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
+	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
+	S(KeQuerySystemTimePrecise),
 };
 
 void *mock_symbol(const char *name)

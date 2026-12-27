@@ -39,7 +39,8 @@ crash() {
 
 # Defauts signales par xfs_repair. Un arret pendant l'ecriture d'un attribut
 # etendu laisse par exemple une entree INCOMPLETE, meme apres rejeu par Linux.
-defects() { grep -vE '^(Phase| +- |No modify|Cannot get host|Repair may fail|the image and)' "$1" | sort -u; }
+defects() { grep -vE '^(Phase| +- |No modify|Cannot get host|Repair may fail|the image and)' "$1" |
+	sed 's/ detected at 0x[0-9a-f]*/ detected/; s/^Would format log.*//; s/ is ahead of log.*//' | sort -u; }
 
 tree() {	# tree IMAGE SORTIE
 	mount -o loop "$1" "$1.mnt" && python3 tests/journal_tree.py "$1.mnt" > "$2" 2>> "$T/count"

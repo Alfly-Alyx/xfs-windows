@@ -41,7 +41,8 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 	irp->Tail.Overlay.Thread = PsGetCurrentThread();
 	sp = IoGetNextIrpStackLocation(irp);
 	sp->MajorFunction = major;
-	sp->Flags = SL_OVERRIDE_VERIFY_VOLUME;
+	/* une ecriture sur un disque peut-etre change doit echouer */
+	sp->Flags = major == IRP_MJ_READ ? SL_OVERRIDE_VERIFY_VOLUME : 0;
 	/* Read et Write ont la meme disposition */
 	sp->Parameters.Read.Length = len;
 	sp->Parameters.Read.ByteOffset.QuadPart = off;
@@ -61,7 +62,7 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 }
 
 static NTSTATUS
-read_aligned(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off)
+aligned(PDEVICE_OBJECT dev, UCHAR major, PVOID buf, ULONG len, ULONGLONG off)
 {
 	PMDL		mdl = IoAllocateMdl(buf, len, FALSE, FALSE, NULL);
 	NTSTATUS	status;
@@ -69,7 +70,7 @@ read_aligned(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off)
 	if (!mdl)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	MmBuildMdlForNonPagedPool(mdl);
-	status = disk_mdl(dev, IRP_MJ_READ, mdl, 0, len, off, NULL);
+	status = disk_mdl(dev, major, mdl, 0, len, off, NULL);
 	IoFreeMdl(mdl);
 	return status;
 }
@@ -84,17 +85,48 @@ disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 	NTSTATUS	status;
 
 	if (!before && whole == len)
-		return read_aligned(dev, buf, len, off);
+		return aligned(dev, IRP_MJ_READ, buf, len, off);
 	if (whole > MAXLONG)
 		return STATUS_INVALID_PARAMETER;
 	tmp = ExAllocatePoolWithTag(NonPagedPoolNx, (SIZE_T)whole, TAG_FSD);
 	if (!tmp)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	status = read_aligned(dev, tmp, (ULONG)whole, off - before);
+	status = aligned(dev, IRP_MJ_READ, tmp, (ULONG)whole, off - before);
 	if (NT_SUCCESS(status))
 		RtlCopyMemory(buf, tmp + before, len);
 	ExFreePoolWithTag(tmp, TAG_FSD);
 	return status;
+}
+
+/* Meme memoire ; off et len sont des multiples du secteur. */
+NTSTATUS
+disk_write(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off)
+{
+	return aligned(dev, IRP_MJ_WRITE, buf, len, off);
+}
+
+/* Vider le cache du disque lui-meme. */
+NTSTATUS
+disk_flush(PDEVICE_OBJECT dev)
+{
+	PIRP		irp = IoAllocateIrp(dev->StackSize, FALSE);
+	KEVENT		event;
+	NTSTATUS	status;
+
+	if (!irp)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	KeInitializeEvent(&event, NotificationEvent, FALSE);
+	irp->RequestorMode = KernelMode;
+	irp->Tail.Overlay.Thread = PsGetCurrentThread();
+	IoGetNextIrpStackLocation(irp)->MajorFunction = IRP_MJ_FLUSH_BUFFERS;
+	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
+	(void)IoCallDriver(dev, irp);
+	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
+	status = irp->IoStatus.Status;
+	IoFreeIrp(irp);
+	/* un disque sans cache peut ne pas connaitre cette commande */
+	return status == STATUS_INVALID_DEVICE_REQUEST || status == STATUS_NOT_SUPPORTED ||
+	       status == STATUS_NOT_IMPLEMENTED ? STATUS_SUCCESS : status;
 }
 
 NTSTATUS

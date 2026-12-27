@@ -25,6 +25,7 @@ struct journal {
 	xfs_lsn_t	old_tail;	/* voir journal_start() */
 	struct logged	**table;	/* tampons presents dans le journal actif */
 	bool		freed;		/* le lot en cours rend des blocs */
+	bool		fresh;		/* il en donne, deja remplis par l'appelant */
 	uint32_t	nr_dirty;	/* a journaliser dans ce lot */
 	uint64_t	dirty_bytes;
 	struct xfs_buf_log_item	item;	/* donne le LSN aux tampons */

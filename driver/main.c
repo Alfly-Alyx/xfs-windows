@@ -55,21 +55,21 @@ handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		    FCB(sp->FileObject)->kind == FCB_VOLUME)
 			return forward(dev, irp, sent);
 		return STATUS_INVALID_DEVICE_REQUEST;
-	case IRP_MJ_FLUSH_BUFFERS:
-		if (is_volume && FCB(sp->FileObject) &&
-		    FCB(sp->FileObject)->kind == FCB_VOLUME)
-			return forward(dev, irp, sent);
-		return STATUS_SUCCESS;
+	case IRP_MJ_FLUSH_BUFFERS:	return fsd_flush(dev, irp, sent);
 	case IRP_MJ_SYSTEM_CONTROL:
 		if (is_volume)
 			return forward(dev, irp, sent);
 		return STATUS_INVALID_DEVICE_REQUEST;
-	case IRP_MJ_SHUTDOWN:
-		return STATUS_SUCCESS;
+	case IRP_MJ_SHUTDOWN:		return fsd_shutdown(dev, irp, sent);
 	case IRP_MJ_QUERY_EA:
 		return STATUS_NO_EAS_ON_FILE;
 	case IRP_MJ_SET_EA:
+		return STATUS_EAS_NOT_SUPPORTED;
 	case IRP_MJ_SET_SECURITY:
+		/* pour Windows, un volume sans droits : il accepte alors la demande */
+		if (is_volume && ((struct vcb *)dev->DeviceExtension)->writable)
+			return STATUS_INVALID_DEVICE_REQUEST;
+		return STATUS_MEDIA_WRITE_PROTECTED;
 	case IRP_MJ_SET_VOLUME_INFORMATION:
 		return STATUS_MEDIA_WRITE_PROTECTED;
 	default:
@@ -131,6 +131,33 @@ do_init(void *arg)
 	*(int *)arg = xc_init();
 }
 
+/* Parametre « ReadOnly » du service, different de 0 : ne jamais rien ecrire. */
+static BOOLEAN
+wants_read_only(PUNICODE_STRING registry)
+{
+	RTL_QUERY_REGISTRY_TABLE	table[3];
+	ULONG				value = 0, none = 0;
+	PWCHAR				path;
+	NTSTATUS			status;
+
+	path = fsd_alloc(registry->Length + sizeof(WCHAR));
+	if (!path)
+		return FALSE;
+	RtlCopyMemory(path, registry->Buffer, registry->Length);
+	RtlZeroMemory(table, sizeof(table));
+	table[0].Flags = RTL_QUERY_REGISTRY_SUBKEY;
+	table[0].Name = (PWCHAR)L"Parameters";
+	table[1].Flags = RTL_QUERY_REGISTRY_DIRECT | 0x100;	/* TYPECHECK */
+	table[1].Name = (PWCHAR)L"ReadOnly";
+	table[1].EntryContext = &value;
+	table[1].DefaultType = REG_DWORD << 24 | REG_DWORD;
+	table[1].DefaultData = &none;
+	table[1].DefaultLength = sizeof(none);
+	status = RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, path, table, NULL, NULL);
+	fsd_free(path);
+	return NT_SUCCESS(status) && value;
+}
+
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry);
 
 NTSTATUS NTAPI
@@ -140,8 +167,12 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	NTSTATUS	status;
 	int		i, error = 0;
 
-	UNREFERENCED_PARAMETER(registry);
 	global.driver = driver;
+	global.read_only = wants_read_only(registry);
+	InitializeListHead(&global.vcbs);
+	InitializeListHead(&global.closes);
+	ExInitializeFastMutex(&global.closes_lock);
+	KeInitializeEvent(&global.wake, SynchronizationEvent, FALSE);
 	ExInitializeResourceLite(&global.lock);
 	ExInitializeResourceLite(&global.core);
 	status = IoCreateDevice(driver, 0, &name, FILE_DEVICE_DISK_FILE_SYSTEM, 0,
@@ -150,6 +181,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 		status = core_run(do_init, &error);
 		if (NT_SUCCESS(status) && error)
 			status = core_status(error);
+		if (NT_SUCCESS(status))
+			status = background_start();
 		if (!NT_SUCCESS(status))
 			IoDeleteDevice(global.device);
 	}
@@ -180,6 +213,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 
 	/* Pas de DriverUnload : un systeme de fichiers reste charge. */
 	global.device->Flags &= ~DO_DEVICE_INITIALIZING;
+	IoRegisterShutdownNotification(global.device);
 	IoRegisterFileSystem(global.device);
 	automount_start();
 	return STATUS_SUCCESS;

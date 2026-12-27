@@ -1,0 +1,4 @@
+; Absent de la bibliotheque de MinGW
+LIBRARY ntoskrnl.exe
+EXPORTS
+KeQuerySystemTimePrecise

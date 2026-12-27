@@ -25,6 +25,7 @@ struct dir_job {
 	ULONG		out_max, out_used, last;
 	ULONG		nr;
 	NTSTATUS	status;
+	ULONG		tag;
 	WCHAR		upper[NAME_CHARS];
 	WCHAR		wide[NAME_CHARS];
 	struct lookup	lookup;
@@ -108,7 +109,7 @@ put_entry(struct dir_job *job, const WCHAR *name, ULONG chars, uint64_t ino,
 		/* pour un lien, EaSize contient sa nature */
 		if (job->class != FileDirectoryInformation &&
 		    (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-			d->EaSize = IO_REPARSE_TAG_SYMLINK;
+			d->EaSize = job->tag;
 		if (job->class == FileIdBothDirectoryInformation)
 			((FILE_ID_BOTH_DIR_INFORMATION *)d)->FileId.QuadPart = ino;
 		else if (job->class == FileIdFullDirectoryInformation)
@@ -143,15 +144,22 @@ static ULONG
 get_stat(struct dir_job *job, uint64_t ino, struct xc_stat *st)
 {
 	struct xc_inode	*ip;
+	struct fcb	*fcb;
 	ULONG		attributes;
 
+	fcb = find_fcb(job->fcb->vcb, ino);
+	if (fcb && fcb->ip) {		/* avec ce qui est encore dans le cache */
+		*st = fcb->st;
+		job->tag = fcb->tag;
+		return fcb->attributes;
+	}
 	if (xc_iget(job->fcb->vcb->vol, ino, &ip)) {
 		RtlZeroMemory(st, sizeof(*st));
 		st->mode = XC_IFREG;
 		return FILE_ATTRIBUTE_NORMAL;
 	}
 	xc_getattr(ip, st);
-	attributes = attributes_of(job->fcb->vcb, ip, st, job->fcb->st.ino);
+	attributes = attributes_of(job->fcb->vcb, ip, st, job->fcb->st.ino, &job->tag);
 	xc_iput(ip);
 	return attributes;
 }
@@ -168,6 +176,10 @@ do_list(void *arg)
 	ULONG			i, at, chars, attributes;
 	int			error, eof;
 
+	if (!job->fcb->ip) {
+		job->status = STATUS_VOLUME_DISMOUNTED;
+		return;
+	}
 	if (ccb->single) {			/* un nom precis, sans joker */
 		if (ccb->eof)
 			return;
@@ -274,6 +286,7 @@ list_directory(PIRP irp, PIO_STACK_LOCATION sp)
 	job->single = !!(sp->Flags & SL_RETURN_SINGLE_ENTRY);
 	job->batch_max = job->single && !ccb->pattern.Length ? 4 : len / (head + 2) + 4;
 
+	ExAcquireResourceSharedLite(&fcb->vcb->lock, TRUE);	/* find_fcb() */
 	/* deux lectures du meme dossier par le meme objet : l'une apres l'autre */
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 	first = !ccb->started;
@@ -298,6 +311,7 @@ list_directory(PIRP irp, PIO_STACK_LOCATION sp)
 		status = core_run(do_list, job);
 	}
 	ExReleaseResourceLite(&fcb->resource);
+	ExReleaseResourceLite(&fcb->vcb->lock);
 
 	if (NT_SUCCESS(status))
 		status = job->status;
@@ -342,12 +356,13 @@ fsd_directory(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case IRP_MN_QUERY_DIRECTORY:
 		return list_directory(irp, sp);
 	case IRP_MN_NOTIFY_CHANGE_DIRECTORY:
-		/* rien ne changera : la demande attend la fermeture du dossier */
 		*sent = TRUE;
+		ExAcquireResourceSharedLite(&vcb->lock, TRUE);
 		FsRtlNotifyFullChangeDirectory(vcb->notify_sync, &vcb->notify,
-			CCB(sp->FileObject), (PSTRING)&CCB(sp->FileObject)->path,
+			CCB(sp->FileObject), (PSTRING)&CCB(sp->FileObject)->name->path,
 			!!(sp->Flags & SL_WATCH_TREE), FALSE,
 			sp->Parameters.NotifyDirectory.CompletionFilter, irp, NULL, NULL);
+		ExReleaseResourceLite(&vcb->lock);
 		return STATUS_PENDING;
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;

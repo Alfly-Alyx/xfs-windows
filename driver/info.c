@@ -18,6 +18,22 @@ nt_time(const struct xc_time *t)
 	return r;
 }
 
+void
+from_nt_time(LONGLONG nt, struct xc_time *t)
+{
+	t->sec = nt / 10000000 - 11644473600LL;
+	t->nsec = (uint32_t)(nt % 10000000) * 100;
+}
+
+void
+time_now(struct xc_time *t)
+{
+	LARGE_INTEGER	now;
+
+	KeQuerySystemTimePrecise(&now);
+	from_nt_time(now.QuadPart, t);
+}
+
 ULONGLONG
 file_size(const struct xc_stat *st)
 {
@@ -50,12 +66,13 @@ is_directory(const struct fcb *fcb)
 }
 
 static void
-fill_standard(const struct fcb *fcb, FILE_STANDARD_INFORMATION *s)
+fill_standard(const struct fcb *fcb, const struct ccb *ccb, FILE_STANDARD_INFORMATION *s)
 {
 	RtlZeroMemory(s, sizeof(*s));
 	s->AllocationSize.QuadPart = file_allocated(&fcb->st);
 	s->EndOfFile.QuadPart = file_size(&fcb->st);
-	s->NumberOfLinks = fcb->st.nlink;
+	s->NumberOfLinks = fcb->deleted ? 0 : fcb->st.nlink;
+	s->DeletePending = fcb->deleted || (ccb && ccb->name && ccb->name->deleting);
 	s->Directory = is_directory(fcb);
 }
 
@@ -77,7 +94,7 @@ fill_network(const struct fcb *fcb, FILE_NETWORK_OPEN_INFORMATION *n)
 
 /* Nom complet : longueur entiere, puis ce qui tient. */
 static NTSTATUS
-put_name(const UNICODE_STRING *path, FILE_NAME_INFORMATION *n, ULONG max, ULONG_PTR *used)
+put_path(const UNICODE_STRING *path, FILE_NAME_INFORMATION *n, ULONG max, ULONG_PTR *used)
 {
 	ULONG	head = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName);
 	ULONG	fits;
@@ -89,6 +106,19 @@ put_name(const UNICODE_STRING *path, FILE_NAME_INFORMATION *n, ULONG max, ULONG_
 	RtlCopyMemory(n->FileName, path->Buffer, fits);
 	*used += head + fits;
 	return fits < path->Length ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+}
+
+/* Un renommage change le chemin sous vcb->lock. */
+static NTSTATUS
+put_name_of(PFILE_OBJECT file, FILE_NAME_INFORMATION *n, ULONG max, ULONG_PTR *used)
+{
+	struct vcb	*vcb = FCB(file)->vcb;
+	NTSTATUS	status;
+
+	ExAcquireResourceSharedLite(&vcb->lock, TRUE);
+	status = put_path(&CCB(file)->name->path, n, max, used);
+	ExReleaseResourceLite(&vcb->lock);
+	return status;
 }
 
 static NTSTATUS
@@ -143,7 +173,7 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return STATUS_SUCCESS;
 	case FileStandardInformation:
 		NEED(FILE_STANDARD_INFORMATION);
-		fill_standard(fcb, buf);
+		fill_standard(fcb, CCB(file), buf);
 		return STATUS_SUCCESS;
 	case FileInternalInformation:
 		NEED(FILE_INTERNAL_INFORMATION);
@@ -166,11 +196,11 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		((PFILE_ATTRIBUTE_TAG_INFORMATION)buf)->FileAttributes = fcb->attributes;
 		if (fcb->kind == FCB_LINK)
 			((PFILE_ATTRIBUTE_TAG_INFORMATION)buf)->ReparseTag =
-				IO_REPARSE_TAG_SYMLINK;
+				fcb->tag;
 		return STATUS_SUCCESS;
 	case FileNameInformation:
 	case 48:				/* FileNormalizedNameInformation */
-		return put_name(&CCB(file)->path, buf, max, used);
+		return put_name_of(file, buf, max, used);
 	case FileStreamInformation:
 		return put_stream(fcb, buf, max, used);
 	case FileAllInformation:
@@ -178,33 +208,16 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		if (max < sizeof(FILE_ALL_INFORMATION))
 			return STATUS_INFO_LENGTH_MISMATCH;
 		fill_basic(&fcb->st, fcb->attributes, &all->BasicInformation);
-		fill_standard(fcb, &all->StandardInformation);
+		fill_standard(fcb, CCB(file), &all->StandardInformation);
 		all->InternalInformation.IndexNumber.QuadPart = fcb->st.ino;
 		all->EaInformation.EaSize = 0;
 		all->PositionInformation.CurrentByteOffset = file->CurrentByteOffset;
 		*used = FIELD_OFFSET(FILE_ALL_INFORMATION, NameInformation);
-		return put_name(&CCB(file)->path, &all->NameInformation,
-				max - (ULONG)*used, used);
+		return put_name_of(file, &all->NameInformation,
+				   max - (ULONG)*used, used);
 	default:
 		return STATUS_INVALID_PARAMETER;
 	}
-}
-
-NTSTATUS
-fsd_set_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
-{
-	PIO_STACK_LOCATION		sp = SP(irp);
-	PFILE_POSITION_INFORMATION	p = irp->AssociatedIrp.SystemBuffer;
-
-	UNREFERENCED_PARAMETER(sent);
-	if (dev == global.device || !FCB(sp->FileObject))
-		return STATUS_INVALID_PARAMETER;
-	if (sp->Parameters.SetFile.FileInformationClass != FilePositionInformation)
-		return STATUS_MEDIA_WRITE_PROTECTED;
-	if (sp->Parameters.SetFile.Length < sizeof(*p) || p->CurrentByteOffset.QuadPart < 0)
-		return STATUS_INVALID_PARAMETER;
-	sp->FileObject->CurrentByteOffset = p->CurrentByteOffset;
-	return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -216,13 +229,15 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	PVOID			buf = irp->AssociatedIrp.SystemBuffer;
 	ULONG			max = sp->Parameters.QueryVolume.Length, head, fits, len, per;
 	ULONG_PTR		*used = &irp->IoStatus.Information;
-	ULONGLONG		unit;
+	ULONGLONG		unit, free;
 	NTSTATUS		status = STATUS_SUCCESS;
 
 	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !buf)
 		return STATUS_INVALID_PARAMETER;
 	/* blocs plus petits que les secteurs du disque : compter en secteurs */
+	free = vcb->info.free_blocks;
+	free -= min(free, (ULONGLONG)vcb->reserved);
 	unit = max(vcb->info.block_size, vcb->sector);
 	per = (ULONG)(unit / vcb->sector);
 #define UNITS(blocks)	((LONGLONG)((blocks) * vcb->info.block_size / unit))
@@ -252,7 +267,8 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		len = sizeof(fs_name) - sizeof(WCHAR);
 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
 			FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |
-			FILE_READ_ONLY_VOLUME | FILE_SUPPORTS_REPARSE_POINTS |
+			(vcb->writable ? 0 : FILE_READ_ONLY_VOLUME) |
+			FILE_SUPPORTS_REPARSE_POINTS |
 			FILE_SUPPORTS_SPARSE_FILES | FILE_SUPPORTS_HARD_LINKS;
 		a->MaximumComponentNameLength = XC_NAME_MAX;
 		a->FileSystemNameLength = len;
@@ -266,7 +282,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 
 		NEED(FILE_FS_SIZE_INFORMATION);
 		s->TotalAllocationUnits.QuadPart = UNITS(vcb->info.total_blocks);
-		s->AvailableAllocationUnits.QuadPart = UNITS(vcb->info.free_blocks);
+		s->AvailableAllocationUnits.QuadPart = UNITS(free);
 		s->SectorsPerAllocationUnit = per;
 		s->BytesPerSector = vcb->sector;
 		return status;
@@ -278,7 +294,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		s->TotalAllocationUnits.QuadPart = UNITS(vcb->info.total_blocks);
 		s->CallerAvailableAllocationUnits.QuadPart =
 			s->ActualAvailableAllocationUnits.QuadPart =
-				UNITS(vcb->info.free_blocks);
+				UNITS(free);
 		s->SectorsPerAllocationUnit = per;
 		s->BytesPerSector = vcb->sector;
 		return status;
@@ -288,7 +304,8 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 
 		NEED(FILE_FS_DEVICE_INFORMATION);
 		d->DeviceType = FILE_DEVICE_DISK;
-		d->Characteristics = vcb->target->Characteristics | FILE_READ_ONLY_DEVICE;
+		d->Characteristics = vcb->target->Characteristics |
+			(vcb->writable ? 0 : FILE_READ_ONLY_DEVICE);
 		return status;
 	}
 	default:
@@ -333,7 +350,7 @@ fast_standard(PFILE_OBJECT file, BOOLEAN wait, PFILE_STANDARD_INFORMATION buf,
 	UNREFERENCED_PARAMETER(dev);
 	if (!fcb)
 		return FALSE;
-	fill_standard(fcb, buf);
+	fill_standard(fcb, CCB(file), buf);
 	ios->Status = STATUS_SUCCESS;
 	ios->Information = sizeof(*buf);
 	return TRUE;

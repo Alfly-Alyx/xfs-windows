@@ -16,6 +16,7 @@ struct disk {
 	uint64_t	size;
 	ULONG		sector;
 	BOOLEAN		gone;		/* disque arrache */
+	BOOLEAN		writable, hotplug;
 	LONG		refs;
 	ULONG		reads, writes;
 	uint64_t	written;
@@ -36,6 +37,16 @@ void	check(BOOLEAN ok, const char *what);
 extern int errors;
 
 /* Un IRP complet vers dev ; rend IoStatus.Status. */
+extern BOOLEAN		busy_close;		/* IRP_MJ_CLOSE ne peut pas prendre de verrou */
+extern ULONG		reports;		/* changements signales */
+extern WCHAR		last_report[600];
+/* Ce que le cache garde encore : l'ecrire (une page sur n), rendre les fichiers. */
+void	lazy_writer(ULONG n);
+/* TRUE : le cache garde ce fichier ferme, il enverra IRP_MJ_CLOSE lui-meme. */
+BOOLEAN	cache_keeps(PFILE_OBJECT file, PVPB vpb);
+void	drop_vpb(PVPB vpb);
+ULONG	rnd(ULONG n);
+
 NTSTATUS send(PDEVICE_OBJECT dev, PIRP irp);
 PIRP	new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file);
 void	free_irp(PIRP irp);

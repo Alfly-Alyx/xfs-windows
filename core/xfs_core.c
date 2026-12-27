@@ -120,12 +120,17 @@ xc_error(
 	case EDIRTYLOG:		return XC_DIRTY;
 	case EOPNOTSUPP:	return XC_UNSUPPORTED;
 	case EFSCORRUPTED:
-	case EFSBADCRC:
-	case ENOSPC:		return XC_CORRUPT;
+	case EFSBADCRC:		return XC_CORRUPT;
 	case ENOMEM:		return XC_NO_MEMORY;
 	case ENOENT:		return XC_NOT_FOUND;
 	case EINVAL:
 	case ENOTDIR:		return XC_INVALID;
+	case ENOSPC:		return XC_NO_SPACE;
+	case EEXIST:		return XC_EXISTS;
+	case ENOTEMPTY:		return XC_NOT_EMPTY;
+	case EROFS:		return XC_READ_ONLY;
+	case EFBIG:
+	case EMLINK:		return XC_TOO_BIG;
 	default:		return XC_IO;
 	}
 }
@@ -243,6 +248,8 @@ mount_super(
 		free_targets(&vol->mp);
 		return -EIO;
 	}
+	/* oublie par xfsprogs : place des attributs quand l'inode est plein */
+	M_IGEO(&vol->mp)->attr_fork_offset = xfs_bmap_compute_attr_offset(&vol->mp);
 	return 0;
 }
 
@@ -575,6 +582,7 @@ xc_getattr(
 	get_time(&st->ctime, &ctime);
 	if (xfs_has_v3inodes(ip->i_mount))
 		get_time(&st->crtime, &ip->i_crtime);
+	st->shared = xfs_is_reflink_inode(ip);
 }
 
 static NOINLINE int

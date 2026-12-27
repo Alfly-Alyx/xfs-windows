@@ -118,8 +118,8 @@ name_to_utf8(const WCHAR *name, ULONG chars, char *out)
 
 /*
  * Recherche sans distinguer les majuscules. XFS ne sait chercher qu'un nom
- * exact : le dossier est lu une fois et ses noms gardes en memoire. Le volume
- * ne changeant pas, cette copie reste juste.
+ * exact : le dossier est lu une fois et ses noms gardes en memoire. Cette copie
+ * suit les creations et les suppressions.
  */
 struct index_entry {
 	uint64_t	ino;
@@ -153,7 +153,7 @@ hash_name(const WCHAR *name, ULONG chars)
 	return h;
 }
 
-static BOOLEAN
+BOOLEAN
 same_name(const WCHAR *a, const WCHAR *b, ULONG chars)
 {
 	ULONG	i;
@@ -278,6 +278,70 @@ front:
 	l->vcb->indexes = x;
 	*out = x;
 	return 0;
+}
+
+static struct dirindex *
+known_index(struct vcb *vcb, uint64_t dir)
+{
+	struct dirindex	*x;
+
+	for (x = vcb->indexes; x && x->ino != dir; x = x->next)
+		;
+	return x;
+}
+
+/* Dans le doute : le dossier sera relu. */
+static void
+drop_index(struct vcb *vcb, struct dirindex *bad)
+{
+	struct dirindex	**p;
+
+	for (p = &vcb->indexes; *p != bad; p = &(*p)->next)
+		;
+	*p = bad->next;
+	free_index(bad);
+}
+
+void
+index_add(struct vcb *vcb, uint64_t dir, const char *name, ULONG len, uint64_t ino)
+{
+	struct dirindex		*x = known_index(vcb, dir);
+	struct index_entry	*e;
+	ULONG			b;
+
+	if (!x)
+		return;
+	/* trop de noms par case, ou plus de memoire */
+	if (x->nr >= x->nr_buckets * 4 || !add_name(x, name, len, ino, 0)) {
+		drop_index(vcb, x);
+		return;
+	}
+	e = &x->entries[x->nr - 1];
+	b = e->hash & (x->nr_buckets - 1);
+	e->next = x->buckets[b];
+	x->buckets[b] = x->nr;
+}
+
+void
+index_remove(struct vcb *vcb, uint64_t dir, const char *name, ULONG len)
+{
+	struct dirindex		*x = known_index(vcb, dir);
+	WCHAR			wide[NAME_CHARS];
+	struct index_entry	*e;
+	ULONG			*p, hash;
+
+	if (!x)
+		return;
+	hash = hash_name(wide, name_to_utf16(name, len, wide));
+	for (p = &x->buckets[hash & (x->nr_buckets - 1)]; *p; p = &e->next) {
+		e = &x->entries[*p - 1];
+		if (e->hash == hash && x->names[e->name] == len &&
+		    RtlCompareMemory(x->names + e->name + 1, name, len) == len) {
+			*p = e->next;
+			return;
+		}
+	}
+	drop_index(vcb, x);
 }
 
 void

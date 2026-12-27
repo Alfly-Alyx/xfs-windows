@@ -1,51 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Lecture. Le volume ne changeant pas, aucun verrou n'est necessaire ici. */
+/* Lecture. */
 #include "fsd.h"
 
 #define MAX_TRANSFER	(1U << 20)
 
-static struct extent *
-find_extent(struct fcb *fcb, ULONGLONG pos)
-{
-	ULONG	low = 0, high = fcb->nr_map, mid;
-
-	while (low < high) {
-		mid = (low + high) / 2;
-		if (pos < fcb->map[mid].off)
-			high = mid;
-		else if (pos >= fcb->map[mid].off + fcb->map[mid].len)
-			low = mid + 1;
-		else
-			return &fcb->map[mid];
-	}
-	return NULL;
-}
-
 static NTSTATUS
-read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done)
+read_blocks(struct fcb *fcb, PIRP irp, PUCHAR to, ULONGLONG off, ULONG want, ULONG len)
 {
 	struct vcb	*vcb = fcb->vcb;
 	ULONG		mask = vcb->sector - 1;
-	ULONGLONG	size = fcb->header.FileSize.QuadPart, disk, run;
-	ULONG		want = (ULONG)min(len, size - off), at = 0, whole;
+	ULONGLONG	disk, run;
+	ULONG		at = 0, whole;
 	struct extent	*e;
-	PUCHAR		to, tmp;
+	PUCHAR		tmp;
 	NTSTATUS	status;
 
-	status = lock_user_buffer(irp, len, IoWriteAccess);
-	if (!NT_SUCCESS(status))
-		return status;
-	to = MmGetSystemAddressForMdlSafe(irp->MdlAddress,
-					  NormalPagePriority | MdlMappingNoExecute);
-	if (!to)
-		return STATUS_INSUFFICIENT_RESOURCES;
+	if (!fcb->mapped)
+		return STATUS_VOLUME_DISMOUNTED;
 
 	while (at < want) {
 		e = find_extent(fcb, off + at);
-		if (!e)
-			return STATUS_FILE_CORRUPT_ERROR;
-		run = min(e->off + e->len - (off + at), want - at);
-		if (e->disk == XC_HOLE) {
+		/* un trou, ou des blocs pas encore choisis */
+		run = e ? min(e->off + e->len - (off + at), want - at) : want - at;
+		if (!e || e->disk < 0) {
 			RtlZeroMemory(to + at, (SIZE_T)run);
 			at += (ULONG)run;
 			continue;
@@ -69,10 +46,32 @@ read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done
 			return status;
 		at += (ULONG)run;
 	}
+	return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done)
+{
+	ULONGLONG	size = fcb->header.FileSize.QuadPart;
+	ULONG		want = off < size ? (ULONG)min(len, size - off) : 0;
+	NTSTATUS	status;
+	PUCHAR		to;
+
+	status = lock_user_buffer(irp, len, IoWriteAccess);
+	if (!NT_SUCCESS(status))
+		return status;
+	to = MmGetSystemAddressForMdlSafe(irp->MdlAddress,
+					  NormalPagePriority | MdlMappingNoExecute);
+	if (!to)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	status = read_blocks(fcb, irp, to, off, want, len);
+	ExReleaseResourceLite(&fcb->map_lock);
 	/* apres la fin du fichier : ne pas montrer le reste du bloc */
 	RtlZeroMemory(to + want, len - want);
-	*done = want;
-	return STATUS_SUCCESS;
+	if (NT_SUCCESS(status))
+		*done = want;
+	return status;
 }
 
 static NTSTATUS
@@ -109,22 +108,21 @@ read_cached(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, ULO
 }
 
 static NTSTATUS
-volume_io(struct vcb *vcb, PIRP irp, UCHAR major, ULONGLONG off, ULONG len)
+read_volume(struct vcb *vcb, PIRP irp, ULONGLONG off, ULONG len)
 {
 	NTSTATUS	status;
 
 	if ((off | len) & (vcb->sector - 1))
 		return STATUS_INVALID_PARAMETER;
 	if (off >= vcb->size)
-		return major == IRP_MJ_READ ? STATUS_END_OF_FILE : STATUS_DISK_FULL;
+		return STATUS_END_OF_FILE;
 	len = (ULONG)min(len, vcb->size - off);
 	if (!len)
 		return STATUS_SUCCESS;
-	status = lock_user_buffer(irp, len, major == IRP_MJ_READ ? IoWriteAccess :
-				  IoReadAccess);
+	status = lock_user_buffer(irp, len, IoWriteAccess);
 	if (!NT_SUCCESS(status))
 		return status;
-	return disk_mdl(vcb->target, major, irp->MdlAddress, 0, len, off,
+	return disk_mdl(vcb->target, IRP_MJ_READ, irp->MdlAddress, 0, len, off,
 			&irp->IoStatus.Information);
 }
 
@@ -151,7 +149,7 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (off.QuadPart < 0)
 		return STATUS_INVALID_PARAMETER;
 	if (fcb->kind == FCB_VOLUME) {
-		status = volume_io(vcb, irp, IRP_MJ_READ, off.QuadPart, len);
+		status = read_volume(vcb, irp, off.QuadPart, len);
 		goto done;
 	}
 	if (fcb->kind == FCB_DIR)
@@ -175,6 +173,14 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (paging || (irp->Flags & IRP_NOCACHE)) {
 		if ((off.QuadPart | len) & (vcb->sector - 1))
 			return STATUS_INVALID_PARAMETER;
+		if (!paging && fcb->section.DataSectionObject) {
+			/* le cache peut etre plus recent que le disque */
+			IO_STATUS_BLOCK	ios;
+
+			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+			CcFlushCache(&fcb->section, &off, len, &ios);
+			ExReleaseResourceLite(&fcb->resource);
+		}
 		status = read_direct(fcb, irp, off.QuadPart, len,
 				     &irp->IoStatus.Information);
 	} else {
@@ -184,44 +190,6 @@ done:
 	if (NT_SUCCESS(status) && !paging && (file->Flags & FO_SYNCHRONOUS_IO))
 		file->CurrentByteOffset.QuadPart = off.QuadPart +
 				irp->IoStatus.Information;
-	return status;
-}
-
-/*
- * Seul un outil de formatage ecrit : sur le volume lui-meme, verrouille ou
- * demonte. Ce que le coeur a lu devient alors perime.
- */
-NTSTATUS
-fsd_write(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
-{
-	PIO_STACK_LOCATION	sp = SP(irp);
-	PFILE_OBJECT		file = sp->FileObject;
-	struct vcb		*vcb = dev->DeviceExtension;
-	NTSTATUS		status;
-
-	UNREFERENCED_PARAMETER(sent);
-	if (dev == global.device || !file || !FCB(file))
-		return STATUS_INVALID_DEVICE_REQUEST;
-	if (FCB(file)->kind != FCB_VOLUME)
-		return STATUS_MEDIA_WRITE_PROTECTED;
-	if (sp->Parameters.Write.ByteOffset.QuadPart < 0)
-		return STATUS_INVALID_PARAMETER;
-	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-	if (!(vcb->flags & VCB_DISMOUNTED) && vcb->locker != file)
-		status = STATUS_ACCESS_DENIED;
-	else
-		status = STATUS_SUCCESS;
-	if (NT_SUCCESS(status))
-		vcb->flags |= VCB_REWRITTEN;
-	ExReleaseResourceLite(&vcb->lock);
-	if (NT_SUCCESS(status))
-		status = volume_io(vcb, irp, IRP_MJ_WRITE,
-				   sp->Parameters.Write.ByteOffset.QuadPart,
-				   sp->Parameters.Write.Length);
-	if (NT_SUCCESS(status) && (file->Flags & FO_SYNCHRONOUS_IO))
-		file->CurrentByteOffset.QuadPart =
-			sp->Parameters.Write.ByteOffset.QuadPart +
-			irp->IoStatus.Information;
 	return status;
 }
 

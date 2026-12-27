@@ -11,7 +11,10 @@ struct open_job {
 	uint64_t		start;		/* dossier de depart */
 	const WCHAR		*name;		/* chemin demande */
 	ULONG			chars;
-	BOOLEAN			exact, open_link, want_data;
+	BOOLEAN			exact, open_link;
+	/* creer ce nom s'il n'existe pas */
+	BOOLEAN			may_create, make_dir;
+	ULONG			new_attributes;
 	WCHAR			*path;		/* chemin trouve, a completer */
 	ULONG			path_chars;
 	/* resultat */
@@ -21,57 +24,42 @@ struct open_job {
 	struct xc_inode		*ip;		/* sinon */
 	struct xc_stat		st;
 	ULONG			attributes;
-	struct extent		*map;
-	ULONG			nr_map;
+	ULONG			tag;
+	BOOLEAN			created;
+	char			utf8[NAME_CHARS * 3];	/* dernier nom ; racine : vide */
+	LONG			len;
 	ULONG			unparsed;	/* STATUS_REPARSE */
-	char			link[XC_LINK_MAX + 1];
+	REPARSE_DATA_BUFFER	*link;
 	struct lookup		lookup;
 };
 
-/* Emplacement de tous les blocs du fichier. */
+/* job->ino : le dossier ; job->lookup : le nom qui n'y est pas. */
 static NTSTATUS
-load_map(struct open_job *job, struct xc_inode *ip, uint64_t size)
+make_file(struct open_job *job, struct xc_inode **ipp)
 {
-	struct extent	*map = NULL, *bigger, *last;
-	ULONG		nr = 0, max = 0;
-	uint64_t	off = 0, len;
-	int64_t		disk;
+	struct make	make = { .vcb = job->vcb, .dir = job->ino, .name = job->utf8,
+				 .is_dir = job->make_dir };
 	int		error;
 
-	while (off < size) {
-		len = size - off;
-		error = xc_map(ip, off, &len, &disk);
-		if (error) {
-			fsd_free(map);
-			return core_status(error);
-		}
-		last = nr ? &map[nr - 1] : NULL;
-		if (last && (disk == XC_HOLE ? last->disk == XC_HOLE :
-			     last->disk != XC_HOLE &&
-			     last->disk + (LONGLONG)last->len == disk)) {
-			last->len += len;
-			off += len;
-			continue;
-		}
-		if (nr == max) {
-			max = max ? max * 2 : 4;
-			bigger = max <= MAXLONG / sizeof(*map) ?
-					fsd_alloc(max * sizeof(*map)) : NULL;
-			if (!bigger) {
-				fsd_free(map);
-				return STATUS_INSUFFICIENT_RESOURCES;
-			}
-			RtlCopyMemory(bigger, map, nr * sizeof(*map));
-			fsd_free(map);
-			map = bigger;
-		}
-		map[nr].off = off;
-		map[nr].len = len;
-		map[nr++].disk = disk;
-		off += len;
-	}
-	job->map = map;
-	job->nr_map = nr;
+	job->len = name_to_utf8(job->lookup.name, job->lookup.chars, job->utf8);
+	if (job->len <= 0 || job->len > XC_NAME_MAX)
+		return STATUS_OBJECT_NAME_INVALID;
+	make.len = job->len;
+	error = make_inode(&make);
+	if (error)
+		return core_status(error);
+	xc_getattr(make.ip, &job->st);
+	if (job->new_attributes)
+		set_dos_attributes(make.ip, &job->st, job->new_attributes);
+	job->parent = job->ino;
+	job->ino = job->st.ino;
+	if (job->path[job->path_chars - 1] != L'\\')
+		job->path[job->path_chars++] = L'\\';
+	RtlCopyMemory(job->path + job->path_chars, job->lookup.name,
+		      job->lookup.chars * sizeof(WCHAR));
+	job->path_chars += job->lookup.chars;
+	job->created = TRUE;
+	*ipp = make.ip;
 	return STATUS_SUCCESS;
 }
 
@@ -120,7 +108,16 @@ walk(struct open_job *job, struct xc_inode **ipp)
 		xc_getattr(ip, &job->st);
 
 		if ((job->st.mode & XC_IFMT) == XC_IFLNK && !(last && job->open_link)) {
-			error = xc_readlink(ip, job->link);
+			ULONG	size;
+
+			/* donne tel quel a Windows, qui le libere */
+			job->link = ExAllocatePoolWithTag(NonPagedPoolNx, REPARSE_MAX,
+							  TAG_FSD);
+			error = -ENOMEM;
+			if (job->link) {
+				RtlZeroMemory(job->link, REPARSE_MAX);
+				error = read_reparse(ip, job->link, &size);
+			}
 			xc_iput(ip);
 			job->unparsed = (job->chars - end) * sizeof(WCHAR);
 			return error ? core_status(error) : STATUS_REPARSE;
@@ -130,15 +127,52 @@ walk(struct open_job *job, struct xc_inode **ipp)
 		RtlCopyMemory(job->path + job->path_chars, l->found,
 			      l->found_chars * sizeof(WCHAR));
 		job->path_chars += l->found_chars;
+		job->len = name_to_utf8(l->found, l->found_chars, job->utf8);
 		i = end;
 	}
 	*ipp = ip;
 	return STATUS_SUCCESS;
 fail:
 	xc_iput(dir);
+	if (xc_error(error) == XC_NOT_FOUND && last && job->may_create)
+		return make_file(job, ipp);
 	if (xc_error(error) == XC_NOT_FOUND && !last)
 		return STATUS_OBJECT_PATH_NOT_FOUND;
 	return core_status(error);
+}
+
+struct map_job {
+	struct fcb	*fcb;
+	NTSTATUS	status;
+};
+
+static void
+do_map(void *arg)
+{
+	struct map_job	*job = arg;
+	struct fcb	*fcb = job->fcb;
+
+	job->status = map_load(fcb, fcb->ip, 0,
+			       ROUND_UP(fcb->disk_size, fcb->vcb->info.block_size));
+}
+
+/* Emplacement de tous les blocs du fichier. */
+static NTSTATUS
+load_map(struct fcb *fcb)
+{
+	struct map_job	job = { fcb, STATUS_SUCCESS };
+	NTSTATUS	status;
+
+	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
+	status = core_run(do_map, &job);
+	if (NT_SUCCESS(status))
+		status = job.status;
+	if (NT_SUCCESS(status))
+		fcb->mapped = TRUE;
+	else
+		map_cut(fcb, 0);
+	ExReleaseResourceLite(&fcb->map_lock);
+	return status;
 }
 
 static void
@@ -152,13 +186,9 @@ do_open(void *arg)
 		return;
 	job->fcb = find_fcb(job->vcb, job->ino);
 	if (!job->fcb)
-		job->attributes = attributes_of(job->vcb, ip, &job->st, job->parent);
-	if (job->want_data && (job->st.mode & XC_IFMT) == XC_IFREG &&
-	    !(job->fcb && job->fcb->mapped))
-		job->status = load_map(job, ip, job->st.size);
-	else
-		job->want_data = FALSE;
-	if (job->fcb || !NT_SUCCESS(job->status))
+		job->attributes = attributes_of(job->vcb, ip, &job->st, job->parent,
+						&job->tag);
+	if (job->fcb)
 		xc_iput(ip);
 	else
 		job->ip = ip;
@@ -190,13 +220,12 @@ check_path(const WCHAR *name, ULONG chars, BOOLEAN relative)
 static NTSTATUS
 reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 {
-	REPARSE_DATA_BUFFER	*r;
 	WCHAR			*full;
 	ULONG			before, len;
 
 	if (related) {
 		/* Windows part du nom complet, sans RelatedFileObject */
-		before = related->path.Length;
+		before = related->name->path.Length;
 		if (before == sizeof(WCHAR))
 			before = 0;		/* racine */
 		len = before + sizeof(WCHAR) + file->FileName.Length;
@@ -205,7 +234,7 @@ reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 		full = ExAllocatePoolWithTag(PagedPool, len, TAG_FSD);
 		if (!full)
 			return STATUS_INSUFFICIENT_RESOURCES;
-		RtlCopyMemory(full, related->path.Buffer, before);
+		RtlCopyMemory(full, related->name->path.Buffer, before);
 		full[before / sizeof(WCHAR)] = L'\\';
 		RtlCopyMemory((PUCHAR)full + before + sizeof(WCHAR),
 			      file->FileName.Buffer, file->FileName.Length);
@@ -214,28 +243,65 @@ reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 		file->FileName.Buffer = full;
 		file->FileName.Length = file->FileName.MaximumLength = (USHORT)len;
 	}
-	r = ExAllocatePoolWithTag(NonPagedPoolNx, REPARSE_MAX, TAG_FSD);
-	if (!r)
-		return STATUS_INSUFFICIENT_RESOURCES;
-	RtlZeroMemory(r, REPARSE_MAX);
-	fill_reparse(job->link, r);
-	r->Reserved = (USHORT)job->unparsed;
-	irp->Tail.Overlay.AuxiliaryBuffer = (PVOID)r;	/* libere par Windows */
-	irp->IoStatus.Information = IO_REPARSE_TAG_SYMLINK;
+	job->link->Reserved = (USHORT)job->unparsed;
+	irp->IoStatus.Information = job->link->ReparseTag;
+	irp->Tail.Overlay.AuxiliaryBuffer = (PVOID)job->link;	/* libere par Windows */
+	job->link = NULL;
 	return STATUS_REPARSE;
 }
 
-static struct ccb *
-new_ccb(const WCHAR *path, ULONG chars)
+/* Le nom par lequel ce fichier vient d'etre trouve. vcb->lock exclusif. */
+static struct name *
+get_name(struct fcb *fcb, const struct open_job *job)
 {
-	struct ccb	*ccb = fsd_alloc(sizeof(*ccb) + chars * sizeof(WCHAR));
+	struct name	*name;
+	PLIST_ENTRY	e;
+	PWCH		path;
 
-	if (ccb) {
-		ccb->path.Buffer = (PWCH)(ccb + 1);
-		ccb->path.Length = ccb->path.MaximumLength = (USHORT)(chars * sizeof(WCHAR));
-		RtlCopyMemory(ccb->path.Buffer, path, chars * sizeof(WCHAR));
+	for (e = fcb->names.Flink; e != &fcb->names; e = e->Flink) {
+		name = CONTAINING_RECORD(e, struct name, link);
+		if (name->parent != job->parent || name->len != (ULONG)job->len ||
+		    RtlCompareMemory(name->utf8, job->utf8, job->len) != name->len)
+			continue;
+		if (!name->handles) {	/* un dossier au-dessus a pu etre renomme */
+			path = fsd_alloc(job->path_chars * sizeof(WCHAR));
+			if (!path)
+				return NULL;
+			fsd_free(name->path.Buffer);
+			name->path.Buffer = path;
+			goto fill;
+		}
+		name->refs++;
+		return name;
 	}
-	return ccb;
+	name = fsd_alloc(sizeof(*name));
+	path = fsd_alloc(job->path_chars * sizeof(WCHAR));
+	if (!name || !path) {
+		fsd_free(name);
+		fsd_free(path);
+		return NULL;
+	}
+	name->path.Buffer = path;
+	name->parent = job->parent;
+	name->len = job->len;
+	RtlCopyMemory(name->utf8, job->utf8, job->len);
+	InsertTailList(&fcb->names, &name->link);
+fill:
+	name->refs++;
+	name->path.Length = name->path.MaximumLength =
+			(USHORT)(job->path_chars * sizeof(WCHAR));
+	RtlCopyMemory(path, job->path, name->path.Length);
+	return name;
+}
+
+static void
+free_ccb(struct ccb *ccb)
+{
+	if (!ccb)
+		return;
+	put_name(ccb->name);
+	fsd_free(ccb->pattern.Buffer);
+	fsd_free(ccb);
 }
 
 /* Partage, puis rattachement de l'objet fichier. vcb->lock exclusif. */
@@ -255,6 +321,9 @@ attach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file, ACCESS_MASK access,
 	fcb->opens++;
 	fcb->vcb->handles++;
 	fcb->vcb->opens++;
+	if (ccb->name)
+		ccb->name->handles++;
+	ccb->fcb = fcb;
 	file->FsContext = fcb;
 	file->FsContext2 = ccb;
 	file->SectionObjectPointer = &fcb->section;
@@ -271,17 +340,144 @@ open_volume(struct vcb *vcb, PFILE_OBJECT file, ACCESS_MASK access, USHORT share
 
 	if (options & FILE_DIRECTORY_FILE)
 		return STATUS_NOT_A_DIRECTORY;
-	ccb = new_ccb(L"", 0);
+	ccb = fsd_alloc(sizeof(*ccb));
 	if (!ccb)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	status = attach(&vcb->volume, ccb, file, access, share);
 	if (!NT_SUCCESS(status)) {
-		fsd_free(ccb);
+		free_ccb(ccb);
 		return status;
 	}
 	file->Flags |= FO_NO_INTERMEDIATE_BUFFERING;
 	return STATUS_SUCCESS;
 }
+
+static NTSTATUS
+new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
+{
+	struct fcb	*fcb;
+	NTSTATUS	status;
+	uint32_t	type = job->st.mode & XC_IFMT;
+
+	fcb = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*fcb), TAG_FSD);
+	if (!fcb)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	status = init_fcb(fcb, vcb, type == XC_IFDIR ? FCB_DIR : type == XC_IFREG ? FCB_FILE :
+			  type == XC_IFLNK ? FCB_LINK : FCB_OTHER);
+	if (!NT_SUCCESS(status)) {
+		ExFreePoolWithTag(fcb, TAG_FSD);
+		return status;
+	}
+	fcb->ip = job->ip;
+	job->ip = NULL;
+	fcb->st = job->st;
+	fcb->disk_size = job->st.size;
+	fcb->attributes = job->attributes;
+	fcb->tag = job->tag;
+	if (fcb->kind == FCB_FILE)
+		set_sizes(fcb, fcb->st.size);
+	InsertTailList(&vcb->fcbs, &fcb->link);
+	*out = fcb;
+	return STATUS_SUCCESS;
+}
+
+/* Ce que cette ouverture demande est-il permis ? */
+static NTSTATUS
+check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG options,
+	   ULONG disposition, ACCESS_MASK access, BOOLEAN must_be_dir)
+{
+	BOOLEAN		writable = fcb->vcb->writable;
+	BOOLEAN		replace = disposition != FILE_OPEN && disposition != FILE_OPEN_IF &&
+				  disposition != FILE_CREATE;
+	BOOLEAN		is_dir = fcb->kind == FCB_DIR ||
+				 (fcb->kind == FCB_LINK &&
+				  (fcb->attributes & FILE_ATTRIBUTE_DIRECTORY));
+	LARGE_INTEGER	zero = { .QuadPart = 0 };
+
+	if (name->deleting)
+		return STATUS_DELETE_PENDING;
+	if (job->created)
+		return STATUS_SUCCESS;
+	if (disposition == FILE_CREATE)
+		return STATUS_OBJECT_NAME_COLLISION;
+	if (is_dir && (options & FILE_NON_DIRECTORY_FILE))
+		return STATUS_FILE_IS_A_DIRECTORY;
+	if (!is_dir && ((options & FILE_DIRECTORY_FILE) || must_be_dir))
+		return STATUS_NOT_A_DIRECTORY;
+	if (replace && !writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	if (!writable && (access & WRITE_ACCESS))
+		return STATUS_ACCESS_DENIED;
+	if ((options & FILE_DELETE_ON_CLOSE) &&
+	    (!writable || !name->len || (fcb->attributes & FILE_ATTRIBUTE_READONLY)))
+		return STATUS_CANNOT_DELETE;
+	if (replace) {
+		if (is_dir)
+			return STATUS_OBJECT_NAME_COLLISION;
+		if (fcb->kind != FCB_FILE || (fcb->attributes & FILE_ATTRIBUTE_READONLY) ||
+		    /* Windows exige que ces attributs soient repetes */
+		    ((fcb->attributes & ~job->new_attributes) &
+		     (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
+			return STATUS_ACCESS_DENIED;
+	}
+	if ((fcb->attributes & FILE_ATTRIBUTE_READONLY) &&
+	    (access & (FILE_WRITE_DATA | FILE_APPEND_DATA)))
+		return STATUS_ACCESS_DENIED;
+	if (fcb->section.ImageSectionObject &&
+	    (replace || (access & FILE_WRITE_DATA) || (options & FILE_DELETE_ON_CLOSE)) &&
+	    !MmFlushImageSection(&fcb->section, options & FILE_DELETE_ON_CLOSE ?
+				 MmFlushForDelete : MmFlushForWrite))
+		return STATUS_SHARING_VIOLATION;
+	if (replace && !MmCanFileBeTruncated(&fcb->section, &zero))
+		return STATUS_USER_MAPPED_FILE;
+	return STATUS_SUCCESS;
+}
+
+struct attributes_job {
+	struct fcb	*fcb;
+	uint64_t	parent;
+	ULONG		attributes;
+};
+
+static void
+do_set_attributes(void *arg)
+{
+	struct attributes_job	*job = arg;
+	struct fcb		*fcb = job->fcb;
+
+	if (!fcb->ip)
+		return;
+	fcb->vcb->dirty = TRUE;
+	if (set_dos_attributes(fcb->ip, &fcb->st, job->attributes))
+		return;
+	refresh_stat(fcb);
+	fcb->attributes = attributes_of(fcb->vcb, fcb->ip, &fcb->st, job->parent, &fcb->tag);
+}
+
+/* FILE_OVERWRITE, FILE_SUPERSEDE : le meme fichier, vide. */
+static NTSTATUS
+empty_existing(struct fcb *fcb, PFILE_OBJECT file, ULONG attributes)
+{
+	struct ccb		*ccb = CCB(file);
+	struct attributes_job	job = { fcb, ccb->name->parent, attributes };
+	NTSTATUS		status;
+
+	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+	__try {
+		status = set_file_size(fcb, file, 0);
+	} __finally {
+		ExReleaseResourceLite(&fcb->resource);
+	}
+	if (!NT_SUCCESS(status))
+		return status;
+	time_now(&fcb->st.mtime);
+	fcb->st.ctime = fcb->st.mtime;
+	fcb->new_times = TRUE;
+	ccb->wrote = TRUE;
+	return core_run(do_set_attributes, &job);
+}
+
+static void detach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file);
 
 static NTSTATUS
 open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
@@ -291,82 +487,124 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 	PFILE_OBJECT		file = sp->FileObject;
 	ULONG			options = sp->Parameters.Create.Options & FILE_VALID_OPTION_FLAGS;
 	ULONG			disposition = sp->Parameters.Create.Options >> 24;
+	USHORT			share = sp->Parameters.Create.ShareAccess;
+	BOOLEAN			replace, wants_new;
 	struct fcb		*fcb;
 	struct ccb		*ccb;
 	NTSTATUS		status;
-	BOOLEAN			is_dir;
 
+	wants_new = disposition != FILE_OPEN && disposition != FILE_OVERWRITE;
+	replace = disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF ||
+		  disposition == FILE_SUPERSEDE;
+	job->make_dir = !!(options & FILE_DIRECTORY_FILE);
+	job->may_create = wants_new && vcb->writable && (job->make_dir || !must_be_dir);
+	job->new_attributes = sp->Parameters.Create.FileAttributes;
 	status = core_run(do_open, job);
 	if (NT_SUCCESS(status))
 		status = job->status;
 	if (status == STATUS_REPARSE)
 		return reparse(job, irp, file, related);
-	if (status == STATUS_OBJECT_NAME_NOT_FOUND && disposition != FILE_OPEN &&
-	    disposition != FILE_OVERWRITE)
-		return STATUS_MEDIA_WRITE_PROTECTED;	/* il faudrait le creer */
+	if (status == STATUS_OBJECT_NAME_NOT_FOUND && wants_new)
+		return vcb->writable ? STATUS_OBJECT_NAME_INVALID :
+				STATUS_MEDIA_WRITE_PROTECTED;
 	if (!NT_SUCCESS(status))
 		return status;
 
 	fcb = job->fcb;
 	if (!fcb) {
-		fcb = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*fcb), TAG_FSD);
-		status = fcb ? init_fcb(fcb, vcb,
-				(job->st.mode & XC_IFMT) == XC_IFDIR ? FCB_DIR :
-				(job->st.mode & XC_IFMT) == XC_IFREG ? FCB_FILE :
-				(job->st.mode & XC_IFMT) == XC_IFLNK ? FCB_LINK :
-				FCB_OTHER) : STATUS_INSUFFICIENT_RESOURCES;
-		if (!NT_SUCCESS(status)) {
-			if (fcb)
-				ExFreePoolWithTag(fcb, TAG_FSD);
+		status = new_fcb(vcb, job, &fcb);
+		if (!NT_SUCCESS(status))
 			return status;
-		}
-		fcb->ip = job->ip;
-		job->ip = NULL;
-		fcb->st = job->st;
-		fcb->attributes = job->attributes;
-		if (fcb->kind == FCB_FILE) {
-			fcb->header.FileSize.QuadPart =
-				fcb->header.ValidDataLength.QuadPart = fcb->st.size;
-			fcb->header.AllocationSize.QuadPart =
-				(fcb->st.size + vcb->info.block_size - 1) &
-				~(LONGLONG)(vcb->info.block_size - 1);
-		}
-		InsertTailList(&vcb->fcbs, &fcb->link);
-	}
-	if (job->want_data && !fcb->mapped) {
-		fcb->map = job->map;
-		fcb->nr_map = job->nr_map;
-		job->map = NULL;
-		fcb->mapped = TRUE;
 	}
 	fcb->opens++;			/* garde jusqu'a put_fcb() */
 
-	is_dir = fcb->kind == FCB_DIR ||
-		 (fcb->kind == FCB_LINK && (fcb->attributes & FILE_ATTRIBUTE_DIRECTORY));
-	ccb = NULL;
-	if (disposition == FILE_CREATE)
-		status = STATUS_OBJECT_NAME_COLLISION;
-	else if (is_dir && (options & FILE_NON_DIRECTORY_FILE))
-		status = STATUS_FILE_IS_A_DIRECTORY;
-	else if (!is_dir && ((options & FILE_DIRECTORY_FILE) || must_be_dir))
-		status = STATUS_NOT_A_DIRECTORY;
-	else if (disposition != FILE_OPEN && disposition != FILE_OPEN_IF)
-		status = STATUS_MEDIA_WRITE_PROTECTED;
-	else if (access & WRITE_ACCESS)
-		status = STATUS_ACCESS_DENIED;
-	else if (options & FILE_DELETE_ON_CLOSE)
-		status = STATUS_CANNOT_DELETE;
-	else if (!(ccb = new_ccb(job->path, job->path_chars)))
-		status = STATUS_INSUFFICIENT_RESOURCES;
-	else
-		status = attach(fcb, ccb, file, access, sp->Parameters.Create.ShareAccess);
-	put_fcb(fcb);
+	ccb = fsd_alloc(sizeof(*ccb));
+	if (ccb)
+		ccb->name = get_name(fcb, job);
+	status = ccb && ccb->name ? check_open(fcb, ccb->name, job, options, disposition,
+					       access, must_be_dir) :
+			STATUS_INSUFFICIENT_RESOURCES;
+	if (NT_SUCCESS(status) && fcb->kind == FCB_FILE && !fcb->mapped &&
+	    (replace || (access & (FILE_READ_DATA | FILE_EXECUTE | FILE_WRITE_DATA |
+				   FILE_APPEND_DATA))))
+		status = load_map(fcb);
+	/* vider le fichier demande le meme partage qu'y ecrire */
+	if (NT_SUCCESS(status) && replace && !job->created && fcb->handles)
+		status = IoCheckShareAccess(access | FILE_WRITE_DATA, share, file,
+					    &fcb->share, FALSE);
+	if (NT_SUCCESS(status))
+		status = attach(fcb, ccb, file, access, share);
 	if (!NT_SUCCESS(status)) {
-		fsd_free(ccb);
+		free_ccb(ccb);
+		put_fcb(fcb);
 		return status;
 	}
+	irp->IoStatus.Information = job->created ? FILE_CREATED : FILE_OPENED;
+	if (replace && !job->created) {
+		status = empty_existing(fcb, file, job->new_attributes);
+		if (!NT_SUCCESS(status)) {
+			detach(fcb, ccb, file);
+			vcb->opens--;
+			fcb->opens--;
+			free_ccb(ccb);
+			file->FsContext = file->FsContext2 = NULL;
+			file->SectionObjectPointer = NULL;
+			put_fcb(fcb);
+			return status;
+		}
+		irp->IoStatus.Information = disposition == FILE_SUPERSEDE ?
+				FILE_SUPERSEDED : FILE_OVERWRITTEN;
+	}
+	ccb->delete_on_close = !!(options & FILE_DELETE_ON_CLOSE);
+	if (job->created)
+		report(vcb, &ccb->name->path, fcb->kind == FCB_DIR ?
+		       FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
+		       FILE_ACTION_ADDED);
+	put_fcb(fcb);
 	if (fcb->kind == FCB_FILE && !(options & FILE_NO_INTERMEDIATE_BUFFERING))
 		file->Flags |= FO_CACHE_SUPPORTED;
+	return STATUS_SUCCESS;
+}
+
+/*
+ * SL_OPEN_TARGET_DIRECTORY : le dossier ou mettre le fichier a renommer. Windows
+ * attend le nouveau nom seul dans FileName, et de savoir s'il existe deja.
+ */
+struct target_job {
+	struct lookup	lookup;
+	int		error;
+};
+
+static void
+do_look(void *arg)
+{
+	struct target_job	*job = arg;
+	struct fcb		*fcb = find_fcb(job->lookup.vcb, job->lookup.dir_ino);
+
+	job->error = -ENOENT;
+	if (fcb && fcb->ip) {
+		job->lookup.dir = fcb->ip;
+		job->error = lookup_name(&job->lookup);
+	}
+}
+
+static NTSTATUS
+finish_target(struct vcb *vcb, PIRP irp, PFILE_OBJECT file, ULONG at)
+{
+	struct target_job	*job = fsd_alloc(sizeof(*job));
+	USHORT			bytes = file->FileName.Length - (USHORT)(at * sizeof(WCHAR));
+
+	if (!job)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	RtlMoveMemory(file->FileName.Buffer, file->FileName.Buffer + at, bytes);
+	file->FileName.Length = bytes;
+	job->lookup.vcb = vcb;
+	job->lookup.dir_ino = FCB(file)->st.ino;
+	job->lookup.name = file->FileName.Buffer;
+	job->lookup.chars = bytes / sizeof(WCHAR);
+	core_run(do_look, job);
+	irp->IoStatus.Information = job->error ? FILE_DOES_NOT_EXIST : FILE_EXISTS;
+	fsd_free(job);
 	return STATUS_SUCCESS;
 }
 
@@ -389,7 +627,8 @@ do_create(struct vcb *vcb, PIRP irp)
 	ULONG			chars = file->FileName.Length / sizeof(WCHAR);
 	struct ccb		*from = NULL;
 	struct open_job		*job;
-	BOOLEAN			must_be_dir = FALSE;
+	BOOLEAN			must_be_dir = FALSE, target = !!(sp->Flags & SL_OPEN_TARGET_DIRECTORY);
+	ULONG			all_access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, last = 0;
 	NTSTATUS		status;
 
 	if (sp->Flags & SL_OPEN_PAGING_FILE)
@@ -407,23 +646,25 @@ do_create(struct vcb *vcb, PIRP irp)
 			from = CCB(related);
 		}
 	}
-	if (!related && !chars)
+	if (!related && !chars) {
+		irp->IoStatus.Information = FILE_OPENED;
 		return open_volume(vcb, file, access, share, options);
+	}
 
 	if (!vcb->vol)
 		return vcb->bad;
 	if (options & FILE_OPEN_BY_FILE_ID)
 		return STATUS_NOT_SUPPORTED;
-	if (sp->Flags & SL_OPEN_TARGET_DIRECTORY)
-		return STATUS_MEDIA_WRITE_PROTECTED;	/* renommage */
+	if (target && !vcb->writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
 	if (from && FCB(related)->kind != FCB_DIR && chars)
 		return STATUS_OBJECT_PATH_NOT_FOUND;
 	if (access & MAXIMUM_ALLOWED) {
-		access = (access & ~MAXIMUM_ALLOWED) | FILE_GENERIC_READ |
-			 FILE_GENERIC_EXECUTE;
-		state->PreviouslyGrantedAccess |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-		state->RemainingDesiredAccess &= ~(MAXIMUM_ALLOWED | FILE_GENERIC_READ |
-						   FILE_GENERIC_EXECUTE);
+		if (vcb->writable)
+			all_access = FILE_ALL_ACCESS;
+		access = (access & ~MAXIMUM_ALLOWED) | all_access;
+		state->PreviouslyGrantedAccess |= all_access;
+		state->RemainingDesiredAccess &= ~(MAXIMUM_ALLOWED | all_access);
 	}
 	if (chars > 1 && name[chars - 1] == L'\\') {
 		chars--;
@@ -432,6 +673,13 @@ do_create(struct vcb *vcb, PIRP irp)
 	status = check_path(name, chars, from != NULL);
 	if (!NT_SUCCESS(status))
 		return status;
+	if (target) {			/* ouvrir ce qui precede le dernier nom */
+		if (!chars || must_be_dir)
+			return STATUS_OBJECT_NAME_INVALID;
+		for (last = chars; last && name[last - 1] != L'\\'; last--)
+			;
+		chars = last > 1 ? last - 1 : last;
+	}
 
 	job = fsd_alloc(sizeof(*job));
 	if (!job)
@@ -442,8 +690,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	job->chars = chars;
 	job->exact = !!(sp->Flags & SL_CASE_SENSITIVE);
 	job->open_link = !!(options & FILE_OPEN_REPARSE_POINT);
-	job->want_data = !!(access & (FILE_READ_DATA | FILE_EXECUTE));
-	job->path_chars = from ? from->path.Length / sizeof(WCHAR) : 1;
+	job->path_chars = from ? from->name->path.Length / sizeof(WCHAR) : 1;
 	/* un nom trouve a la longueur du nom demande : la place est connue */
 	job->path = fsd_alloc((job->path_chars + chars + 2) * sizeof(WCHAR));
 	if (!job->path) {
@@ -452,17 +699,25 @@ do_create(struct vcb *vcb, PIRP irp)
 		status = STATUS_NAME_TOO_LONG;
 	} else {
 		if (from)
-			RtlCopyMemory(job->path, from->path.Buffer, from->path.Length);
+			RtlCopyMemory(job->path, from->name->path.Buffer,
+				      from->name->path.Length);
 		else
 			job->path[0] = L'\\';
+		if (from && !chars) {	/* rouvrir le meme fichier par le meme nom */
+			job->len = from->name->len;
+			RtlCopyMemory(job->utf8, from->name->utf8, job->len);
+		}
 		/* le lien lui-meme, rouvert depuis son propre objet */
 		if (from && !chars && FCB(related)->kind == FCB_LINK)
 			job->open_link = TRUE;
 		status = open_file(vcb, job, irp, from, access, must_be_dir);
+		if (NT_SUCCESS(status) && status != STATUS_REPARSE && target)
+			status = finish_target(vcb, irp, file, last);
 		if (job->ip)
 			core_run(do_forget, job->ip);
 	}
-	fsd_free(job->map);
+	if (job->link)
+		ExFreePoolWithTag(job->link, TAG_FSD);
 	fsd_free(job->path);
 	fsd_free(job);
 	return status;
@@ -488,9 +743,7 @@ fsd_create(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 			status = do_create(vcb, irp);
 		ExReleaseResourceLite(&vcb->lock);
 	}
-	if (status == STATUS_SUCCESS) {
-		irp->IoStatus.Information = FILE_OPENED;
-	} else if (status == STATUS_VOLUME_DISMOUNTED) {
+	if (status == STATUS_VOLUME_DISMOUNTED) {
 		/* un autre disque a pris la place : Windows recommence avec lui */
 		if (vcb->vpb->RealDevice->Vpb != vcb->vpb &&
 		    !SP(irp)->FileObject->RelatedFileObject) {
@@ -502,6 +755,45 @@ fsd_create(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	return status;
 }
 
+static void
+detach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
+{
+	IoRemoveShareAccess(file, &fcb->share);
+	fcb->handles--;
+	fcb->vcb->handles--;
+	if (ccb->name)
+		ccb->name->handles--;
+}
+
+/* Supprimer, ou enregistrer. Rend TRUE s'il faut journaliser sans attendre. */
+static BOOLEAN
+finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
+{
+	struct vcb	*vcb = fcb->vcb;
+	BOOLEAN		now = !!(vcb->flags & VCB_HOTPLUG);
+
+	if (!ccb->name || !vcb->writable || (vcb->flags & VCB_DISMOUNTED) || fcb->deleted)
+		return FALSE;
+	if (ccb->delete_on_close)
+		ccb->name->deleting = TRUE;
+	if (ccb->name->deleting && !ccb->name->handles) {
+		delete_name(fcb, ccb->name, file);
+		return now;
+	}
+	if (!ccb->wrote)
+		return now && vcb->dirty;
+	if (now) {
+		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+		flush_file(fcb);
+		ExReleaseResourceLite(&fcb->resource);
+	} else {
+		save_times(fcb);
+	}
+	report(vcb, &ccb->name->path, FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
+	       FILE_ACTION_MODIFIED);
+	return now;
+}
+
 /* Derniere poignee fermee ; l'objet peut survivre pour le cache. */
 NTSTATUS
 fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
@@ -510,7 +802,7 @@ fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	PFILE_OBJECT		file = sp->FileObject;
 	struct vcb		*vcb = dev->DeviceExtension;
 	struct fcb		*fcb = FCB(file);
-	BOOLEAN			unlocked = FALSE;
+	BOOLEAN			unlocked = FALSE, flush;
 
 	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !fcb || !CCB(file))
@@ -524,20 +816,32 @@ fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	}
 	if (fcb->kind == FCB_DIR)
 		FsRtlNotifyCleanup(vcb->notify_sync, &vcb->notify, CCB(file));
-	if (fcb->kind == FCB_FILE) {
+	if (fcb->kind == FCB_FILE)
 		FsRtlFastUnlockAll(fcb->lock, file, IoGetRequestorProcess(irp), NULL);
+	detach(fcb, CCB(file), file);
+	flush = finish_writes(fcb, CCB(file), file);
+	if (fcb->kind == FCB_FILE)
 		CcUninitializeCacheMap(file, NULL, NULL);
-	}
-	IoRemoveShareAccess(file, &fcb->share);
-	fcb->handles--;
-	vcb->handles--;
 	file->Flags |= FO_CLEANUP_COMPLETE;
 	/* un outil a ecrit sur le volume sans le verrouiller jusqu'au bout */
 	if (!unlocked && fcb->kind == FCB_VOLUME && !fcb->handles &&
 	    (vcb->flags & VCB_REWRITTEN))
 		dismount(vcb);
 	ExReleaseResourceLite(&vcb->lock);
+	if (flush)
+		commit(vcb, TRUE);
 	return STATUS_SUCCESS;
+}
+
+void
+finish_close(struct ccb *ccb)
+{
+	struct fcb	*fcb = ccb->fcb;
+	struct vcb	*vcb = fcb->vcb;
+
+	free_ccb(ccb);
+	put_fcb(fcb);
+	vcb->opens--;
 }
 
 NTSTATUS
@@ -552,12 +856,19 @@ fsd_close(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !fcb || !ccb)
 		return STATUS_SUCCESS;
-	fsd_free(ccb->pattern.Buffer);
-	fsd_free(ccb);
 	file->FsContext2 = NULL;
-	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-	put_fcb(fcb);
-	vcb->opens--;
+	/*
+	 * Le cache peut fermer un fichier au milieu d'une operation qui tient deja
+	 * un verrou : ne pas attendre ici, la tache de fond s'en chargera.
+	 */
+	if (!ExAcquireResourceExclusiveLite(&vcb->lock, FALSE)) {
+		ExAcquireFastMutex(&global.closes_lock);
+		InsertTailList(&global.closes, &ccb->closing);
+		ExReleaseFastMutex(&global.closes_lock);
+		KeSetEvent(&global.wake, IO_NO_INCREMENT, FALSE);
+		return STATUS_SUCCESS;
+	}
+	finish_close(ccb);
 	last = !vcb->opens && (vcb->flags & VCB_DISMOUNTED);
 	ExReleaseResourceLite(&vcb->lock);
 	if (last)
