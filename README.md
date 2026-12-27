@@ -51,6 +51,16 @@ the XFS entry; run the installer again later. `/S` installs openXFS silently.
 `essai-windows.cmd` creates and checks an image in `%TEMP%`, then replays the journal of
 `journal-a-rejouer.img`, an image cut off in the middle of writes on Linux.
 
+## Optimization (TRIM and defragmentation)
+
+    xfsdefrag.exe X:        what suits the disk: TRIM (SSD) or defragmentation (hard disk)
+    xfsdefrag.exe /C /O /S  every fixed XFS volume, as the scheduled task does
+
+Setup creates the `openXFS\Optimisation` task, with the settings of the task Windows uses
+for NTFS. Exit codes: 0 success, 1 not an XFS volume, 2 bad arguments, 3 access denied
+(administrator rights are needed), 4 failure, 5 interrupted, 6 the volume is already being
+optimized. With `/C`, the last non-zero code is returned.
+
 ## Building
 
     make            # Linux, gcc-mingw-w64-x86-64-posix package

@@ -110,20 +110,22 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 Q=$!
 asked() { grep -c "HOTE $1" "$out/serie.log" 2>/dev/null; }
 plugged=0 unplugged=0
-for ((t = 1; t <= 1100; t++)); do		# 30 minutes au plus
+# Le journal de Windows s'affiche au fil de l'eau : il reste si le travail est coupe.
+tail --pid=$Q -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' &
+size=0 last=$SECONDS begin=$SECONDS
+while [ $((SECONDS - begin)) -lt 1700 ]; do
+	n=$(stat -c %s "$out/serie.log" 2>/dev/null); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
+	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; break; }
 	sleep 3; kill -0 $Q 2>/dev/null || break
 	# le systeme invite demande de brancher ou d'arracher la cle USB
 	if [ "$(asked brancher)" -gt $plugged ]; then plugged=$((plugged + 1)); mon "device_add usb-storage,drive=d3,id=u3,serial=USB"; fi
 	if [ "$(asked arracher)" -gt $unplugged ]; then unplugged=$((unplugged + 1)); mon "device_del u3"; fi
-	if [ $((t % 60)) = 0 ]; then
-		mon "screendump $W/s.ppm"; sleep 1; convert "$W/s.ppm" -resize 50% "$out/ecran-$(printf %04d $t).png"; tail -2 "$out/serie.log"
-	fi
 done
 if kill -0 $Q 2>/dev/null; then
 	mon "screendump $W/s.ppm"; sleep 1; convert "$W/s.ppm" "$out/ecran-fin.png"; mon quit; sleep 3; kill -9 $Q 2>/dev/null
 fi
 set +x
-echo "==== journal"; cat "$out/serie.log"
+echo "==== fin de Windows, $((SECONDS - begin)) s"
 
 # --- resultats laisses sur le disque de Windows
 windows monter && { cp -r "$W/m/t/out/." "$out/"; cp "$W"/m/Windows/Minidump/*.dmp "$out/" 2>/dev/null; windows demonter; }

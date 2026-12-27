@@ -21,7 +21,8 @@
 #error winioctl.h trop ancien
 #endif
 
-enum { NOT_XFS = 1, BAD_USAGE, NO_ACCESS, FAILED, STOPPED };
+/* Codes de retour, stables : d'autres programmes lancent celui-ci. Voir README. */
+enum { NOT_XFS = 1, BAD_USAGE, NO_ACCESS, FAILED, STOPPED, BUSY };
 
 static BOOL		french, verbose, scheduled;
 static volatile LONG	stop;
@@ -441,12 +442,32 @@ static void remember_trim(const WCHAR *serial)
 	RegSetKeyValueW(HKEY_LOCAL_MACHINE, TRIM_DATES, serial, REG_QWORD, &now, sizeof(now));
 }
 
+/* Une seule optimisation a la fois par volume ; Windows rend le verrou si l'on est arrete. */
+static HANDLE take_turn(const WCHAR *serial)
+{
+	WCHAR	name[48];
+	HANDLE	h;
+	DWORD	r;
+
+	swprintf(name, 48, L"Global\\openXFS-optimisation-%ls", serial);
+	h = CreateMutexW(NULL, FALSE, name);
+	if (!h)
+		return NULL;
+	r = WaitForSingleObject(h, 0);
+	if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED)
+		return h;
+	CloseHandle(h);
+	SetLastError(ERROR_BUSY);
+	return NULL;
+}
+
 static int one_volume(WCHAR letter, WCHAR action)
 {
 	struct volume	v = { .letter = letter };
 	WCHAR		root[] = { letter, L':', L'\\', 0 }, dev[] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
 	WCHAR		fs[32] = L"", serial[9];
 	DWORD		spc = 0, bps = 0, a, b, id = 0;
+	HANDLE		turn;
 	int		seek, trim, code = 0;
 
 	if (!GetVolumeInformationW(root, NULL, 0, &id, NULL, NULL, fs, 32) || wcscmp(fs, L"XFS")) {
@@ -460,7 +481,19 @@ static int one_volume(WCHAR letter, WCHAR action)
 			  OPEN_EXISTING, 0, NULL);
 	if (v.h == INVALID_HANDLE_VALUE || !v.cluster) {
 		explain(dev, GetLastError());
+		if (v.h != INVALID_HANDLE_VALUE)
+			CloseHandle(v.h);
 		return NO_ACCESS;
+	}
+	turn = take_turn(serial);
+	if (!turn) {
+		if (GetLastError() == ERROR_BUSY || GetLastError() == ERROR_ACCESS_DENIED)
+			fwprintf(stderr, T("%lc: is already being optimized.\n",
+					   "%lc: est deja en cours d'optimisation.\n"), letter);
+		else
+			explain(L"mutex", GetLastError());
+		CloseHandle(v.h);
+		return BUSY;
 	}
 	seek = property(v.h, StorageDeviceSeekPenaltyProperty);
 	trim = property(v.h, StorageDeviceTrimProperty);
@@ -494,6 +527,8 @@ static int one_volume(WCHAR letter, WCHAR action)
 		if (action == L'D' && !stop && v.fragmented)
 			code = defrag_volume(&v);
 	}
+	ReleaseMutex(turn);
+	CloseHandle(turn);
 	CloseHandle(v.h);
 	free(v.free);
 	return stop ? STOPPED : code;

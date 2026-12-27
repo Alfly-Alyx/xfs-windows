@@ -78,6 +78,8 @@ Verdict ((Defrag $v, '/D', '/V') -eq 0) 'xfsdefrag : defragmentation'
 $n = (fsutil file queryextents "$v\frag1" 2>&1) -join ' ; '; Note "  morceaux de frag1 : $n"
 Verdict (!(Compare-Object $avant (0..3 | % { Sha "$v\frag$_" }))) 'contenu intact apres la defragmentation'
 Verdict ((Defrag $v, '/L') -eq 0) 'xfsdefrag : TRIM'
+$m = New-Object Threading.Mutex $true, "Global\openXFS-optimisation-$((Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$v'").VolumeSerialNumber.ToLower())"
+Verdict ((Defrag $v, '/A') -eq 6) 'xfsdefrag : une seule optimisation a la fois'; $m.ReleaseMutex(); $m.Dispose()
 $p = Lettre 'ARBRE'; Verdict ((Defrag "${p}:", '/O', '/V') -eq 0) 'xfsdefrag : SSD'
 Note "dates de TRIM : $((Get-ItemProperty HKLM:\SOFTWARE\openXFS\Trim | Out-String).Trim())"
 Verdict ((& C:\t\xfsdefrag.exe "${p}:" /O /S) -match 'mois|month') 'xfsdefrag : un TRIM par mois au plus pour la tache'
