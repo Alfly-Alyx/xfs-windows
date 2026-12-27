@@ -20,6 +20,8 @@ OutFile "..\build\XFS-for-Windows-setup.exe"
 RequestExecutionLevel admin
 InstallDir "$PROGRAMFILES64\${NAME}"
 ShowInstDetails show
+Icon "xfs.ico"
+UninstallIcon "xfs.ico"
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
@@ -124,6 +126,7 @@ Section
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKLM "${UNINSTALL}" "DisplayName" "${NAME}"
     WriteRegStr HKLM "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKLM "${UNINSTALL}" "DisplayIcon" "$INSTDIR\Uninstall.exe"
     WriteRegStr HKLM "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKLM "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKLM "${UNINSTALL}" "NoModify" 1
