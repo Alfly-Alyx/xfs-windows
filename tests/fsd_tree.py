@@ -88,12 +88,12 @@ def walk(path, shown):
                 extra = " " + hashes[s.st_ino]
             else:
                 attr |= 4
+                extra = " " + hashlib.sha1().hexdigest()
         if kind != "L":
             try:                # hidden and system, as Samba stores them
                 attr |= int(os.getxattr(p, "user.DOSATTRIB"), 16) & 6
             except OSError:
                 pass
-                extra = " " + hashlib.sha1().hexdigest()
         out.write(("%s %s %d %x %d %d %d%s\n" % (
             kind, w, s.st_ino, attr or 0x80, size,
             s.st_mtime_ns // 100 + 116444736000000000, s.st_nlink, extra)).encode())
