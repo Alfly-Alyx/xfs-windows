@@ -28,9 +28,10 @@ utilisateur : aucun driver n'est installé.
 [VolFormat](https://github.com/Alfly-Alyx/VolFormat) est l'utilitaire de formatage.
 `openXFS-setup.exe` y ajoute XFS (`xfsfmt.dll` et une clé de registre). Si VolFormat
 manque, `get_volformat.exe` télécharge la version 1.0 depuis GitHub, vérifie son
-empreinte SHA-256 et l'installe sans fenêtre. Sans connexion, openXFS s'installe quand
-même ; il suffit de relancer l'installation plus tard. `/S` installe openXFS sans
-fenêtre.
+empreinte SHA-256 et l'installe sans fenêtre. L'entrée XFS n'est ajoutée qu'une
+fois VolFormat présent : s'il ne peut pas être installé (sans connexion par exemple),
+openXFS s'installe quand même, sans entrée XFS ; il suffit de relancer l'installation
+plus tard. `/S` installe openXFS sans fenêtre.
 
 - Volume de 300 Mio au minimum, étiquette de 12 octets au plus.
 - Blocs proposés : 1024, 2048 et 4096 octets (4096 par défaut). Linux ne monte les

@@ -46,11 +46,6 @@ Section
         Abort "Les fichiers n'ont pas pu etre ecrits."
     ${EndIf}
 
-    ; les blocs de plus de 4096 octets demandent Linux 6.12 : non proposes
-    WriteRegStr   HKLM "${FORMAT}\XFS" "Library" "$INSTDIR\xfsfmt.dll"
-    WriteRegStr   HKLM "${FORMAT}\XFS" "BlockSizes" "1024 2048 4096"
-    WriteRegDWORD HKLM "${FORMAT}\XFS" "LabelMax" 12
-
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKLM "${UNINSTALL}" "DisplayName" "${NAME}"
     WriteRegStr HKLM "${UNINSTALL}" "DisplayVersion" "${VERSION}"
@@ -60,12 +55,20 @@ Section
     WriteRegDWORD HKLM "${UNINSTALL}" "NoRepair" 1
 
     ; openXFS reste installe si VolFormat ne peut pas l'etre, par exemple hors
-    ; connexion : relancer ce programme plus tard suffit
+    ; connexion, mais sans entree XFS : relancer ce programme plus tard suffit
     DetailPrint "Recherche de VolFormat..."
     nsExec::ExecToLog '"$INSTDIR\get_volformat.exe"'
     Pop $0
-    ${If} $0 != 0
-        DetailPrint "VolFormat n'est pas installe (code $0)."
+    ${If} $0 == 0
+        ; les blocs de plus de 4096 octets demandent Linux 6.12 : non proposes
+        WriteRegStr   HKLM "${FORMAT}\XFS" "Library" "$INSTDIR\xfsfmt.dll"
+        WriteRegStr   HKLM "${FORMAT}\XFS" "BlockSizes" "1024 2048 4096"
+        WriteRegDWORD HKLM "${FORMAT}\XFS" "LabelMax" 12
+    ${Else}
+        DeleteRegKey HKLM "${FORMAT}\XFS"
+        DeleteRegKey /ifempty HKLM "${FORMAT}"
+        DeleteRegKey /ifempty HKLM "Software\VolFormat"
+        DetailPrint "VolFormat n'est pas installe (code $0) : XFS n'y est pas ajoute."
         MessageBox MB_OK|MB_ICONINFORMATION "openXFS est installe, mais VolFormat n'a pas pu etre telecharge ou installe. Relancez cette installation plus tard pour pouvoir formater en XFS." /SD IDOK
     ${EndIf}
 SectionEnd
