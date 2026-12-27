@@ -20,34 +20,16 @@ function Etat($n) {       # pourquoi un volume n'est pas monte
   if (!$q) { Note "  aucune partition : $((Get-Disk -Number $n | select PartitionStyle, IsOffline, OperationalStatus) -join '')" }
   Note "  mountvol : $((mountvol | Select-String 'Volume\{' -Context 0, 1) -join ' ; ')"
   Note "  fltmc : $((fltmc volumes) -join ' ; ')" }
-function Refuse($what, $act) { try { & $act; Note "ECHEC accepte : $what" } catch { Note "OK refuse : $what" } }
 
+if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Note 'FIN'; Stop-Computer -Force; exit }
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
 Import-Certificate -FilePath C:\t\essai.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 $r = & C:\t\load.exe openxfs
 Verdict ($r -eq '0x00000000') "openxfs.sys demarre : $r"
-if ($r -ne '0x00000000') {
-  # chercher pourquoi : probe.sys lie ou signe autrement ; charge, il rend 0xc00000a3
-  $d = 'C:\Windows\System32\drivers'
-  function Essaie($f, $n) {
-    Copy-Item $f "$d\$n.sys"; sc.exe create $n type= kernel start= demand binPath= "$d\$n.sys" | Out-Null
-    $q = & C:\t\load.exe $n; sc.exe delete $n | Out-Null; $q }
-  Note "temoin de Microsoft : $(Essaie "$d\null.sys" 'temoin')"
-  Copy-Item C:\t\styles\nonsigne-probe.sys C:\t\styles\windows-probe.sys
-  $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=essai windows' -CertStoreLocation Cert:\LocalMachine\My
-  Set-AuthenticodeSignature C:\t\styles\windows-probe.sys $c -HashAlgorithm SHA256 | Out-Null
-  $bon = $null
-  Get-ChildItem C:\t\styles\*-probe.sys | % {
-    $s = $_.Name -replace '-probe.sys'; $q = Essaie $_.FullName "p$s"; Note "style $s : $q"
-    if ($q -eq '0xc00000a3' -and !$bon -and (Test-Path "C:\t\styles\$s-openxfs.sys")) { $bon = $s } }
-  if ($bon) {
-    Note "style choisi : $bon"
-    Copy-Item "C:\t\styles\$bon-openxfs.sys" "$d\openxfs.sys"; $r = & C:\t\load.exe openxfs
-    Verdict ($r -eq '0x00000000') "openxfs.sys ($bon) demarre : $r" }
-}
 if ($r -ne '0x00000000') { Note 'FIN'; Stop-Computer -Force; exit }
 Note "$(verifier /query | Select-String -Pattern 'openxfs' -Context 0, 4)"
 Get-Disk | % { Note "disque $($_.Number) [$($_.SerialNumber)] $($_.Size) secteur $($_.LogicalSectorSize)" }
+
 
 foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
   $k = Disque $n; if (!$k) { Note "ECHEC $n : disque absent"; continue }
@@ -62,10 +44,6 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
     $h = 1..4 | % { (Get-FileHash "C:\t\p$_.txt").Hash } | select -Unique
     Verdict ($h -eq (Get-FileHash C:\t\out\ARBRE.txt).Hash) 'quatre lectures simultanees identiques'
     Verdict ((Get-Item "${x}:\DONNEES").Length -eq 5000000) 'nom en majuscules'
-    Refuse 'creer' { [IO.File]::WriteAllText("${x}:\neuf", 'x') }
-    Refuse 'modifier' { [IO.File]::WriteAllText("${x}:\un", 'x') }
-    Refuse 'supprimer' { [IO.File]::Delete("${x}:\un") }
-    Refuse 'renommer' { [IO.File]::Move("${x}:\un", "${x}:\deux") }
     Note "fsutil : $((fsutil fsinfo volumeinfo "${x}:") -join ' ; ')"
     Note "chkdsk : $((cmd /c "echo n| chkdsk ${x}:" 2>&1) -join ' ; ')"
   }
@@ -79,6 +57,8 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
   }
 }
 
+. C:\t\ecrire.ps1
+
 # cle USB : lecture complete, puis arrachage pendant une lecture, plusieurs fois
 foreach ($tour in 1..4) {
   Note 'HOTE brancher'
@@ -88,12 +68,22 @@ foreach ($tour in 1..4) {
   $x = Lettre 'USB'; Verdict $x "cle USB montee toute seule, lettre $x (tour $tour)"; if (!$x) { Etat $k.Number; break }
   if ($tour -eq 1) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
   $p = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\t\u.txt; $null = $p.Handle
-  Start-Sleep -Milliseconds (300 * $tour); Note 'HOTE arracher'
+  # ce qui est enregistre (vidage) doit survivre a l'arrachage pendant d'autres ecritures
+  if ($tour -gt 1) { Verdict (Test-Path "${x}:\garde$($tour - 1)") "cle USB : fichier du tour precedent" }
+  $b = New-Object byte[] 3000000; (New-Object Random $tour).NextBytes($b)
+  $f = [IO.File]::Create("${x}:\garde$tour"); $f.Write($b, 0, $b.Length); $f.Flush($true); $f.Close()
+  [IO.File]::AppendAllText("${x}:\garde.sha", "$((Get-FileHash "${x}:\garde$tour").Hash.ToLower())  garde$tour`n")
+  $f = [IO.File]::OpenWrite("${x}:\garde.sha"); $f.Flush($true); $f.Close()
+  $w = Start-Process powershell "-Command foreach (`$i in 1..100000) { [IO.File]::WriteAllBytes('${x}:\t${tour}_' + `$i, (New-Object byte[] (`$i * 997 % 300000))) }" -PassThru -WindowStyle Hidden
+  Start-Sleep -Milliseconds (1500 * $tour); Note 'HOTE arracher'
   Verdict $p.WaitForExit(120000) "arrachage pendant une lecture : le programme se termine (tour $tour)"
   foreach ($i in 1..30) { if (!(Get-Disk | ? BusType -eq 'USB')) { break }; Start-Sleep 1 }
   Verdict (!(Test-Path "${x}:\")) "lettre $x retiree"
+  try { $w.Kill(); $null = $w.WaitForExit(20000) } catch {}
 }
 Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujours'
 Note "$((verifier /query | Select-String 'openxfs|Alloc|Fault') -join ' ; ')"
-Note 'FIN'
-Stop-Computer -Force
+# disque interne : meme lettre apres un redemarrage, sans rien faire
+Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
+sc.exe config openxfs start= system | Out-Null
+Restart-Computer -Force

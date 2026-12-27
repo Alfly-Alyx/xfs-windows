@@ -92,8 +92,6 @@ $(B)/ntoskrnl.a: driver/ntoskrnl.def
 	@mkdir -p $(@D)
 	x86_64-w64-mingw32-dlltool -d $< -l $@
 # Outils de tests/vm
-$(B)/probe.sys: $(B)/sys/tests/vm/probe.o
-	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
 $(B)/load.exe: tests/vm/load.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lntdll
@@ -111,7 +109,7 @@ $(B)/obj/tests/fsd/host.o: tests/fsd/host.c tests/fsd/host.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(filter $(B)/sys/tests/fsd/%.o,$(FSD_TEST)): tests/fsd/ntos.h tests/fsd/host.h tests/fsd/test.h
-$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/vm/probe.c tests/fsd/ntos.c tests/fsd/test.c tests/fsd/write.c): $(B)/sys/%.o: %.c
+$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/fsd/ntos.c tests/fsd/test.c tests/fsd/write.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
 		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
