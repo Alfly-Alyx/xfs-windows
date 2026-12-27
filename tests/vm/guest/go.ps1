@@ -67,7 +67,7 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
 . C:\t\ecrire.ps1
 
 # USB key: read completely, then unplugged during a read, several times
-foreach ($tour in 1..4) {
+foreach ($tour in 1..$(if ($court) { 14 } else { 4 })) {
   Note 'HOTE brancher'
   foreach ($i in 1..30) { Start-Sleep 1; $k = Get-Disk | ? BusType -eq 'USB'; if ($k) { break } }
   if (!$k) { Note 'ECHEC cle USB absente'; break }
@@ -77,6 +77,7 @@ foreach ($tour in 1..4) {
   if ((Get-Disk $k.Number).IsOffline) { Set-Disk $k.Number -IsOffline $false }
   $x = Lettre 'USB'; Verdict $x "cle USB montee toute seule, lettre $x (tour $tour)"; if (!$x) { Etat $k.Number; break }
   if ($tour -eq 1 -and !$court) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
+  if ($tour -eq 1) { Verdict ((Defrag "${x}:", '/L') -eq 4) 'xfsdefrag : TRIM demande sur un disque qui n''en a pas : code 4' }
   $p = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\t\u.txt; $null = $p.Handle
   # what is saved (flushed) must survive being unplugged during other writes
   if ($tour -gt 1) { Verdict (Test-Path "${x}:\garde$($tour - 1)") "cle USB : fichier du tour precedent" }
@@ -85,7 +86,7 @@ foreach ($tour in 1..4) {
   [IO.File]::AppendAllText("${x}:\garde.sha", "$((Get-FileHash "${x}:\garde$tour").Hash.ToLower())  garde$tour`n")
   $f = [IO.File]::OpenWrite("${x}:\garde.sha"); $f.Flush($true); $f.Close()
   $w = Start-Process powershell "-Command foreach (`$i in 1..100000) { [IO.File]::WriteAllBytes('${x}:\t${tour}_' + `$i, (New-Object byte[] (`$i * 997 % 300000))) }" -PassThru -WindowStyle Hidden
-  Start-Sleep -Milliseconds (1500 * $tour); Note 'HOTE arracher'
+  Start-Sleep -Milliseconds (1500 * (1 + ($tour - 1) % 4)); Note 'HOTE arracher'
   Verdict $p.WaitForExit(120000) "arrachage pendant une lecture : le programme se termine (tour $tour)"
   foreach ($i in 1..30) { if (!(Get-Disk | ? BusType -eq 'USB')) { break }; Start-Sleep 1 }
   Verdict (!(Test-Path "${x}:\")) "lettre $x retiree"

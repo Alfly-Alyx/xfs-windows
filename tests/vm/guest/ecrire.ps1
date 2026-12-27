@@ -88,7 +88,6 @@ $p = Lettre 'ARBRE'; Verdict ((Defrag "${p}:", '/O', '/V') -eq 0) 'xfsdefrag : S
 Note "dates de TRIM : $((Get-ItemProperty 'HKLM:\SOFTWARE\XFS for Windows\Trim' | Out-String).Trim())"
 Verdict ((& C:\t\xfsdefrag.exe "${p}:" /O /S) -match 'mois|month') 'xfsdefrag : un TRIM par mois au plus pour la tache'
 Verdict ((Defrag 'C:', '/O') -eq 1) 'xfsdefrag refuse NTFS'
-$q = Lettre 'DEBRANCHE'; Verdict ((Defrag "${q}:", '/L') -eq 4) 'xfsdefrag : TRIM demande sur un disque qui n''en a pas : code 4'
 Defrag '/C', '/A' | Out-Null
 
 # chkdsk module

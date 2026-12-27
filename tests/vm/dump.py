@@ -22,11 +22,16 @@ for o in range(drivers, pool, 8):
     if u32(o) in names and u64(o + 0x38) >> 47:
         mods.append((u64(o + 0x38), u32(o + 0x48), names[u32(o)]))
 print(len(mods), "modules sur", count)
+# unloaded drivers: name in place, start, end
+o = u32(t + 4 * 6)
+for i in range(min(u64(o), 50)):
+    r = o + 8 + 56 * i
+    print("  decharge : %s %x-%x" % (d[r + 16:r + 40].decode("utf-16-le", "replace").split("\0")[0], u64(r + 40), u64(r + 48)))
 shown = 0
 for o in range(stack, stack + size, 8):
     a = u64(o)
     for base, length, name in mods:
-        if base <= a < base + length and shown < 60:
+        if base <= a < base + length and (shown < 60 or "xfsfsd" in name.lower()):
             where = ""
             if "xfsfsd" in name.lower():
                 where = subprocess.run(["llvm-symbolizer", "--obj=" + sys.argv[2], hex(0x140000000 + a - base - 1)],
