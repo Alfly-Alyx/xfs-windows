@@ -363,7 +363,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 		vcb->info.block_size = 4096;
 		vcb->info.total_blocks = vcb->size / 4096;
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
-			   "openxfs: volume XFS illisible, erreur %d\n", job.error);
+			   "openxfs: unreadable XFS volume, error %d\n", job.error);
 	}
 	set_label(vcb);
 
