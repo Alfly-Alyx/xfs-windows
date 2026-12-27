@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Installs VolFormat if it is missing. Started by the openXFS installer, as administrator,
+ * Installs VolFormat if it is missing. Started by the XFS for Windows installer, as administrator,
  * from its own directory: only an administrator can thus replace the downloaded file.
  *
  * The expected SHA-256 hash is written in this program. A file that does not have this hash
@@ -79,10 +79,10 @@ static BOOL download(HANDLE file, BCRYPT_HASH_HANDLE hash)
 
 	if (!WinHttpCrackUrl(VOLFORMAT_URL, 0, 0, &url))
 		return FALSE;
-	session = WinHttpOpen(L"openXFS-setup", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+	session = WinHttpOpen(L"XFS-for-Windows-setup", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
 			      NULL, NULL, 0);
 	if (!session)
-		session = WinHttpOpen(L"openXFS-setup",
+		session = WinHttpOpen(L"XFS-for-Windows-setup",
 				      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
 	if (session) {
 		WinHttpSetTimeouts(session, 10000, 10000, 30000, 30000);

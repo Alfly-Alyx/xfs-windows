@@ -1717,7 +1717,7 @@ xlog_clear_stale_blocks(
 	return 0;
 }
 
-#ifndef OPENXFS_USERSPACE
+#ifndef XFSWIN_USERSPACE
 /*
  * Release the recovered intent item in the AIL that matches the given intent
  * type and intent id.
@@ -1774,7 +1774,7 @@ xlog_recover_iget(
 	return 0;
 }
 
-#endif /* !OPENXFS_USERSPACE */
+#endif /* !XFSWIN_USERSPACE */
 
 /******************************************************************************
  *
@@ -2456,7 +2456,7 @@ xlog_recover_process_data(
 	return 0;
 }
 
-#ifndef OPENXFS_USERSPACE
+#ifndef XFSWIN_USERSPACE
 /* Take all the collected deferred ops and finish them in order. */
 static int
 xlog_finish_defer_ops(
@@ -2818,7 +2818,7 @@ xlog_recover_process_iunlinks(
 		xlog_recover_iunlink_ag(pag);
 }
 
-#endif /* !OPENXFS_USERSPACE */
+#endif /* !XFSWIN_USERSPACE */
 
 STATIC void
 xlog_unpack_data(
@@ -3277,8 +3277,8 @@ out_cancel:
 	return error;
 }
 
-#ifdef OPENXFS_USERSPACE
-/* Point d'entree de openXFS : localise le journal, puis le rejoue. */
+#ifdef XFSWIN_USERSPACE
+/* XFS for Windows entry points: locate the journal, then replay it. */
 int
 xlog_replay_locate(
 	struct xlog	*log,
@@ -3539,4 +3539,4 @@ xlog_recover_cancel(
 	if (xlog_recovery_needed(log))
 		xlog_recover_cancel_intents(log);
 }
-#endif /* OPENXFS_USERSPACE */
+#endif /* XFSWIN_USERSPACE */

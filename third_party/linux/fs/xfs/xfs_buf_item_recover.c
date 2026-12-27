@@ -199,7 +199,7 @@ xlog_recover_buf_commit_pass1(
 	return 0;
 }
 
-#ifdef OPENXFS_USERSPACE
+#ifdef XFSWIN_USERSPACE
 /* Le journal contient-il ce tampon entier ? */
 static bool
 xlog_buf_is_whole(
@@ -450,7 +450,7 @@ xlog_recover_validate_buf_type(
 		xfs_buf_item_init(bp, mp);
 		bip = bp->b_log_item;
 		bip->bli_item.li_lsn = current_lsn;
-#ifdef OPENXFS_USERSPACE
+#ifdef XFSWIN_USERSPACE
 		/*
 		 * Un tampon entier peut toujours etre rejoue. Sans LSN, il le
 		 * sera si une coupure ne laisse ecrire que son debut.

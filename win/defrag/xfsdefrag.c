@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * xfsdefrag: TRIM or defragmentation of an XFS volume mounted by openxfs.sys.
+ * xfsdefrag: TRIM or defragmentation of an XFS volume mounted by xfsfsd.sys.
  *
  * defrag.exe refuses any filesystem it does not know. This one follows the same rules as it
  * does for NTFS: a disk without seek time (SSD) gets TRIM, a hard disk is analysed, then
@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <windows.h>
 #include <winioctl.h>
-#include "../../driver/openxfs_ioctl.h"
+#include "../../driver/xfsfsd_ioctl.h"
 
 #define BIG_FRAGMENT	(64LL << 20)
 #define NEEDS_DEFRAG	10			/* percent */
@@ -385,12 +385,12 @@ static int defrag_volume(struct volume *v)
 
 static int trim_volume(struct volume *v)
 {
-	OPENXFS_TRIM	t = { .Length = ~0ULL };
+	XFSWIN_TRIM	t = { .Length = ~0ULL };
 	ULONGLONG	total = 0;
 	DWORD		got;
 
 	while (t.Length && !stop) {
-		if (!DeviceIoControl(v->h, FSCTL_OPENXFS_TRIM, &t, sizeof(t), &t, sizeof(t), &got,
+		if (!DeviceIoControl(v->h, FSCTL_XFSWIN_TRIM, &t, sizeof(t), &t, sizeof(t), &got,
 				     NULL)) {
 			explain(L"TRIM", GetLastError());
 			return FAILED;
@@ -419,7 +419,7 @@ static int property(HANDLE h, STORAGE_PROPERTY_ID id)
  * The Windows task runs every week, but only repeats the TRIM of an SSD once a month: the
  * one of deleted files was already sent when they were deleted.
  */
-#define TRIM_DATES	L"SOFTWARE\\openXFS\\Trim"
+#define TRIM_DATES	L"SOFTWARE\\XFS for Windows\\Trim"
 #define TRIM_PERIOD	(30 * 24 * 3600 * 10000000ULL)
 
 static BOOL trimmed_lately(const WCHAR *serial)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Tests openxfs.sys in a disposable Windows Server 2022 virtual machine:
+# Tests xfsfsd.sys in a disposable Windows Server 2022 virtual machine:
 #   reading compared with Linux, disk cut off, 4 KiB sectors, unplugged USB,
 #   Driver Verifier. As root, with KVM. VHD=file: do not download Windows.
 set -ux
@@ -17,7 +17,7 @@ df -h / /mnt; free -g | head -2; nproc
 # --- driver and installer, with a test signature
 make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
-cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe build/openXFS-setup.exe "$here"/guest/* "$W/t"
+cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"
 
 # --- XFS disks, each one in an MBR partition
 T=$W; . "$top/tests/fill.sh"
@@ -160,7 +160,7 @@ done
 for f in "$out"/*.dmp; do
 	[ -f "$f" ] || continue
 	echo "ECHEC  ecran bleu : $f"; fail=1
-	python3 "$here/dump.py" "$f" build/openxfs-debug.sys
+	python3 "$here/dump.py" "$f" build/xfsfsd-debug.sys
 done
 grep -q "FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }
 grep "ECHEC" "$out/serie.log" && fail=1

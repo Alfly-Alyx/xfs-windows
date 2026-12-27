@@ -3,10 +3,10 @@
 # (tests/volume_mock.c). Same requirements as run.sh.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows.XXXXXX") || exit 1
 mkdir "$T/mnt" "$T/xdg"
 trap 'umount "$T/mnt" 2>/dev/null; rm -rf "${T:?}"' EXIT
-export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-openxfs}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-xfs}
 WINE=/usr/lib/wine/wine64
 [ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
 cp "$here"/../build/{xfsfmt_test.dll,volfmt_test.exe} "$T" || exit 1
@@ -51,7 +51,7 @@ good()	# size env label block flags expected-sector
 	check "$n : xfs_repair, montage, ecriture" usable
 }
 good 300M "" "" 0 $QUICK 512
-good 1G "" "openXFS" 0 $QUICK 512
+good 1G "" "XFS Windows" 0 $QUICK 512
 good 1G "" "abcdefghijkl" 1024 $QUICK 512
 good 1G "" "é1" 2048 $QUICK 512
 good 1G "" "b" 65536 $QUICK 512

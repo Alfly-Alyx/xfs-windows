@@ -3,8 +3,8 @@
  * Force-included in all the xfsprogs code linked to xfsfmt.dll. The DLL runs in the process
  * of VolFormat: exit() would close it.
  */
-#ifndef OPENXFS_DLL_COMPAT_H
-#define OPENXFS_DLL_COMPAT_H
+#ifndef XFSWIN_DLL_COMPAT_H
+#define XFSWIN_DLL_COMPAT_H
 
 #include <stdint.h>
 #include <stdlib.h>

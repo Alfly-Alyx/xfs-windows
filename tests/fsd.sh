@@ -1,24 +1,24 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Tests openxfs.sys without Windows: tests/fsd loads it in a program (under
+# Tests xfsfsd.sys without Windows: tests/fsd loads it in a program (under
 # wine) and sends it the same requests as Windows. What it shows is compared
 # with the Linux kernel. As root.
 # PARTIE: arbre, regles or abimes (default: all); DEBUT and ABIMES: seeds.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows.XXXXXX") || exit 1
 mkdir "$T/mnt" "$T/xdg"
 trap 'umount "$T/mnt" 2>/dev/null; rm -rf "${T:?}"' EXIT
-export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-openxfs}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-xfs}
 WINE=/usr/lib/wine/wine64
 [ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
-cp "$here/../build/fsd_test.exe" "$here/../build/openxfs.sys" "$T" || exit 1
+cp "$here/../build/fsd_test.exe" "$here/../build/xfsfsd.sys" "$T" || exit 1
 cd "$T" || exit 1
 pass=0 fail=0
 fsd()	# test [4 KiB sectors]
 {
 	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
-		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe openxfs.sys v.img "$@" >win.raw 2>err
+		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe xfsfsd.sys v.img "$@" >win.raw 2>err
 	code=$?
 	tr -d '\r' <win.raw >win.log
 	grep -a '^[VDFL] ' win.log | sort >win.txt

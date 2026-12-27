@@ -3,10 +3,10 @@
 # kernel: names, inodes, sizes, dates, contents and links. As root.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows.XXXXXX") || exit 1
 mkdir "$T/mnt" "$T/xdg"
 trap 'umount "$T/mnt" 2>/dev/null; rm -rf "${T:?}"' EXIT
-export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-openxfs}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-xfs}
 WINE=/usr/lib/wine/wine64
 [ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
 cp "$here/../build/core_dump.exe" "$T" || exit 1

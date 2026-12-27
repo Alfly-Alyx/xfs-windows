@@ -387,7 +387,7 @@ void __xfs_buf_mark_corrupt(struct xfs_buf *bp, xfs_failaddr_t fa);
 
 #define xfs_extent_busy_reuse(mp,ag,bno,len,user)	((void) 0)
 /* avoid unused variable warning */
-/* openXFS : le journal du driver suit les blocs rendus et invalides. */
+/* XFS for Windows: the journal of the driver follows the freed and invalidated blocks. */
 extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
 				    int64_t bblen);
 extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);

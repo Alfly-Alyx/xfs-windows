@@ -598,7 +598,7 @@ xfs_buf_corruption_error(
 		  fa, bp->b_ops->name, xfs_buf_daddr(bp));
 }
 
-/* openXFS : voir libxfs_priv.h */
+/* XFS for Windows: see libxfs_priv.h */
 void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno, int64_t bblen);
 void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 void	(*libxfs_written_hook)(struct xfs_buf *bp);

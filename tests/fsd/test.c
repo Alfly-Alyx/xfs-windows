@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Tests of openxfs.sys on a disk image.
- *   fsd_test.exe openxfs.sys image arbre    describes the whole volume (see fsd_tree.py)
- *   fsd_test.exe openxfs.sys image limite   same, only start and end of large files
- *   fsd_test.exe openxfs.sys image regles   refused opens, dismount, removal...
- *   fsd_test.exe openxfs.sys image ecrire operations trace [sector [externe]]
- *   fsd_test.exe openxfs.sys image memoire  refuses each allocation, one after the other
+ * Tests of xfsfsd.sys on a disk image.
+ *   fsd_test.exe xfsfsd.sys image arbre    describes the whole volume (see fsd_tree.py)
+ *   fsd_test.exe xfsfsd.sys image limite   same, only start and end of large files
+ *   fsd_test.exe xfsfsd.sys image regles   refused opens, dismount, removal...
+ *   fsd_test.exe xfsfsd.sys image ecrire operations trace [sector [externe]]
+ *   fsd_test.exe xfsfsd.sys image memoire  refuses each allocation, one after the other
  */
 #include "test.h"
 

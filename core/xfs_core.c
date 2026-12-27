@@ -138,7 +138,7 @@ xc_error(
 int
 xc_init(void)
 {
-	progname = "openxfs";
+	progname = "xfsfsd";
 	libxfs_bhash_size = CACHE_BUCKETS;
 	if (xc_setjmp(xc_panic_buf))
 		return -ENOMEM;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Fake kernel: just enough to call openxfs.sys as Windows would. */
+/* Fake kernel: just enough to call xfsfsd.sys as Windows would. */
 #ifndef NTOS_H
 #define NTOS_H
 

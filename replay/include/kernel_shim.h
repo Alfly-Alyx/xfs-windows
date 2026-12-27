@@ -6,7 +6,7 @@
 #ifndef __KERNEL_SHIM_H__
 #define __KERNEL_SHIM_H__
 
-#define OPENXFS_USERSPACE	1
+#define XFSWIN_USERSPACE	1
 
 #include "libxfs.h"
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Ecritures par openxfs.sys (tests/fsd/write.c), verifiees par Linux.
+"""Ecritures par xfsfsd.sys (tests/fsd/write.c), verifiees par Linux.
 
 fsd_write.py ops graine nombre secteur >operations
 fsd_write.py prepare operations dossier : fichiers deja la, dont des copies par

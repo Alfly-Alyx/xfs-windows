@@ -5,8 +5,8 @@
  *
  * Windows x64 is LLP64: `long` is 32 bits, a pointer 64 bits.
  */
-#ifndef OPENXFS_WIN_COMPAT_H
-#define OPENXFS_WIN_COMPAT_H
+#ifndef XFSWIN_WIN_COMPAT_H
+#define XFSWIN_WIN_COMPAT_H
 
 #ifndef _WIN32
 #error "ce fichier ne sert qu'a la cible Windows"

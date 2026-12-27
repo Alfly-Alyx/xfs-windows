@@ -7,7 +7,7 @@
  * kept next to it, for Windows, in an extended attribute: this structure, then the name and
  * the display name, in UTF-8, each one ended by a zero.
  */
-#define LINK_XATTR	"openxfs.reparse"
+#define LINK_XATTR	"xfsfsd.reparse"
 #define EXTRA_MAX	1536
 
 struct extra {

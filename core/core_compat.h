@@ -4,8 +4,8 @@
  * the driver. Only one function runs at a time: the locks are not needed. exit() must return
  * control to the caller.
  */
-#ifndef OPENXFS_CORE_COMPAT_H
-#define OPENXFS_CORE_COMPAT_H
+#ifndef XFSWIN_CORE_COMPAT_H
+#define XFSWIN_CORE_COMPAT_H
 
 #include <pthread.h>
 #include <stdlib.h>

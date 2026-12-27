@@ -63,12 +63,12 @@ Essai 'changer l''etiquette du volume' { cmd /c "label $v Etiq-xfs" | Out-Null; 
 
 # defragmentation and TRIM. Model: what Windows does on NTFS
 Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
-$nous = [xml]((schtasks /query /tn openXFS\Optimisation /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
-Note "tache openXFS : $($nous.Task.Settings.OuterXml)"
-Verdict ($nous.Task.Settings.MaintenanceSettings.Period -eq $w.Task.Settings.MaintenanceSettings.Period -and $nous.Task.Settings.MaintenanceSettings.Deadline -eq $w.Task.Settings.MaintenanceSettings.Deadline) 'tache openXFS : meme rythme que celle de Windows'
-schtasks /run /tn openXFS\Optimisation | Out-Null
-foreach ($i in 1..60) { Start-Sleep 2; $e = (Get-ScheduledTask -TaskPath '\openXFS\' -TaskName Optimisation).State; if ("$e" -ne 'Running') { break } }
-$e = (Get-ScheduledTaskInfo -TaskPath '\openXFS\' -TaskName Optimisation).LastTaskResult; Verdict ($e -eq 0) "tache openXFS lancee a la demande : code $e"
+$nous = [xml]((schtasks /query /tn 'XFS for Windows\Optimisation' /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
+Note "tache XFS for Windows : $($nous.Task.Settings.OuterXml)"
+Verdict ($nous.Task.Settings.MaintenanceSettings.Period -eq $w.Task.Settings.MaintenanceSettings.Period -and $nous.Task.Settings.MaintenanceSettings.Deadline -eq $w.Task.Settings.MaintenanceSettings.Deadline) 'tache XFS for Windows : meme rythme que celle de Windows'
+schtasks /run /tn 'XFS for Windows\Optimisation' | Out-Null
+foreach ($i in 1..60) { Start-Sleep 2; $e = (Get-ScheduledTask -TaskPath '\XFS for Windows\' -TaskName Optimisation).State; if ("$e" -ne 'Running') { break } }
+$e = (Get-ScheduledTaskInfo -TaskPath '\XFS for Windows\' -TaskName Optimisation).LastTaskResult; Verdict ($e -eq 0) "tache XFS for Windows lancee a la demande : code $e"
 Note "defrag C: $((defrag C: /A | ? { $_ }) -join ' ; ')"
 Note "fsutil DisableDeleteNotify : $((fsutil behavior query DisableDeleteNotify) -join ' ; ')"
 function Defrag($a) { $o = & C:\t\xfsdefrag.exe @a 2>&1; $c = $LASTEXITCODE; Note "  xfsdefrag $a : $c, $($o -join ' ; ')"; return $c }
@@ -83,7 +83,7 @@ Verdict ((Defrag $v, '/L') -eq 0) 'xfsdefrag : TRIM'
 $m = New-Object Threading.Mutex $true, "Global\VolFormatOptimize-Disk$((Get-Partition -DriveLetter $x).DiskNumber)"
 Verdict ((Defrag $v, '/L') -eq 6 -and (Defrag $v, '/A') -eq 0) 'xfsdefrag : une seule optimisation a la fois par disque'; $m.ReleaseMutex(); $m.Dispose()
 $p = Lettre 'ARBRE'; Verdict ((Defrag "${p}:", '/O', '/V') -eq 0) 'xfsdefrag : SSD'
-Note "dates de TRIM : $((Get-ItemProperty HKLM:\SOFTWARE\openXFS\Trim | Out-String).Trim())"
+Note "dates de TRIM : $((Get-ItemProperty 'HKLM:\SOFTWARE\XFS for Windows\Trim' | Out-String).Trim())"
 Verdict ((& C:\t\xfsdefrag.exe "${p}:" /O /S) -match 'mois|month') 'xfsdefrag : un TRIM par mois au plus pour la tache'
 Verdict ((Defrag 'C:', '/O') -eq 1) 'xfsdefrag refuse NTFS'
 Defrag '/C', '/A' | Out-Null

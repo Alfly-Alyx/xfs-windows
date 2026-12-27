@@ -1,20 +1,21 @@
 ; SPDX-License-Identifier: GPL-2.0
-; openXFS installer: driver, tools, XFS formatting in VolFormat.
-; "openXFS-setup.exe /S" installs silently.
+; XFS for Windows installer: driver, tools, XFS formatting in VolFormat.
+; "XFS-for-Windows-setup.exe /S" installs silently.
 ; From the root of the repository: make setup
 
 Unicode true
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 
-!define NAME      "openXFS"
+!define NAME      "XFS for Windows"
 !define VERSION   "0.2.0"
-!define DRIVER    "System\CurrentControlSet\Services\openxfs"
+!define DRIVER    "System\CurrentControlSet\Services\xfsfsd"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define FORMAT    "Software\VolFormat\FileSystems"
 
 Name "${NAME} ${VERSION}"
-OutFile "..\build\${NAME}-setup.exe"
+OutFile "..\build\XFS-for-Windows-setup.exe"
 RequestExecutionLevel admin
 InstallDir "$PROGRAMFILES64\${NAME}"
 ShowInstDetails show
@@ -24,8 +25,10 @@ UninstPage instfiles
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\French.nlf"
 
-LangString ARCH ${LANG_ENGLISH} "openXFS needs 64-bit Windows (x64)."
-LangString ARCH ${LANG_FRENCH} "openXFS demande Windows 64 bits (x64)."
+LangString OLD ${LANG_ENGLISH} "Removing the old version (openXFS)..."
+LangString OLD ${LANG_FRENCH} "Suppression de l'ancienne version (openXFS)..."
+LangString ARCH ${LANG_ENGLISH} "XFS for Windows needs 64-bit Windows (x64)."
+LangString ARCH ${LANG_FRENCH} "XFS for Windows demande Windows 64 bits (x64)."
 LangString FILES ${LANG_ENGLISH} "The files could not be written."
 LangString FILES ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
 LangString NOTEST ${LANG_ENGLISH} "Windows is not in test mode: the driver is not installed."
@@ -42,8 +45,8 @@ LangString SEARCH ${LANG_ENGLISH} "Looking for VolFormat..."
 LangString SEARCH ${LANG_FRENCH} "Recherche de VolFormat..."
 LangString NOVF ${LANG_ENGLISH} "VolFormat is not installed (code $0): XFS is not added to it."
 LangString NOVF ${LANG_FRENCH} "VolFormat n'est pas installé (code $0) : XFS n'y est pas ajouté."
-LangString NOVFBOX ${LANG_ENGLISH} "openXFS is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
-LangString NOVFBOX ${LANG_FRENCH} "openXFS est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
+LangString NOVFBOX ${LANG_ENGLISH} "XFS for Windows is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
+LangString NOVFBOX ${LANG_FRENCH} "XFS for Windows est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
 
 Function .onInit
     ${IfNot} ${IsNativeAMD64}
@@ -70,8 +73,39 @@ FunctionEnd
     StrCpy ${result} $R2
 !macroend
 
+; Before version 0.2, the product was called openXFS.
+!macro RemoveOldName
+    ReadRegStr $2 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\openXFS" "UninstallString"
+    ${If} $2 != ""
+        DetailPrint "$(OLD)"
+        StrCpy $3 $2 "" 1               ; without its quotes
+        StrCpy $3 $3 -1
+        ${GetParent} "$3" $4
+        ; _?= : run in place, so that ExecWait really waits; it then can't delete itself
+        ExecWait '"$3" /S _?=$4'
+        Delete "$3"
+        RMDir "$4"
+        ClearErrors
+    ${EndIf}
+    ; what test versions of the driver may have left
+    ReadRegStr $2 HKLM "System\CurrentControlSet\Services\openxfs" "ImagePath"
+    ${If} $2 != ""
+        nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "openXFS\Optimisation"'
+        Pop $0
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" delete openxfs'
+        Pop $0
+        ${DisableX64FSRedirection}
+        Delete /REBOOTOK "$WINDIR\System32\drivers\openxfs.sys"
+        ${EnableX64FSRedirection}
+        ClearErrors
+    ${EndIf}
+    DeleteRegKey HKLM "Software\openXFS"
+    ClearErrors
+!macroend
+
 Section
     ClearErrors
+    !insertmacro RemoveOldName
     SetOutPath $INSTDIR
     File "..\build\xfsfmt.dll"
     File "..\build\get_volformat.exe"
@@ -101,31 +135,31 @@ Section
         ; a loaded driver keeps its file open: replaced at the next restart
         ${DisableX64FSRedirection}
         SetOutPath "$WINDIR\System32\drivers"
-        File /oname=openxfs.new "..\build\signed\openxfs.sys"
+        File /oname=xfsfsd.new "..\build\signed\xfsfsd.sys"
         ClearErrors
-        Delete "$OUTDIR\openxfs.sys"
-        Rename "$OUTDIR\openxfs.new" "$OUTDIR\openxfs.sys"
+        Delete "$OUTDIR\xfsfsd.sys"
+        Rename "$OUTDIR\xfsfsd.new" "$OUTDIR\xfsfsd.sys"
         ${If} ${Errors}
             ClearErrors
-            Delete /REBOOTOK "$OUTDIR\openxfs.sys"
-            Rename /REBOOTOK "$OUTDIR\openxfs.new" "$OUTDIR\openxfs.sys"
+            Delete /REBOOTOK "$OUTDIR\xfsfsd.sys"
+            Rename /REBOOTOK "$OUTDIR\xfsfsd.new" "$OUTDIR\xfsfsd.sys"
         ${EndIf}
         ${EnableX64FSRedirection}
         SetOutPath $INSTDIR
         ReadRegStr $2 HKLM "${DRIVER}" "ImagePath"
         ${If} $2 == ""
-            nsExec::ExecToLog '"$SYSDIR\sc.exe" create openxfs type= filesys start= system group= "File System" binPath= System32\drivers\openxfs.sys DisplayName= "openXFS"'
+            nsExec::ExecToLog '"$SYSDIR\sc.exe" create xfsfsd type= filesys start= system group= "File System" binPath= System32\drivers\xfsfsd.sys DisplayName= "XFS for Windows"'
             Pop $0
         ${EndIf}
         ; TRIM and defragmentation without any user action, as for NTFS
         InitPluginsDir
         File "/oname=$PLUGINSDIR\optimisation.xml" "optimisation.xml"
-        nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /create /f /tn "openXFS\Optimisation" /xml "$PLUGINSDIR\optimisation.xml"'
+        nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /create /f /tn "XFS for Windows\Optimisation" /xml "$PLUGINSDIR\optimisation.xml"'
         Pop $0
         ${If} $0 <> 0
             DetailPrint "$(NOTASK)"
         ${EndIf}
-        nsExec::ExecToLog '"$SYSDIR\sc.exe" start openxfs'
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" start xfsfsd'
         Pop $0
         ${If} $0 <> 0
         ${AndIf} $0 <> 1056      ; already started
@@ -134,7 +168,7 @@ Section
         ${EndIf}
     ${EndIf}
 
-    ; openXFS stays installed if VolFormat can't be, for example offline, but
+    ; XFS for Windows stays installed if VolFormat can't be, for example offline, but
     ; without the XFS entry: running this program again later is enough
     DetailPrint "$(SEARCH)"
     nsExec::ExecToLog '"$INSTDIR\get_volformat.exe"'
@@ -156,21 +190,21 @@ SectionEnd
 ; VolFormat stays: other drivers may use it
 ; a filesystem can't be removed from a running Windows
 Section "Uninstall"
-    nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "openXFS\Optimisation"'
+    nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "XFS for Windows\Optimisation"'
     Pop $0
     ReadRegStr $2 HKLM "${DRIVER}" "ImagePath"
     ${If} $2 != ""
-        nsExec::ExecToLog '"$SYSDIR\sc.exe" delete openxfs'
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" delete xfsfsd'
         Pop $0
         ${DisableX64FSRedirection}
-        Delete /REBOOTOK "$WINDIR\System32\drivers\openxfs.sys"
+        Delete /REBOOTOK "$WINDIR\System32\drivers\xfsfsd.sys"
         ${EnableX64FSRedirection}
     ${EndIf}
     DeleteRegKey HKLM "${FORMAT}\XFS"
     DeleteRegKey /ifempty HKLM "${FORMAT}"
     DeleteRegKey /ifempty HKLM "Software\VolFormat"
     DeleteRegKey HKLM "${UNINSTALL}"
-    DeleteRegKey HKLM "Software\openXFS"
+    DeleteRegKey HKLM "Software\XFS for Windows"
     Delete "$INSTDIR\xfsfmt.dll"
     Delete "$INSTDIR\get_volformat.exe"
     Delete "$INSTDIR\xfsdefrag.exe"

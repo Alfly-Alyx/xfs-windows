@@ -77,8 +77,8 @@ int __mingw_vfprintf(FILE *f, const char *fmt, va_list ap)
 	_vsnprintf(line, sizeof(line) - 1, fmt, ap);
 	line[sizeof(line) - 1] = '\0';
 	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
-		   strlen(line) && line[strlen(line) - 1] == '\n' ? "openxfs: %s" :
-		   "openxfs: %s\n", line);
+		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
+		   "xfsfsd: %s\n", line);
 	return 0;
 }
 

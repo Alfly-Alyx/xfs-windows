@@ -3,8 +3,8 @@ rem Test on Windows: creates and checks an XFS image, then replays the journal o
 rem an image cut off suddenly on Linux. Everything happens in %%TEMP%%.
 rem No disk is touched, no driver is installed.
 cd /d "%~dp0"
-set IMG=%TEMP%\openxfs-essai.img
-set JRN=%TEMP%\openxfs-journal.img
+set IMG=%TEMP%\xfs-essai.img
+set JRN=%TEMP%\xfs-journal.img
 if exist "%IMG%" (echo %IMG% already exists, nothing was done. / existe deja, rien n a ete fait.& pause & exit /b 1)
 if exist "%JRN%" (echo %JRN% already exists, nothing was done. / existe deja, rien n a ete fait.& pause & exit /b 1)
 echo === 1. Format and check / Formatage et verification

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""dump.py minidump openxfs-debug.sys: stop code and stack, without WinDbg."""
+"""dump.py minidump xfsfsd-debug.sys: stop code and stack, without WinDbg."""
 import struct
 import subprocess
 import sys
@@ -28,7 +28,7 @@ for o in range(stack, stack + size, 8):
     for base, length, name in mods:
         if base <= a < base + length and shown < 60:
             where = ""
-            if "openxfs" in name.lower():
+            if "xfsfsd" in name.lower():
                 where = subprocess.run(["llvm-symbolizer", "--obj=" + sys.argv[2], hex(0x140000000 + a - base - 1)],
                                        stdout=subprocess.PIPE, text=True).stdout.split("\n\n")[0].replace("\n", " ")
             print("  %s+0x%x %s" % (name, a - base, where))

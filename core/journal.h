@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef OPENXFS_CORE_JOURNAL_H
-#define OPENXFS_CORE_JOURNAL_H
+#ifndef XFSWIN_CORE_JOURNAL_H
+#define XFSWIN_CORE_JOURNAL_H
 
 /*
  * Writing the XFS journal (include xfs_log_recover.h before).

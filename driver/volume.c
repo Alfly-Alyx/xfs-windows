@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Volume: mount, verification, locking, dismount, removal of the disk. */
 #include "fsd.h"
-#include "openxfs_ioctl.h"
+#include "xfsfsd_ioctl.h"
 
 NTSTATUS
 init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
@@ -363,7 +363,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 		vcb->info.block_size = 4096;
 		vcb->info.total_blocks = vcb->size / 4096;
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
-			   "openxfs: unreadable XFS volume, error %d\n", job.error);
+			   "xfsfsd: unreadable XFS volume, error %d\n", job.error);
 	}
 	set_label(vcb);
 
@@ -686,7 +686,7 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_GET_VOLUME_BITMAP:
 	case FSCTL_GET_RETRIEVAL_POINTERS:
 	case FSCTL_MOVE_FILE:
-	case FSCTL_OPENXFS_TRIM:
+	case FSCTL_XFSWIN_TRIM:
 		return space_fsctl(vcb, irp, sp);
 	case FSCTL_SET_SPARSE:
 		/* an XFS file can always have holes */

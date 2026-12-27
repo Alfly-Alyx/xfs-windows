@@ -78,7 +78,7 @@ ask_letter(PDEVICE_OBJECT dev)
 	}
 	if (!NT_SUCCESS(status))
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
-			   "openxfs: no drive letter, error %x\n", status);
+			   "xfsfsd: no drive letter, error %x\n", status);
 	fsd_free(name);
 }
 
@@ -138,5 +138,5 @@ automount_start(void)
 			&global.pnp);
 	if (!NT_SUCCESS(status))
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
-			   "openxfs: no automatic letters, error %x\n", status);
+			   "xfsfsd: no automatic letters, error %x\n", status);
 }

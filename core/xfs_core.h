@@ -6,8 +6,8 @@
  * The caller guarantees that only one function runs at a time, unless noted otherwise.
  * Errors are negative; xc_error() classifies them.
  */
-#ifndef OPENXFS_CORE_H
-#define OPENXFS_CORE_H
+#ifndef XFSWIN_CORE_H
+#define XFSWIN_CORE_H
 
 #include <stdint.h>
 

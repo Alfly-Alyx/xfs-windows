@@ -7,7 +7,7 @@ set -u
 cd "$(dirname "$0")/.."
 T=$PWD/tests/journal_cut.py; EXE=$PWD/build/journal_write.exe
 ESSAIS=${ESSAIS:-60}; SEED=${SEED:-1}
-W=$(mktemp -d /tmp/openxfs.XXXXXX); trap 'rm -rf "$W"' EXIT
+W=$(mktemp -d /tmp/xfs-windows.XXXXXX); trap 'rm -rf "$W"' EXIT
 # otherwise mkfs refuses small journals, which wrap around quickly
 export TEST_DIR=1 TEST_DEV=1 QA_CHECK_FS=1
 cat >"$W/nous" <<FIN

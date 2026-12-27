@@ -5,10 +5,10 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../build
-T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows.XXXXXX") || exit 1
 mkdir "$T/mnt" "$T/xdg"
 trap 'umount "$T/mnt" 2>/dev/null; rm -rf "${T:?}"' EXIT
-export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-openxfs}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-xfs}
 WINE=/usr/lib/wine/wine64
 [ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
 UUID=0a1b2c3d-1111-4222-8333-444455556666
@@ -74,7 +74,7 @@ mkfs_case 1G -n size=16384 -i size=1024
 mkfs_case 1G -m reflink=0,rmapbt=0 -i nrext64=0
 mkfs_case 1G -m crc=0
 mkfs_case 4G -d su=64k,sw=4 -l su=64k
-mkfs_case 8G -L openxfs -d agcount=16
+mkfs_case 8G -L xfswin -d agcount=16
 
 # --- mkfs -p: files copied into the image when it is created
 clean_images

@@ -24,13 +24,13 @@ function Etat($n) {       # why a volume is not mounted
 if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Note 'FIN'; Stop-Computer -Force; exit }
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
 $uraw = Test-Path C:\Windows\System32\uraw.dll
-$r = Run 'installation' 300 C:\t\openXFS-setup.exe /S; Verdict ($r -eq 0) "programme d'installation : code $r"
+$r = Run 'installation' 300 C:\t\XFS-for-Windows-setup.exe /S; Verdict ($r -eq 0) "programme d'installation : code $r"
 Verdict ((Test-Path C:\Windows\System32\uraw.dll) -eq $uraw) 'uraw.dll : ni ajoute, ni retire'
-Note "installe : $((Get-ChildItem 'C:\Program Files\openXFS').Name -join ' ')"
-$r = & C:\t\load.exe openxfs
-Verdict ($r -eq '0xc000010e') "openxfs.sys deja demarre par l'installation : $r"
+Note "installe : $((Get-ChildItem 'C:\Program Files\XFS for Windows').Name -join ' ')"
+$r = & C:\t\load.exe xfsfsd
+Verdict ($r -eq '0xc000010e') "xfsfsd.sys deja demarre par l'installation : $r"
 if ($r -ne '0xc000010e') { Note 'FIN'; Stop-Computer -Force; exit }
-Note "$(verifier /query | Select-String -Pattern 'openxfs' -Context 0, 4)"
+Note "$(verifier /query | Select-String -Pattern 'xfsfsd' -Context 0, 4)"
 Get-Disk | % { Note "disque $($_.Number) [$($_.SerialNumber)] $($_.Size) secteur $($_.LogicalSectorSize)" }
 
 
@@ -85,7 +85,7 @@ foreach ($tour in 1..4) {
   try { $w.Kill(); $null = $w.WaitForExit(20000) } catch {}
 }
 Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujours'
-Note "$((verifier /query | Select-String 'openxfs|Alloc|Fault') -join ' ; ')"
+Note "$((verifier /query | Select-String 'xfsfsd|Alloc|Fault') -join ' ; ')"
 # internal disk: same letter after a restart, without doing anything
 Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
 Restart-Computer -Force

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * fsd_test.exe openxfs.sys image ecrire operations trace [sector] [externe]
+ * fsd_test.exe xfsfsd.sys image ecrire operations trace [sector] [externe]
  *
  * Runs the operations of tests/fsd_write.py with the requests Windows would send. Between
  * them, the cache writes some of its pages whenever it wants.
  */
 #include "test.h"
-#include "../../driver/openxfs_ioctl.h"
+#include "../../driver/xfsfsd_ioctl.h"
 
 #define ANY	7		/* all kinds of sharing */
 
@@ -284,13 +284,13 @@ static NTSTATUS open_volume(struct open *o)
 
 static NTSTATUS trim_volume(ULONGLONG min)
 {
-	OPENXFS_TRIM	t = { .Length = ~0ULL, .Minimum = min };
+	XFSWIN_TRIM	t = { .Length = ~0ULL, .Minimum = min };
 	ULONG		turns = 0;
 	struct open	o;
 	NTSTATUS	s = open_volume(&o);
 
 	while (NT_SUCCESS(s) && t.Length && turns++ < 5000)
-		s = fsctl(&o, FSCTL_OPENXFS_TRIM, &t, sizeof(t), NULL);
+		s = fsctl(&o, FSCTL_XFSWIN_TRIM, &t, sizeof(t), NULL);
 	check(!NT_SUCCESS(s) || !t.Length, "TRIM sans fin");
 	close(&o);
 	return s;

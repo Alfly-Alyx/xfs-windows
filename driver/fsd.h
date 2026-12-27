@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * openxfs.sys: XFS filesystem for Windows x64.
+ * xfsfsd.sys: XFS filesystem for Windows x64.
  *
  * Lock order: global.lock, vcb->lock, fcb->resource, fcb->paging, fcb->map_lock, core lock.
  * The location of the blocks of a file is kept in the FCB: reading, or writing over existing
  * blocks, only takes map_lock. A paging write only takes map_lock and the core lock, and
  * nobody waits for the cache while holding them.
  */
-#ifndef OPENXFS_FSD_H
-#define OPENXFS_FSD_H
+#ifndef XFSWIN_FSD_H
+#define XFSWIN_FSD_H
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wpragma-pack"

@@ -10,4 +10,4 @@ if ($a) { mountvol "${a}:" /D; Update-HostStorageCache; Start-Sleep 5; Verdict (
 [IO.File]::WriteAllText("$v\apres.txt", 'apres le redemarrage')
 $r = Run 'ECRIRE' 600 C:\t\win_tree.exe $v C:\t\out\ECRIRE.txt; Note "ECRIRE : code $r"
 Remove-Item C:\t\out\avant.txt
-Note "$((verifier /query | Select-String 'openxfs|Alloc|Fault') -join ' ; ')"
+Note "$((verifier /query | Select-String 'xfsfsd|Alloc|Fault') -join ' ; ')"

@@ -14,7 +14,7 @@ CFLAGS	:= -std=gnu11 -O2 -g -Wall -funsigned-char -fno-strict-aliasing \
 	-mno-ms-bitfields -Wno-address-of-packed-member \
 	-Wpointer-to-int-cast -Wint-to-pointer-cast -Werror=implicit-function-declaration
 CPPFLAGS := -D_LGPL_SOURCE -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DNDEBUG \
-	-D__USE_MINGW_ANSI_STDIO=1 -DHAVE_LIBURCU_ATOMIC64 -DVERSION='"6.6.0-openxfs"' \
+	-D__USE_MINGW_ANSI_STDIO=1 -DHAVE_LIBURCU_ATOMIC64 -DVERSION='"6.6.0-windows"' \
 	-DLOCALEDIR='"."' -DPACKAGE='"xfsprogs"' -DROOT_SYSCONFDIR='"."' \
 	-include win/include/win_compat.h -Iwin/include -I$(B)/gen \
 	-I$(X)/include -I$(X)/libxfs -I$(X) -Ithird_party/inih
@@ -79,14 +79,14 @@ KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-pr
 	-Wno-unused-but-set-variable -Wno-unused-function -Wno-unknown-warning-option
 DRV_SRC := $(wildcard driver/*.c)
 DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
-driver: $(B)/openxfs.sys $(B)/openxfs-debug.sys
+driver: $(B)/xfsfsd.sys $(B)/xfsfsd-debug.sys
 # --disable-tsaware: with this flag, Windows refuses to load it (0xc0000018)
 KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
 	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat --disable-tsaware
-# Same addresses in both: openxfs-debug.sys is used to read a stack
-$(B)/openxfs.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
+# Same addresses in both: xfsfsd-debug.sys is used to read a stack
+$(B)/xfsfsd.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
-$(B)/openxfs-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
+$(B)/xfsfsd-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
 	@echo "  LD $@"; $(KLINK) -o $@ $^ $(NTLIB)
 $(B)/ntoskrnl.a: driver/ntoskrnl.def
 	@mkdir -p $(@D)
@@ -95,7 +95,7 @@ $(B)/ntoskrnl.a: driver/ntoskrnl.def
 $(B)/load.exe: tests/vm/load.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lntdll
-$(B)/xfsdefrag.exe: win/defrag/xfsdefrag.c driver/openxfs_ioctl.h
+$(B)/xfsdefrag.exe: win/defrag/xfsdefrag.c driver/xfsfsd_ioctl.h
 	@mkdir -p $(@D)
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
 # chkdsk: xfs_repair on a volume, started by the DLL (win/chkdsk/uxfs.h)
@@ -113,7 +113,7 @@ $(B)/win_tree.exe: tests/vm/win_tree.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lbcrypt
 
-# Test bench: loads openxfs.sys in an ordinary program
+# Test bench: loads xfsfsd.sys in an ordinary program
 FSD_TEST := $(B)/sys/tests/fsd/ntos.o $(B)/sys/tests/fsd/test.o $(B)/sys/tests/fsd/write.o $(B)/obj/tests/fsd/host.o
 $(B)/fsd_test.exe: $(FSD_TEST)
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -Wl,--allow-multiple-definition -o $@ $^ -lbcrypt -lntdll
@@ -173,14 +173,14 @@ $(B)/gen/crc32table.h: $(X)/libfrog/gen_crc32table.c
 # Installer (needs NSIS, osslsigncode and openssl)
 $(B)/get_volformat.exe: setup/get_volformat.c
 	$(CC) $(CFLAGS) $(LDFLAGS) $(GETFLAGS) -o $@ $< -lwinhttp -lbcrypt -ladvapi32
-$(B)/signed/openxfs.sys: $(B)/openxfs.sys setup/sign.sh
+$(B)/signed/xfsfsd.sys: $(B)/xfsfsd.sys setup/sign.sh
 	@mkdir -p $(@D)
 	bash setup/sign.sh $< $@
-setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/openxfs.sys $(B)/xfsdefrag.exe \
+setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/xfsfsd.sys $(B)/xfsdefrag.exe \
 		$(B)/uxfs.dll $(B)/xfs_check.exe
 	$(CROSS)strip -o $(B)/signed/xfs_check.exe $(B)/xfs_check.exe
 	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
-	makensis -V2 setup/openxfs.nsi
+	makensis -V2 setup/xfs-windows.nsi
 
 clean:
 	rm -rf $(B)

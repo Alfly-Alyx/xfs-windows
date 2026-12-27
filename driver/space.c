@@ -4,7 +4,7 @@
  * counted from the start of the volume.
  */
 #include "fsd.h"
-#include "openxfs_ioctl.h"
+#include "xfsfsd_ioctl.h"
 
 #define MOVE_CHUNK	(4U << 20)	/* moved under the locks, in one go */
 #define COPY_CHUNK	(1U << 20)
@@ -106,7 +106,7 @@ trim_freed(struct vcb *vcb)
 
 struct trim_job {
 	struct vcb		*vcb;
-	OPENXFS_TRIM		*arg;
+	XFSWIN_TRIM		*arg;
 	struct trim_batch	batch;
 	int			error;
 };
@@ -152,8 +152,8 @@ trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	struct trim_job	*job;
 	NTSTATUS	status;
 
-	if (sp->Parameters.FileSystemControl.InputBufferLength < sizeof(OPENXFS_TRIM) ||
-	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(OPENXFS_TRIM))
+	if (sp->Parameters.FileSystemControl.InputBufferLength < sizeof(XFSWIN_TRIM) ||
+	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(XFSWIN_TRIM))
 		return STATUS_BUFFER_TOO_SMALL;
 	if (!vcb->has_trim)
 		return STATUS_NOT_SUPPORTED;
@@ -167,7 +167,7 @@ trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		status = job->error ? core_status(job->error) : job->batch.status;
 	fsd_free(job);
 	if (NT_SUCCESS(status))
-		irp->IoStatus.Information = sizeof(OPENXFS_TRIM);
+		irp->IoStatus.Information = sizeof(XFSWIN_TRIM);
 	return status;
 }
 

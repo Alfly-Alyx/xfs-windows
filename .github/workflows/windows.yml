@@ -6,7 +6,7 @@ on:
   push: { branches: [ 'ci/**' ] }
 permissions: { contents: read }
 jobs:
-  # openxfs.sys in Windows Server 2022 (evaluation version), under QEMU
+  # xfsfsd.sys in Windows Server 2022 (evaluation version), under QEMU
   vm:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

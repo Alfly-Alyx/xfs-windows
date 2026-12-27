@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef OPENXFS_CORE_DISK_H
-#define OPENXFS_CORE_DISK_H
+#ifndef XFSWIN_CORE_DISK_H
+#define XFSWIN_CORE_DISK_H
 
 #include "xfs_core.h"
 

@@ -1,18 +1,18 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Writes by openxfs.sys without Windows (see fsd.sh), checked by Linux, then
+# Writes by xfsfsd.sys without Windows (see fsd.sh), checked by Linux, then
 # simulated power cuts. As root. NB: operations; COUPURES: cuts; GRAINE: seed.
 # GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows.XXXXXX") || exit 1
 trap 'umount "$T"/*/mnt 2>/dev/null; rm -rf "${T:?}"' EXIT
-export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-openxfs}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-xfs}
 WINE=/usr/lib/wine/wine64
 [ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
 NB=${NB:-900} COUPURES=${COUPURES:-20} G=${GRAINE:-1}
 P="python3 $here/fsd_write.py"
-cp "$here/../build/fsd_test.exe" "$here/../build/openxfs.sys" "$T" || exit 1
+cp "$here/../build/fsd_test.exe" "$here/../build/xfsfsd.sys" "$T" || exit 1
 one()	# seed sector external free-space mkfs options
 {
 	local g=$1 sector=$2 ext=$3 left=$4 code; shift 4
@@ -24,7 +24,7 @@ one()	# seed sector external free-space mkfs options
 	cp --sparse=always base.img v.img
 	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/$g" WINEDEBUG=-all \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-100} "$WINE" ../fsd_test.exe \
-		../openxfs.sys v.img ecrire ops trace "$sector" ${ext:+externe} >win.raw 2>err
+		../xfsfsd.sys v.img ecrire ops trace "$sector" ${ext:+externe} >win.raw 2>err
 	code=$?; tr -d '\r' <win.raw >win.log
 	[ $code = 0 ] || { echo "code $code"; grep -av '^[HF] ' win.log | head -12; return 1; }
 	$P check v.img ops win.log && $P cut base.img trace ops win.log cut "$g" "$COUPURES"

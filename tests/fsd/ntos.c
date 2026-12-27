@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Kernel functions used by openxfs.sys, on a single thread. */
+/* Kernel functions used by xfsfsd.sys, on a single thread. */
 #include "ntos.h"
 #include <stdarg.h>
 int __cdecl _vsnprintf(char *, size_t, const char *, va_list);

@@ -3,7 +3,7 @@
  * uxfs.dll: check of an XFS volume for chkdsk, see uxfs.h.
  *
  * The chkdsk of Windows does not load this DLL: it sees an XFS disk as RAW and loads
- * uraw.dll, which openXFS does not install and never changes.
+ * uraw.dll, which XFS for Windows does not install and never changes.
  */
 #include <stdio.h>
 #include <string.h>
@@ -210,8 +210,8 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	else if (code == 4)
 		*status = XFSCHECK_FIXED;
 	else if (code == 2)
-		say(T("The journal must be replayed first: connect the disk so that openXFS mounts it, then try again.",
-		      "Le journal doit d'abord etre rejoue : brancher le disque pour qu'openXFS le monte, puis recommencer."));
+		say(T("The journal must be replayed first: connect the disk so that XFS for Windows mounts it, then try again.",
+		      "Le journal doit d'abord etre rejoue : brancher le disque pour que XFS for Windows le monte, puis recommencer."));
 	return 0;
 }
 

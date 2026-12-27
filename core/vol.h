@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Internal to the core: a volume, and the return after a fatal error. */
-#ifndef OPENXFS_CORE_VOL_H
-#define OPENXFS_CORE_VOL_H
+#ifndef XFSWIN_CORE_VOL_H
+#define XFSWIN_CORE_VOL_H
 
 #include "journal.h"
 

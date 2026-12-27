@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* What xfs_dir2_readdir.c expects from the Linux kernel. */
-#ifndef OPENXFS_DIR_SHIM_H
-#define OPENXFS_DIR_SHIM_H
+#ifndef XFSWIN_DIR_SHIM_H
+#define XFSWIN_DIR_SHIM_H
 
 #include "libxfs.h"
 

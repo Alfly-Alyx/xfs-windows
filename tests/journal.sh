@@ -5,7 +5,7 @@
 #   WINEPREFIX=/tmp/wine bash tests/journal.sh [cas...]      (root, Linux)
 cd "$(dirname "$0")/.." || exit 1
 R=$PWD
-T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs-journal.XXXXXX")
+T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows-journal.XXXXXX")
 export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"
 ok=0; bad=0; linuxbad=0
 
