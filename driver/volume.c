@@ -177,6 +177,69 @@ set_label(struct vcb *vcb)
 	vcb->vpb->SerialNumber = uuid[0] ^ uuid[1] ^ uuid[2] ^ uuid[3];
 }
 
+struct label_job {
+	struct vcb	*vcb;
+	char		label[13];
+	int		error;
+};
+
+static void
+do_label(void *arg)
+{
+	struct label_job	*job = arg;
+
+	job->error = -EIO;
+	if (!job->vcb->vol)
+		return;
+	job->error = xc_set_label(job->vcb->vol, job->label);
+	job->vcb->dirty = TRUE;
+}
+
+/* Renommer le volume : la seule chose qui se change ici */
+NTSTATUS
+fsd_set_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
+{
+	PIO_STACK_LOCATION		sp = SP(irp);
+	struct vcb			*vcb = dev->DeviceExtension;
+	PFILE_FS_LABEL_INFORMATION	info = irp->AssociatedIrp.SystemBuffer;
+	ULONG				max = sp->Parameters.SetVolume.Length;
+	struct label_job		job = { vcb };
+	char				utf8[32 * 3];
+	NTSTATUS			status;
+	LONG				len;
+
+	UNREFERENCED_PARAMETER(sent);
+	if (dev == global.device || !info || !FCB(sp->FileObject) ||
+	    sp->Parameters.SetVolume.FsInformationClass != FileFsLabelInformation)
+		return STATUS_INVALID_PARAMETER;
+	if (max < FIELD_OFFSET(FILE_FS_LABEL_INFORMATION, VolumeLabel) ||
+	    (info->VolumeLabelLength & 1) ||
+	    info->VolumeLabelLength > max - FIELD_OFFSET(FILE_FS_LABEL_INFORMATION, VolumeLabel))
+		return STATUS_INVALID_PARAMETER;
+	if (info->VolumeLabelLength > 12 * sizeof(WCHAR))
+		return STATUS_INVALID_VOLUME_LABEL;
+	len = name_to_utf8(info->VolumeLabel, info->VolumeLabelLength / sizeof(WCHAR), utf8);
+	if (len < 0 || len > 12)
+		return STATUS_INVALID_VOLUME_LABEL;
+	RtlCopyMemory(job.label, utf8, len);
+	status = check_volume(vcb);
+	if (!NT_SUCCESS(status))
+		return status;
+	if (!vcb->writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+
+	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+	status = core_run(do_label, &job);
+	if (NT_SUCCESS(status))
+		status = core_status(job.error);
+	if (NT_SUCCESS(status)) {
+		RtlCopyMemory(vcb->info.label, job.label, sizeof(job.label));
+		set_label(vcb);
+	}
+	ExReleaseResourceLite(&vcb->lock);
+	return NT_SUCCESS(status) ? commit(vcb, TRUE) : status;
+}
+
 /* Le disque et le driver savent-ils tous deux ecrire ce volume ? */
 static BOOLEAN
 can_write(struct vcb *vcb, const UCHAR *super)

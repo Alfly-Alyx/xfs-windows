@@ -787,6 +787,33 @@ xc_commit(
 	return CHANGE(vol, xc_op_done(vol, true, journal_commit(&vol->journal)));
 }
 
+static int
+do_set_label(
+	struct xc_vol		*vol,
+	const char		*label)
+{
+	struct xfs_sb		*sb = &vol->mp.m_sb;
+	char			old[sizeof(sb->sb_fname)];
+	int			error;
+
+	/* 12 octets, sans zero final s'ils sont tous pris */
+	memcpy(old, sb->sb_fname, sizeof(old));
+	memset(sb->sb_fname, 0, sizeof(old));
+	memcpy(sb->sb_fname, label, strnlen(label, sizeof(old)));
+	error = xc_op_done(vol, true, xc_log_counters(vol));
+	if (error)
+		memcpy(sb->sb_fname, old, sizeof(old));
+	return error;
+}
+
+int
+xc_set_label(
+	struct xc_vol		*vol,
+	const char		*label)
+{
+	return CHANGE(vol, do_set_label(vol, label));
+}
+
 int
 xc_create(
 	struct xc_inode		*dir,

@@ -291,7 +291,7 @@ void	automount_start(void);
 typedef NTSTATUS handler_t(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent);
 handler_t fsd_create, fsd_cleanup, fsd_close, fsd_read, fsd_write, fsd_directory,
 	fsd_query_info, fsd_set_info, fsd_query_volume, fsd_fsctl, fsd_lock, fsd_pnp,
-	fsd_flush, fsd_shutdown;
+	fsd_set_volume, fsd_flush, fsd_shutdown;
 
 BOOLEAN NTAPI fast_check(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, BOOLEAN wait,
 		ULONG key, BOOLEAN reading, PIO_STATUS_BLOCK ios, PDEVICE_OBJECT dev);

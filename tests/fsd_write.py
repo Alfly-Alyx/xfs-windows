@@ -38,6 +38,7 @@ class Model:
         self.f = {}         # numero : [contenu, attributs, date, contenu inconnu]
         self.n = 0
         self.line = 0
+        self.label = None
 
     def drop(self, p):
         v = self.t.pop(p)
@@ -120,6 +121,9 @@ class Model:
         elif op == "attr":
             f = self.f[t[a[0]]]
             f[1], f[2] = int(a[1], 16), self.line
+        elif op == "label":
+            self.label = a[0]
+            return []
         elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim"):
             return []
         return a[:1]
@@ -225,6 +229,8 @@ def make_ops(seed, count, sector):
             out("move", r.choice(files))
         elif k < .974:
             out("trim", r.choice((0, 0, 100000)))
+        elif k < .977:
+            out("label", "x" * r.randrange(12) + str(r.randrange(10)))
         elif k < .985:
             out("commit")
         elif k < .993:
@@ -319,6 +325,9 @@ def check(img, opsfile, logfile):
             if seen.get(i) != want:
                 bad.append(f"ligne {i}, relecture : {seen.get(i)} au lieu de {want}")
     bad += repair(img)
+    label = run("xfs_db", "-r", "-c", "sb 0", "-c", "p fname", img).stdout.split('"')[1].split("\\0")[0]
+    if m.label is not None and label != m.label:
+        bad.append(f"etiquette : {label} au lieu de {m.label}")
     mnt = img + ".mnt"
     os.makedirs(mnt, exist_ok=True)
     x = run("mount", "-o", "loop,ro,norecovery,nouuid", img, mnt)

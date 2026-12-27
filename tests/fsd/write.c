@@ -54,6 +54,30 @@ static NTSTATUS set(struct open *o, int class, PVOID buf, ULONG len, struct open
 	return s;
 }
 
+static NTSTATUS set_label(struct open *o, const char *label)
+{
+	PIRP			irp = new_irp(IRP_MJ_SET_VOLUME_INFORMATION, 0, &o->file);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	union {
+		FILE_FS_LABEL_INFORMATION	l;
+		UCHAR				room[100];
+	}			buf;
+	ULONG			i;
+	NTSTATUS		s;
+
+	for (i = 0; label[i]; i++)
+		buf.l.VolumeLabel[i] = label[i];
+	buf.l.VolumeLabelLength = i * sizeof(WCHAR);
+	irp->AssociatedIrp.SystemBuffer = &buf;
+	sp->Parameters.SetVolume.Length = FIELD_OFFSET(FILE_FS_LABEL_INFORMATION, VolumeLabel) + i * sizeof(WCHAR);
+	sp->Parameters.SetVolume.FsInformationClass = FileFsLabelInformation;
+	s = send(o->vpb->DeviceObject, irp);
+	check(!NT_SUCCESS(s) || (o->vpb->VolumeLabelLength == i * sizeof(WCHAR) &&
+	      !memcmp(o->vpb->VolumeLabel, buf.l.VolumeLabel, i * sizeof(WCHAR))), "etiquette du volume");
+	free_irp(irp);
+	return s;
+}
+
 static NTSTATUS flush(struct open *o)
 {
 	PIRP		irp = new_irp(IRP_MJ_FLUSH_BUFFERS, 0, &o->file);
@@ -436,6 +460,13 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (NT_SUCCESS(s)) {
 			s = flush(&o);
+			close(&o);
+		}
+	} else if (!strcmp(op, "label")) {
+		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+		if (NT_SUCCESS(s)) {
+			check(set_label(&o, "treize lettre") == STATUS_INVALID_VOLUME_LABEL, "etiquette trop longue");
+			s = set_label(&o, a);
 			close(&o);
 		}
 	} else if (!strcmp(op, "move")) {

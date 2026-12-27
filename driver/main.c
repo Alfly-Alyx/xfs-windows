@@ -70,8 +70,7 @@ handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		if (is_volume && ((struct vcb *)dev->DeviceExtension)->writable)
 			return STATUS_INVALID_DEVICE_REQUEST;
 		return STATUS_MEDIA_WRITE_PROTECTED;
-	case IRP_MJ_SET_VOLUME_INFORMATION:
-		return STATUS_MEDIA_WRITE_PROTECTED;
+	case IRP_MJ_SET_VOLUME_INFORMATION:	return fsd_set_volume(dev, irp, sent);
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;
 	}

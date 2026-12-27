@@ -160,6 +160,7 @@ int xc_link(struct xc_inode *ip, struct xc_inode *dir, const char *name,
 #define XC_SET_MTIME	4
 #define XC_SET_CTIME	8
 #define XC_SET_CRTIME	16
+int xc_set_label(struct xc_vol *vol, const char *label);	/* 12 octets au plus */
 int xc_setattr(struct xc_inode *ip, const struct xc_stat *st, unsigned int what);
 
 /*

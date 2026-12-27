@@ -59,6 +59,8 @@ Note "fsutil hardlink list : $((fsutil hardlink list "$v\cible\f" 2>&1) -join ' 
 Essai 'supprimer un lien physique garde l''autre' { Remove-Item "$v\cible\f"; (Get-Content "$v\cible\h").Count -eq 3 }
 Essai 'raccourci .lnk' { $s = New-Object -ComObject WScript.Shell; $c = $s.CreateShortcut("$v\r.lnk"); $c.TargetPath = "$v\cible\h"; $c.Save(); $s.CreateShortcut("$v\r.lnk").TargetPath -eq "$v\cible\h" }
 
+Essai 'changer l''etiquette du volume' { cmd /c "label $v Etiq-xfs" | Out-Null; $e = (New-Object IO.DriveInfo $v).VolumeLabel; cmd /c "label $v ECRIRE" | Out-Null; $e -eq 'Etiq-xfs' -and (New-Object IO.DriveInfo $v).VolumeLabel -eq 'ECRIRE' }
+
 # defragmentation et TRIM. Modele : ce que Windows fait sur NTFS
 Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
 $nous = [xml]((schtasks /query /tn openXFS\Optimisation /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
