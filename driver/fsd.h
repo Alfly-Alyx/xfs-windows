@@ -269,7 +269,8 @@ void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 NTSTATUS check_volume(struct vcb *vcb);
 void	dismount(struct vcb *vcb);		/* vcb->lock exclusive */
-BOOLEAN	try_delete_vcb(struct vcb *vcb, LONG busy);
+void	try_delete_vcb(struct vcb *vcb, LONG busy);
+void	delete_unused_vcbs(void);
 void	unlock_volume(struct vcb *vcb);
 void	finish_close(struct ccb *ccb);		/* create.c, vcb->lock exclusive */
 

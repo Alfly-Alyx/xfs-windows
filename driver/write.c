@@ -796,7 +796,7 @@ flush_volume(struct vcb *vcb)
 	PLIST_ENTRY	e, next;
 	struct fcb	*fcb;
 
-	if (!vcb->writable || (vcb->flags & VCB_LOST))
+	if (!vcb->writable || (vcb->flags & (VCB_LOST | VCB_DISMOUNTED)))
 		return STATUS_SUCCESS;
 	for (e = vcb->fcbs.Flink; e != &vcb->fcbs; e = next) {
 		fcb = CONTAINING_RECORD(e, struct fcb, link);
@@ -842,7 +842,7 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
 
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
-	if (NT_SUCCESS(status) && to_disk && !(vcb->flags & VCB_LOST))
+	if (NT_SUCCESS(status) && to_disk && !(vcb->flags & (VCB_LOST | VCB_DISMOUNTED)))
 		status = disk_flush(vcb->target);
 	return status;
 }
@@ -893,7 +893,8 @@ fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	for (e = global.vcbs.Flink; e != &global.vcbs; e = e->Flink) {
 		vcb = CONTAINING_RECORD(e, struct vcb, link);
 		trace("shutdown, volume", vcb->flags);
-		if (!vcb->writable)
+		/* dismounted: its disk may already be gone */
+		if (!vcb->writable || (vcb->flags & VCB_DISMOUNTED))
 			continue;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		flush_volume(vcb);
@@ -965,6 +966,7 @@ background(PVOID arg)
 		FsRtlEnterFileSystem();
 		finish_closes();
 		commit_all();
+		delete_unused_vcbs();
 		FsRtlExitFileSystem();
 		trace(NULL, 0);
 	}

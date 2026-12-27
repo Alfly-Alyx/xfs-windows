@@ -440,18 +440,14 @@ dismount(struct vcb *vcb)
 	close_core(vcb);
 }
 
-/*
- * Free a dismounted volume that nothing uses any more. busy: references to the VPB held by
- * the current operation (1 for an open or a close).
- */
-BOOLEAN
-try_delete_vcb(struct vcb *vcb, LONG busy)
+/* global.lock exclusive. */
+static BOOLEAN
+delete_if_unused(struct vcb *vcb, LONG busy)
 {
 	PVPB	vpb;
 	BOOLEAN	gone = FALSE, free_vpb = FALSE;
 	KIRQL	irql;
 
-	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
 	IoAcquireVpbSpinLock(&irql);
 	vpb = vcb->vpb;
 	if ((vcb->flags & VCB_DISMOUNTED) && !vcb->opens &&
@@ -472,8 +468,59 @@ try_delete_vcb(struct vcb *vcb, LONG busy)
 		RemoveEntryList(&vcb->link);
 		free_vcb(vcb);
 	}
-	ExReleaseResourceLite(&global.lock);
 	return gone;
+}
+
+/*
+ * Free a dismounted volume that nothing uses any more. busy: references to the VPB held by
+ * the current operation (1 for an open or a close). If another operation still holds one,
+ * delete_unused_vcbs() comes back later.
+ */
+void
+try_delete_vcb(struct vcb *vcb, LONG busy)
+{
+	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
+	delete_if_unused(vcb, busy);
+	ExReleaseResourceLite(&global.lock);
+}
+
+/* End of an operation without a file, which had increased vcb->opens under vcb->lock. */
+static void
+release_vcb(struct vcb *vcb)
+{
+	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
+	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+	vcb->opens--;
+	ExReleaseResourceLite(&vcb->lock);
+	delete_if_unused(vcb, 0);
+	ExReleaseResourceLite(&global.lock);
+}
+
+/*
+ * Background task. A dismounted volume must not stay: its disk can be gone, and this device
+ * no longer exists for Windows.
+ */
+void
+delete_unused_vcbs(void)
+{
+	PLIST_ENTRY	e, next;
+	struct vcb	*vcb;
+	BOOLEAN		any = FALSE;
+
+	ExAcquireResourceSharedLite(&global.lock, TRUE);
+	for (e = global.vcbs.Flink; e != &global.vcbs; e = e->Flink) {
+		vcb = CONTAINING_RECORD(e, struct vcb, link);
+		any |= (vcb->flags & VCB_DISMOUNTED) && !vcb->opens;
+	}
+	ExReleaseResourceLite(&global.lock);
+	if (!any)
+		return;
+	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
+	for (e = global.vcbs.Flink; e != &global.vcbs; e = next) {
+		next = e->Flink;
+		delete_if_unused(CONTAINING_RECORD(e, struct vcb, link), 0);
+	}
+	ExReleaseResourceLite(&global.lock);
 }
 
 /* Is the disk still the one that was mounted? Without locks. */
@@ -535,6 +582,7 @@ verify_volume(struct vcb *vcb)
 	NTSTATUS	status = STATUS_SUCCESS;
 
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+	vcb->opens++;
 	if (vcb->flags & VCB_DISMOUNTED) {
 		status = STATUS_WRONG_VOLUME;
 	} else if (real->Flags & DO_VERIFY_VOLUME) {
@@ -545,6 +593,7 @@ verify_volume(struct vcb *vcb)
 		}
 	}
 	ExReleaseResourceLite(&vcb->lock);
+	release_vcb(vcb);
 	return status;
 }
 
@@ -808,11 +857,14 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	switch (SP(irp)->MinorFunction) {
 	case IRP_MN_QUERY_REMOVE_DEVICE:	/* "Eject" */
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		vcb->opens++;
 		status = vcb->flags & VCB_DISMOUNTED ? STATUS_SUCCESS :
 				lock_volume(vcb, NULL);
 		ExReleaseResourceLite(&vcb->lock);
-		if (!NT_SUCCESS(status))
+		if (!NT_SUCCESS(status)) {
+			release_vcb(vcb);
 			return status;
+		}
 		status = send_and_wait(vcb->target, irp);
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		if (NT_SUCCESS(status))
@@ -820,17 +872,20 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		else if ((vcb->flags & VCB_LOCKED) && !vcb->locker)
 			unlock_volume(vcb);
 		ExReleaseResourceLite(&vcb->lock);
-		try_delete_vcb(vcb, 0);
+		release_vcb(vcb);
 		return status;
 
 	case IRP_MN_SURPRISE_REMOVAL:		/* disk unplugged */
 	case IRP_MN_REMOVE_DEVICE:
+		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		vcb->opens++;
+		ExReleaseResourceLite(&vcb->lock);
 		status = send_and_wait(vcb->target, irp);
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		vcb->flags |= VCB_LOST;		/* there is nowhere left to write */
 		dismount(vcb);
 		ExReleaseResourceLite(&vcb->lock);
-		try_delete_vcb(vcb, 0);
+		release_vcb(vcb);
 		return status;
 
 	default:
