@@ -75,6 +75,9 @@ optimized (0 with `/S`: the task will come back). The mutex
 `Global\VolFormatOptimize-Disk<disk number>` is held during an optimization. With `/C`,
 the last non-zero code is returned.
 
+Setup also registers `xfsdefrag.exe` with VolFormat (`Optimize...` values of the `Checkers\XFS`
+key), for the `defrag` command that a future version of VolFormat may provide.
+
 ## Check and repair
 
 `uxfs.dll` exports `ChkdskEx`, which runs `xfs_repair` on the volume in a separate process.

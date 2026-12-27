@@ -183,6 +183,12 @@ Section
         ; chkdsk, through the uraw.dll of VolFormat: "XFSB" at the start of the volume
         WriteRegStr   HKLM "${CHECK}\XFS" "Library" "$INSTDIR\uxfs.dll"
         WriteRegStr   HKLM "${CHECK}\XFS" "Signatures" "0:58465342"
+        ; "defrag X:", through the defrag.com of VolFormat; no /S: a busy disk is a failure
+        WriteRegStr   HKLM "${CHECK}\XFS" "OptimizeProgram" "$INSTDIR\xfsdefrag.exe"
+        WriteRegStr   HKLM "${CHECK}\XFS" "OptimizeArguments" "%1 /O"
+        WriteRegStr   HKLM "${CHECK}\XFS" "OptimizeAnalyze" "%1 /A"
+        WriteRegStr   HKLM "${CHECK}\XFS" "OptimizeDefrag" "%1 /D"
+        WriteRegStr   HKLM "${CHECK}\XFS" "OptimizeTrim" "%1 /L"
     ${Else}
         DeleteRegKey HKLM "${FORMAT}\XFS"
         DeleteRegKey HKLM "${CHECK}\XFS"

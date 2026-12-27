@@ -78,6 +78,9 @@ incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec, 5
 (avec `/S` : 0, la tâche repassera). Pendant une optimisation, le mutex
 `Global\VolFormatOptimize-Disk<numéro du disque>` est pris. Avec `/C`, c'est le dernier code non nul.
 
+L'installation déclare aussi `xfsdefrag.exe` à VolFormat (valeurs `Optimize...` de la clé
+`Checkers\XFS`), pour la commande `defrag` qu'une prochaine version de VolFormat pourra fournir.
+
 ## Vérification et réparation
 
 `uxfs.dll` exporte `ChkdskEx`, qui lance `xfs_repair` sur le volume dans un processus à

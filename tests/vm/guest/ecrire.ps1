@@ -92,7 +92,7 @@ Defrag '/C', '/A' | Out-Null
 
 # chkdsk module
 $c = Get-ItemProperty 'HKLM:\SOFTWARE\VolFormat\Checkers\XFS' -ErrorAction SilentlyContinue
-if (Test-Path 'HKLM:\SOFTWARE\VolFormat\FileSystems\XFS') { Verdict ($c.Library -eq 'C:\Program Files\XFS for Windows\uxfs.dll' -and $c.Signatures -eq '0:58465342') 'cle Checkers pour chkdsk' }
+if (Test-Path 'HKLM:\SOFTWARE\VolFormat\FileSystems\XFS') { Verdict ($c.Library -eq 'C:\Program Files\XFS for Windows\uxfs.dll' -and $c.Signatures -eq '0:58465342' -and (Test-Path $c.OptimizeProgram) -and $c.OptimizeArguments -eq '%1 /O') 'cle Checkers pour chkdsk et defrag' }
 function Verifie([string[]]$a) { $o = & C:\t\uxfs_test.exe C:\t\uxfs.dll @a 2>&1; Note "  uxfs $a : $((@($o) | select -Last 8) -join ' ; ')"; return "$(@($o)[-1])" }
 Verdict ((Verifie $v) -like 'ChkdskEx 1 etat 0 *') 'chkdsk : lecture seule'
 Verdict ((Verifie $v, 'f') -match 'ChkdskEx 1 etat [01] ') 'chkdsk /f'
