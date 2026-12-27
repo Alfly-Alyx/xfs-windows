@@ -155,4 +155,9 @@ These tests do not replace a trial on Windows 10 or 11.
 - `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
 - `win/`: Windows adaptation layer.
 
+## Contributing
+
+This project is open source. You may reuse it, change it and share it. If possible, propose
+your changes here, with an issue or a pull request, so that everyone benefits from them.
+
 License: GPL-2.0 (see `LICENSE`).

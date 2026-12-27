@@ -159,4 +159,10 @@ Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 - `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
 - `win/` : couche d'adaptation Windows.
 
+## Contribuer
+
+Ce projet est open source. Vous pouvez le reprendre, le modifier et le partager. Si possible,
+proposez vos changements ici, par une issue ou une pull request, pour que tout le monde en
+profite.
+
 Licence : GPL-2.0 (voir `LICENSE`).

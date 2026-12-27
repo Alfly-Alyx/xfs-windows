@@ -115,6 +115,7 @@ Section
     File "..\build\signed\xfs_check.exe"
     File /oname=COPYING.txt "..\third_party\xfsprogs\LICENSES\GPL-2.0"
     File /oname=LICENSE-VolFormat.txt "..\third_party\volformat\LICENSE"
+    File /oname=LICENSE-inih.txt "..\third_party\inih\LICENSE.txt"
     ${If} ${Errors}
         SetErrorLevel 3
         Abort "$(FILES)"
@@ -220,6 +221,7 @@ Section "Uninstall"
     Delete "$INSTDIR\xfs_check.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
+    Delete "$INSTDIR\LICENSE-inih.txt"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
 SectionEnd
