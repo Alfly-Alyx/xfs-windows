@@ -387,9 +387,18 @@ void __xfs_buf_mark_corrupt(struct xfs_buf *bp, xfs_failaddr_t fa);
 
 #define xfs_extent_busy_reuse(mp,ag,bno,len,user)	((void) 0)
 /* avoid unused variable warning */
+/* openXFS : le journal du driver suit les blocs rendus et invalides. */
+extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
+				    int64_t bblen);
+extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
+extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
 #define xfs_extent_busy_insert(tp,pag,bno,len,flags)({ 	\
-	struct xfs_perag *__foo = pag;			\
+	unsigned __foo = (flags);			\
 	__foo = __foo; /* no set-but-unused warning */	\
+	if (libxfs_free_hook)				\
+		libxfs_free_hook((tp)->t_mountp,	\
+			XFS_AGB_TO_DADDR((tp)->t_mountp, (pag)->pag_agno, bno), \
+			XFS_FSB_TO_BB((tp)->t_mountp, (int64_t)(len)));	\
 })
 #define xfs_extent_busy_trim(args,bno,len,busy_gen) 	({	\
 	unsigned __foo = *(busy_gen);				\

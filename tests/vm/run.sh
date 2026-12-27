@@ -15,14 +15,16 @@ apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode o
 df -h / /mnt; free -g | head -2; nproc
 
 # --- driver, signe avec un certificat d'essai cree pour l'occasion
-make driver build/win_tree.exe >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/probe.sys >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 30 -subj "/CN=openXFS essai" \
 	-addext extendedKeyUsage=codeSigning 2>/dev/null
 openssl x509 -in "$W/c.pem" -outform DER -out "$W/t/essai.cer"
-osslsigncode sign -h sha256 -certs "$W/c.pem" -key "$W/k.pem" -ph -in build/openxfs.sys -out "$W/t/openxfs.sys" || exit 1
+for f in openxfs openxfs-debug probe; do
+	osslsigncode sign -h sha256 -certs "$W/c.pem" -key "$W/k.pem" -ph -in build/$f.sys -out "$W/t/$f.sys" || exit 1
+done
 rm "$W/k.pem"
-cp build/win_tree.exe "$here"/guest/* "$W/t"
+cp build/win_tree.exe build/load.exe "$here"/guest/* "$W/t"
 
 # --- disques XFS, chacun dans une partition MBR
 T=$W; . "$top/tests/fill.sh"
@@ -102,7 +104,7 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 Q=$!
 asked() { grep -c "HOTE $1" "$out/serie.log" 2>/dev/null; }
 plugged=0 unplugged=0
-for ((t = 1; t <= 1100; t++)); do		# 55 minutes au plus
+for ((t = 1; t <= 1100; t++)); do		# 30 minutes au plus
 	sleep 3; kill -0 $Q 2>/dev/null || break
 	# le systeme invite demande de brancher ou d'arracher la cle USB
 	if [ "$(asked brancher)" -gt $plugged ]; then plugged=$((plugged + 1)); mon "device_add usb-storage,drive=d3,id=u3,serial=USB"; fi
@@ -129,7 +131,10 @@ for n in ARBRE DEBRANCHE SECTEUR4K USB; do
 	rm "$f.trie"
 	[ "$(sha256sum <"$W/$n.raw")" = "$(cat "$W/$n.sha")" ] || { echo "ECHEC  $n : disque modifie"; fail=1; }
 done
-ls "$out"/*.dmp 2>/dev/null && { echo "ECHEC  ecran bleu"; fail=1; }
+for f in "$out"/*.dmp; do
+	[ -f "$f" ] || continue
+	echo "ECHEC  ecran bleu : $f"; fail=1; python3 "$here/dump.py" "$f" build/openxfs-debug.sys
+done
 grep -q "FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }
 grep "ECHEC" "$out/serie.log" && fail=1
 exit $fail

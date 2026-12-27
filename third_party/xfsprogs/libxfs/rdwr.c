@@ -850,6 +850,8 @@ libxfs_bwrite(
 				__func__, bp->b_ops->name,
 				(unsigned long long)xfs_buf_daddr(bp),
 				bp->b_length);
+			if (libxfs_written_hook)
+				libxfs_written_hook(bp);
 			return bp->b_error;
 		}
 	}
@@ -885,6 +887,8 @@ libxfs_bwrite(
 		bp->b_flags &= ~(LIBXFS_B_DIRTY | LIBXFS_B_UNCHECKED);
 		xfs_buftarg_trip_write(bp->b_target);
 	}
+	if (libxfs_written_hook)
+		libxfs_written_hook(bp);
 	return bp->b_error;
 }
 

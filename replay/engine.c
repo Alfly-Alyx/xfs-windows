@@ -7,6 +7,7 @@
 #include "replay.h"
 
 bool		replay_readonly = true;
+int		(*replay_step)(struct xfs_mount *mp, bool force);
 
 int
 replay_rw_log(
@@ -194,6 +195,8 @@ replay_finish(
 
 	*what = "operations inachevees";
 	error = replay_process_intents(mp, intents, nr);
+	if (!error)
+		error = replay_do_step(mp, true);
 	if (error)
 		return error;
 
@@ -208,6 +211,8 @@ replay_finish(
 			pag = libxfs_perag_get(mp, agno);
 			error = xfs_refcount_recover_cow_leftovers(mp, pag);
 			libxfs_perag_put(pag);
+			if (!error)
+				error = replay_do_step(mp, false);
 			if (error)
 				return error;
 		}

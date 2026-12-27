@@ -11,27 +11,30 @@
 #define XFS_ITRUNC_MAX_EXTENTS	2
 
 /* Rendre tous les blocs d'une partie du fichier (xfs_itruncate_extents). */
-static int
+int
 replay_itruncate(
 	struct xfs_trans	**tpp,
 	struct xfs_inode	*ip,
-	int			whichfork)
+	int			whichfork,
+	xfs_fileoff_t		first)
 {
 	struct xfs_trans	*tp = *tpp;
-	xfs_filblks_t		unmap_len = XFS_MAX_FILEOFF + 1;
+	xfs_filblks_t		unmap_len = XFS_MAX_FILEOFF - first + 1;
 	int			flags = xfs_bmapi_aflag(whichfork);
 	int			error = 0;
 
 	while (unmap_len > 0) {
-		error = __xfs_bunmapi(tp, ip, 0, &unmap_len, flags,
+		error = __xfs_bunmapi(tp, ip, first, &unmap_len, flags,
 				XFS_ITRUNC_MAX_EXTENTS);
 		if (error)
 			goto out;
 		error = libxfs_defer_finish(&tp);
+		if (!error)
+			error = replay_do_step(ip->i_mount, false);
 		if (error)
 			goto out;
 	}
-	if (whichfork == XFS_DATA_FORK)
+	if (whichfork == XFS_DATA_FORK && first == 0)
 		ip->i_diflags2 &= ~XFS_DIFLAG2_REFLINK;
 	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 out:
@@ -54,7 +57,7 @@ replay_inactive_truncate(
 	ip->i_disk_size = 0;
 	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 
-	error = replay_itruncate(&tp, ip, XFS_DATA_FORK);
+	error = replay_itruncate(&tp, ip, XFS_DATA_FORK, 0);
 	if (error) {
 		libxfs_trans_cancel(tp);
 		return error;
@@ -81,7 +84,7 @@ replay_inactive_attr(
 		return error;
 	libxfs_trans_ijoin(tp, ip, 0);
 	if (ip->i_af.if_nextents > 0) {
-		error = replay_itruncate(&tp, ip, XFS_ATTR_FORK);
+		error = replay_itruncate(&tp, ip, XFS_ATTR_FORK, 0);
 		if (error) {
 			libxfs_trans_cancel(tp);
 			return error;
@@ -188,7 +191,7 @@ out_cancel:
 	return error;
 }
 
-static int
+int
 replay_inactive(
 	struct xfs_perag	*pag,
 	struct xfs_inode	*ip,
@@ -253,6 +256,8 @@ replay_process_unlinked(
 					goto out;
 				error = replay_inactive(pag, ip, bucket);
 				libxfs_irele(ip);
+				if (!error)
+					error = replay_do_step(mp, false);
 				if (error)
 					goto out;
 				(*count)++;

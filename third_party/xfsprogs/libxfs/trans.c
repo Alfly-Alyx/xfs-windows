@@ -698,6 +698,8 @@ libxfs_trans_binval(
 		return;
 	XFS_BUF_UNDELAYWRITE(bp);
 	xfs_buf_stale(bp);
+	if (libxfs_binval_hook)
+		libxfs_binval_hook(bp);
 
 	bip->bli_flags |= XFS_BLI_STALE;
 	bip->bli_flags &= ~XFS_BLI_DIRTY;

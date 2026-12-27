@@ -199,6 +199,24 @@ xlog_recover_buf_commit_pass1(
 	return 0;
 }
 
+#ifdef OPENXFS_USERSPACE
+/* Le journal contient-il ce tampon entier ? */
+static bool
+xlog_buf_is_whole(
+	const struct xfs_buf_log_format	*buf_f)
+{
+	unsigned int			i, chunks;
+
+	chunks = BBTOB(buf_f->blf_len) >> XFS_BLF_SHIFT;
+	if (buf_f->blf_map_size * NBWORD < chunks)
+		return false;
+	for (i = 0; i < chunks; i++)
+		if (!(buf_f->blf_data_map[i / NBWORD] & (1U << (i % NBWORD))))
+			return false;
+	return true;
+}
+#endif
+
 /*
  * Validate the recovered buffer is of the correct type and attach the
  * appropriate buffer operations to them for writeback. Magic numbers are in a
@@ -432,6 +450,14 @@ xlog_recover_validate_buf_type(
 		xfs_buf_item_init(bp, mp);
 		bip = bp->b_log_item;
 		bip->bli_item.li_lsn = current_lsn;
+#ifdef OPENXFS_USERSPACE
+		/*
+		 * Un tampon entier peut toujours etre rejoue. Sans LSN, il le
+		 * sera si une coupure ne laisse ecrire que son debut.
+		 */
+		if (xlog_buf_is_whole(buf_f))
+			bip->bli_item.li_lsn = 0;
+#endif
 	}
 }
 

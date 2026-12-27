@@ -71,6 +71,9 @@ struct xc_disk {
 	int		(*read)(void *ctx, void *buf, uint32_t len, uint64_t off);
 	void		*ctx;
 	uint64_t	size;		/* octets */
+	/* Volume modifiable ; NULL : lecture seule. 0 : reussi. */
+	int		(*write)(void *ctx, const void *buf, uint32_t len, uint64_t off);
+	int		(*flush)(void *ctx);	/* vider le cache du disque */
 };
 
 /*
@@ -78,7 +81,8 @@ struct xc_disk {
  * memoire, et *replayed est mis a 1.
  */
 int xc_mount(const struct xc_disk *disk, struct xc_vol **volp, int *replayed);
-void xc_umount(struct xc_vol *vol);
+/* Erreur : le volume est abandonne, le prochain montage rejouera le journal. */
+int xc_umount(struct xc_vol *vol);
 void xc_get_info(struct xc_vol *vol, struct xc_info *info);
 
 int xc_iget(struct xc_vol *vol, uint64_t ino, struct xc_inode **ipp);
@@ -106,5 +110,34 @@ int xc_readdir(struct xc_inode *dir, uint64_t *pos, int *eof, xc_emit_t emit,
 
 /* buf : XC_LINK_MAX + 1 octets, termine par un zero */
 int xc_readlink(struct xc_inode *ip, char *buf);
+
+/*
+ * Modifications, si struct xc_disk a une fonction write. Elles restent en
+ * memoire jusqu'a xc_commit(), ou jusqu'a ce que le lot devienne gros : une
+ * coupure laisse alors le volume tel qu'apres un lot entier. Une erreur en
+ * cours d'operation abandonne le volume, dont le disque reste coherent.
+ */
+int xc_writable(struct xc_vol *vol);
+int xc_commit(struct xc_vol *vol);
+
+struct xc_owner {
+	uint32_t	uid, gid;
+};
+/* mode : type (fichier, dossier) et droits. *ipp : a rendre par xc_iput(). */
+int xc_create(struct xc_inode *dir, const char *name, unsigned int len,
+		uint32_t mode, const struct xc_owner *owner,
+		struct xc_inode **ipp);
+/* Fichier, lien ou dossier vide ; ses blocs sont rendus avec son dernier nom. */
+int xc_remove(struct xc_inode *dir, const char *name, unsigned int len);
+/* La cible existante est remplacee, si elle est du meme genre. */
+int xc_rename(struct xc_inode *from, const char *name, unsigned int len,
+		struct xc_inode *to, const char *newname, unsigned int newlen);
+/*
+ * Donner des blocs a cette partie du fichier, dont l'appelant ecrit aussitot
+ * tout le contenu (xc_map() dit ou), avant tout autre appel de modification.
+ * La taille grandit si besoin.
+ */
+int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len);
+int xc_truncate(struct xc_inode *ip, uint64_t size);
 
 #endif

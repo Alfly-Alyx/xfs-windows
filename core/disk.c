@@ -210,6 +210,123 @@ win_pwrite(
 	return len;
 }
 
+static int
+by_index(
+	const void		*a,
+	const void		*b)
+{
+	const struct chunk	*x = *(struct chunk * const *)a;
+	const struct chunk	*y = *(struct chunk * const *)b;
+
+	return x->index < y->index ? -1 : x->index > y->index;
+}
+
+int
+xc_disk_write(
+	int			fd,
+	const void		*buf,
+	uint32_t		len,
+	uint64_t		off)
+{
+	struct slot		*s = get_slot(fd);
+
+	if (!s || !s->disk.write || off > s->disk.size ||
+	    len > s->disk.size - off)
+		return -EIO;
+	return s->disk.write(s->disk.ctx, buf, len, off) ? -EIO : 0;
+}
+
+int
+xc_disk_flush(
+	int			fd)
+{
+	struct slot		*s = get_slot(fd);
+
+	return s && !s->disk.flush(s->disk.ctx) ? 0 : -EIO;
+}
+
+#define SYNC_CHUNKS	(256U << (10 - 2))	/* 1 Mio par ecriture */
+
+/* Les secteurs voisins partent ensemble, dans l'ordre du disque. */
+int
+xc_disk_sync(
+	int			fd)
+{
+	struct slot		*s = get_slot(fd);
+	struct chunk		**list, *c;
+	uint8_t			*buf;
+	uint64_t		start = 0, pos;
+	uint32_t		used = 0, i, k, n = 0;
+	int			error = 0;
+
+	if (!s)
+		return -EIO;
+	if (!s->nr)
+		return 0;
+	list = malloc(s->nr * sizeof(*list));
+	buf = malloc(SYNC_CHUNKS * CHUNK_SIZE);
+	if (!list || !buf) {
+		free(list);
+		free(buf);
+		return -ENOMEM;
+	}
+	for (i = 0; i < BUCKETS; i++)
+		for (c = s->table[i]; c; c = c->next)
+			list[n++] = c;
+	qsort(list, n, sizeof(*list), by_index);
+	for (i = 0; !error && i < n; i++) {
+		for (k = 0; !error && k < CHUNK_SIZE / SECTOR; k++) {
+			if (!(list[i]->valid & (1U << k)))
+				continue;
+			pos = (list[i]->index << CHUNK_SHIFT) + k * SECTOR;
+			if (used && (pos != start + used ||
+				     used == SYNC_CHUNKS * CHUNK_SIZE)) {
+				error = xc_disk_write(fd, buf, used, start);
+				used = 0;
+			}
+			if (!used)
+				start = pos;
+			memcpy(buf + used, list[i]->data + k * SECTOR, SECTOR);
+			used += SECTOR;
+		}
+	}
+	if (!error && used)
+		error = xc_disk_write(fd, buf, used, start);
+	free(list);
+	free(buf);
+	if (!error)
+		free_chunks(s);
+	return error;
+}
+
+void
+xc_disk_drop(
+	int			fd,
+	uint64_t		off,
+	uint64_t		len)
+{
+	struct slot		*s = get_slot(fd);
+	struct chunk		*c;
+	uint32_t		i;
+	int			k;
+
+	if (!s || !s->table)
+		return;
+	if (len >> CHUNK_SHIFT < s->nr) {
+		for (; len; off += SECTOR, len -= SECTOR) {
+			c = find_chunk(s, off >> CHUNK_SHIFT);
+			if (c)
+				c->valid &= ~(1U << ((off & (CHUNK_SIZE - 1)) / SECTOR));
+		}
+		return;
+	}
+	for (i = 0; i < BUCKETS; i++)
+		for (c = s->table[i]; c; c = c->next)
+			for (k = 0; k < CHUNK_SIZE / SECTOR; k++)
+				if ((c->index << CHUNK_SHIFT) + k * SECTOR - off < len)
+					c->valid &= ~(1U << k);
+}
+
 /*
  * Le reste de ce que libxfs demande au systeme. Le coeur ne lui donne jamais
  * de nom de fichier : rien n'est ouvert.

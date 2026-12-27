@@ -51,7 +51,7 @@ CORE_SRC := $(wildcard core/*.c) $(filter-out replay/xfs_replay.c,$(REPLAY_SRC))
 obj = $(patsubst %.c,$(B)/obj/%.o,$(1))
 
 all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/xfs_replay.exe $(B)/open_test.exe \
-	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe $(B)/core_dump.exe
+	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe $(B)/core_dump.exe $(B)/journal_write.exe
 
 $(B)/mkfs.xfs.exe: $(call obj,$(MKFS_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_repair.exe: $(call obj,$(REPAIR_SRC) $(WIN_SRC)) $(B)/libxfs.a
@@ -59,12 +59,12 @@ $(B)/xfs_replay.exe: $(call obj,$(REPLAY_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(call obj,$(REPLAY_SRC)): CPPFLAGS := -Ireplay -Ireplay/include -I$(L)/libxfs \
 	$(CPPFLAGS) -include replay/include/kernel_shim.h
 coreobj = $(patsubst %.c,$(B)/core/%.o,$(1))
-$(B)/core_dump.exe: $(call coreobj,$(CORE_SRC)) $(B)/obj/tests/core_dump.o
+$(B)/core_dump.exe $(B)/journal_write.exe: $(B)/%.exe: $(call coreobj,$(CORE_SRC)) $(B)/obj/tests/%.o
 $(call coreobj,$(CORE_SRC)): $(B)/core/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC (coeur) $<"; $(CC) $(CFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
 		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
-SHIMMED := $(filter replay/% $(L)/% core/xfs_core.c,$(CORE_SRC))
+SHIMMED := $(filter replay/% $(L)/% core/xfs_core.c core/journal.c core/change.c,$(CORE_SRC))
 $(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_INC := \
 	-Ireplay -Ireplay/include -I$(L)/libxfs
 $(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_SHIM := \
@@ -79,10 +79,20 @@ KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-pr
 	-Wno-unused-but-set-variable -Wno-unused-function -Wno-unknown-warning-option
 DRV_SRC := $(wildcard driver/*.c)
 DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
-driver: $(B)/openxfs.sys
+driver: $(B)/openxfs.sys $(B)/openxfs-debug.sys
+KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
+	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat
+# Memes adresses dans les deux : openxfs-debug.sys sert a lire une pile
 $(B)/openxfs.sys: $(DRV_OBJ)
-	@echo "  LD $@"; $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
-		--gc-sections --allow-multiple-definition --dynamicbase --nxcompat -o $@ $^ $(NTLIB)
+	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
+$(B)/openxfs-debug.sys: $(DRV_OBJ)
+	@echo "  LD $@"; $(KLINK) -o $@ $^ $(NTLIB)
+# Outils de tests/vm
+$(B)/probe.sys: $(B)/sys/tests/vm/probe.o
+	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
+$(B)/load.exe: tests/vm/load.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lntdll
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description d'un volume par Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c
@@ -97,7 +107,7 @@ $(B)/obj/tests/fsd/host.o: tests/fsd/host.c tests/fsd/host.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(B)/sys/tests/fsd/%.o: tests/fsd/ntos.h tests/fsd/host.h
-$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/fsd/ntos.c tests/fsd/test.c): $(B)/sys/%.o: %.c
+$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/vm/probe.c tests/fsd/ntos.c tests/fsd/test.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
 		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
@@ -106,7 +116,7 @@ $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32tabl
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
 		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
 
-$(B)/obj/tests/core_dump.o: tests/core_dump.c
+$(B)/obj/tests/core_dump.o $(B)/obj/tests/journal_write.o: $(B)/obj/tests/%.o: tests/%.c core/xfs_core.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Icore -Iwin/include -c -o $@ $<
 $(B)/open_test.exe: $(call obj,tests/open_test.c $(WIN_SRC)) $(B)/libxfs.a

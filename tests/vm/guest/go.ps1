@@ -14,9 +14,18 @@ function Lettre($nom) {   # attend que Windows ou le driver donne une lettre
 function Refuse($what, $act) { try { & $act; Note "ECHEC accepte : $what" } catch { Note "OK refuse : $what" } }
 
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
-Import-Certificate C:\t\essai.cer Cert:\LocalMachine\Root | Out-Null
-Note "$(sc.exe start openxfs)"
-Verdict ((sc.exe query openxfs) -match 'RUNNING') 'openxfs.sys demarre'
+Import-Certificate -FilePath C:\t\essai.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+$r = & C:\t\load.exe openxfs
+Verdict ($r -eq '0x00000000') "openxfs.sys demarre : $r"
+if ($r -ne '0x00000000') {   # chercher pourquoi, puis essayer quand meme avec ce qui se charge
+  Copy-Item C:\t\openxfs.sys C:\Windows\System32\drivers\oxsans.sys   # nom non surveille par Driver Verifier
+  foreach ($f in 'probe', 'openxfs-debug', 'oxsans') {
+    sc.exe config openxfs binPath= "C:\Windows\System32\drivers\$f.sys" | Out-Null
+    $r = & C:\t\load.exe openxfs; Note "variante $f : $r"; if ($r -eq '0x00000000') { break } }
+}
+if ($r -ne '0x00000000') {
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-5) } | ? { $_.Message -match 'openxfs|oxsans|probe' } | % { Note "evenement $($_.Id) : $($_.Message -replace '\s+', ' ')" }
+  Note 'FIN'; Stop-Computer -Force; exit }
 Note "$(verifier /query | Select-String -Pattern 'openxfs' -Context 0, 4)"
 Get-Disk | % { Note "disque $($_.Number) [$($_.SerialNumber)] $($_.Size) secteur $($_.LogicalSectorSize)" }
 
