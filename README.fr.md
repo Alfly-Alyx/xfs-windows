@@ -73,7 +73,8 @@ Dans VolFormat, choisir XFS.
 L'installation crée la tâche `XFS for Windows\Optimisation`, avec les réglages de la tâche de
 Windows pour NTFS : chaque semaine, quand le PC est inactif et sur secteur. Elle ne refait
 le TRIM d'un SSD qu'une fois par mois au plus. Codes de retour : 0 réussi, 1 le volume n'est pas XFS, 2 arguments
-incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec, 5 interrompu,
+incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec ou demande impossible
+(`/L` sur un disque sans TRIM, par exemple), 5 interrompu,
 6 disque déjà en cours d'optimisation
 (avec `/S` : 0, la tâche repassera). Pendant une optimisation, le mutex
 `Global\VolFormatOptimize-Disk<numéro du disque>` est pris. Avec `/C`, c'est le dernier code non nul.

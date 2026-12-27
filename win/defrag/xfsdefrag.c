@@ -515,13 +515,17 @@ static int one_volume(WCHAR letter, WCHAR action)
 	struct volume	v = { .letter = letter };
 	WCHAR		root[] = { letter, L':', L'\\', 0 }, dev[] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
 	WCHAR		fs[32] = L"", serial[9];
-	DWORD		spc = 0, bps = 0, a, b, id = 0;
+	DWORD		spc = 0, bps = 0, a, b, id = 0, flags = 0;
 	struct turn	turn = { .nr = 0 };
 	int		seek, trim, code = 0;
 
-	if (!GetVolumeInformationW(root, NULL, 0, &id, NULL, NULL, fs, 32) || wcscmp(fs, L"XFS")) {
+	if (!GetVolumeInformationW(root, NULL, 0, &id, NULL, &flags, fs, 32) || wcscmp(fs, L"XFS")) {
 		fwprintf(stderr, T("%lc: is not an XFS volume.\n", "%lc: n'est pas un volume XFS.\n"), letter);
 		return NOT_XFS;
+	}
+	if ((flags & FILE_READ_ONLY_VOLUME) && action != L'A') {
+		explain(dev, ERROR_WRITE_PROTECT);
+		return scheduled ? 0 : FAILED;
 	}
 	swprintf(serial, 9, L"%08lx", id);
 	GetDiskFreeSpaceW(root, &spc, &bps, &a, &b);
@@ -575,8 +579,12 @@ static int one_volume(WCHAR letter, WCHAR action)
 		code = trim_volume(&v);
 	} else {
 		analyse(&v);
-		if (action == L'D' && !stop && v.fragmented)
+		if (action == L'D' && !stop && v.fragmented) {
 			code = defrag_volume(&v);
+			/* asked for by name, and nothing could be moved: not a success */
+			if (!code && !v.moved && v.skipped)
+				code = FAILED;
+		}
 	}
 	end_turn(&turn);
 	CloseHandle(v.h);
