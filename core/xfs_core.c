@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-#include "xfs_core.h"
-#include "libxfs.h"
-#include "libxlog.h"
+#include "xfs_log_recover.h"
+#include "replay.h"
 #include "dir_shim.h"
+#include "disk.h"
 
 #define SB_BYTES	XFS_MAX_SECTORSIZE
 #define CACHE_BUCKETS	256		/* 8 tampons par case en moyenne */
@@ -14,6 +14,7 @@
 struct xc_vol {
 	struct xfs_mount	mp;
 	struct libxfs_init	xi;
+	bool			dead;	/* apres xc_panic() */
 };
 
 /* Un seul type : le coeur ne manipule jamais la structure de l'appelant. */
@@ -24,15 +25,46 @@ static dev_t			next_dev = 1;
 
 int xc_readdir_linux(struct xfs_inode *dp, struct dir_context *ctx);
 
-/* Le journal n'est que localise ici, jamais rejoue. */
-int
-xlog_recover_do_trans(
-	struct xlog		*log,
-	struct xlog_recover	*trans,
-	int			pass)
+/*
+ * libxfs appelle exit() quand il ne peut plus continuer (memoire epuisee,
+ * condition fausse). On revient alors a la fonction publique en cours ; son
+ * volume est abandonne : ni acces, ni liberation, son etat etant inconnu.
+ */
+static void		*panic_buf[5];
+extern char		*progname;
+
+void
+xc_panic(void)
 {
-	return -EOPNOTSUPP;
+	__builtin_longjmp(panic_buf, 1);
 }
+
+void
+replay_assert_failed(
+	const char		*expr,
+	const char		*file,
+	int			line)
+{
+	fprintf(stderr, "%s: %s:%d: condition fausse : %s\n", progname, file,
+			line, expr);
+	xc_panic();
+}
+
+static int
+kill_vol(
+	struct xc_vol		*vol)
+{
+	vol->dead = true;
+	xc_disk_kill(vol->xi.data.fd);
+	return -EIO;
+}
+
+#define NOINLINE	__attribute__((noinline))
+#define VOL(xip)	container_of(XI(xip)->i_mount, struct xc_vol, mp)
+
+#define GUARD(vol, call) \
+	((vol)->dead ? -EIO : \
+	 __builtin_setjmp(panic_buf) ? kill_vol(vol) : (call))
 
 enum xc_error
 xc_error(
@@ -57,7 +89,10 @@ xc_error(
 int
 xc_init(void)
 {
+	progname = "openxfs";
 	libxfs_bhash_size = CACHE_BUCKETS;
+	if (__builtin_setjmp(panic_buf))
+		return -ENOMEM;
 	return libxfs_init(&global) ? 0 : -ENOMEM;
 }
 
@@ -141,62 +176,156 @@ free_targets(
 	mp->m_ddev_targp = mp->m_logdev_targp = NULL;
 }
 
-int
-xc_mount(
-	int			fd,
-	uint64_t		size,
-	struct xc_vol		**volp)
+/* Monter le superbloc present sur le disque, ou deja rejoue en memoire. */
+static int
+mount_super(
+	struct xc_vol		*vol,
+	uint64_t		size)
 {
-	struct xc_vol		*vol;
 	struct xfs_sb		sb;
-	struct xlog		log;
 	int			error;
 
-	vol = calloc(1, sizeof(*vol));
-	if (!vol)
-		return -ENOMEM;
-	vol->xi.data.fd = fd;
-	vol->xi.data.dev = next_dev++;
-	vol->xi.data.size = size >> BBSHIFT;
-	vol->xi.data.bsize = BBSIZE;
-
+	memset(&vol->mp, 0, sizeof(vol->mp));
 	error = read_super(vol, size, &sb);
-	if (error) {
-		free_targets(&vol->mp);
-		goto out_free;
-	}
+	free_targets(&vol->mp);
+	if (error)
+		return error;
+	memset(&vol->mp, 0, sizeof(vol->mp));
 	if (!libxfs_mount(&vol->mp, &sb, &vol->xi, 0)) {
 		/* erreur de lecture du dernier bloc : rien d'autre a liberer */
 		libxfs_bcache_purge();
 		kmem_free(vol->mp.m_attr_geo);
 		kmem_free(vol->mp.m_dir_geo);
 		free_targets(&vol->mp);
-		error = -EIO;
-		goto out_free;
+		return -EIO;
 	}
+	return 0;
+}
+
+/* Rejouer le journal comme Linux au montage, sans toucher au disque. */
+static int
+replay_in_memory(
+	struct xc_vol		*vol,
+	struct xlog		*log,
+	uint64_t		size,
+	bool			*mounted)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct replay_count	nr;
+	struct list_head	intents;
+	const char		*what;
+	xfs_daddr_t		head_blk, tail_blk;
+	unsigned int		nr_unlinked;
+	int			error;
+
+	replay_readonly = false;
+	replay_init_log(log, mp);
+	error = xlog_replay_locate(log, &head_blk, &tail_blk);
+	if (!error)
+		error = xlog_replay_items(log, head_blk, tail_blk);
+	if (error)
+		return error;
+	INIT_LIST_HEAD(&intents);
+	list_splice_init(&log->l_intents, &intents);
+
+	/* Le journal a pu modifier le superbloc : tout relire. */
+	*mounted = false;
+	error = libxfs_umount(mp);
+	if (error)
+		return error;
+	error = mount_super(vol, size);
+	if (error)
+		return error;
+	*mounted = true;
+	return replay_finish(mp, &intents, &nr, &nr_unlinked, &what);
+}
+
+static NOINLINE int
+do_mount(
+	struct xc_vol		*vol,
+	uint64_t		size,
+	int			*replayed)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct xlog		log;
+	xfs_daddr_t		head_blk, tail_blk;
+	bool			mounted;
+	int			error;
+
+	error = mount_super(vol, size);
+	if (error)
+		return error;
+	mounted = true;
 
 	/* Un journal non vide : les metadonnees sur le disque sont perimees. */
-	switch (xlog_is_dirty(&vol->mp, &log)) {
-	case 0:
-		*volp = vol;
-		return 0;
-	case 1:
-		error = -EDIRTYLOG;
-		break;
-	default:
-		error = -EIO;
+	replay_readonly = true;
+	replay_init_log(&log, mp);
+	error = xlog_replay_locate(&log, &head_blk, &tail_blk);
+	if (!error && head_blk != tail_blk) {
+		if (replay_unsupported(&mp->m_sb))
+			error = -EDIRTYLOG;
+		else if (XFS_LSN_CMP(mp->m_sb.sb_lsn, replay_lsn(
+				log.l_curr_cycle, log.l_curr_block)) > 0)
+			error = -EFSCORRUPTED;
+		else
+			error = replay_in_memory(vol, &log, size, &mounted);
+		*replayed = !error;
 	}
-	libxfs_umount(&vol->mp);
-out_free:
-	free(vol);
+	if (error && mounted)
+		libxfs_umount(mp);
 	return error;
+}
+
+int
+xc_mount(
+	const struct xc_disk	*disk,
+	struct xc_vol		**volp,
+	int			*replayed)
+{
+	struct xc_vol		*vol;
+	int			fd, error;
+
+	*replayed = 0;
+	fd = xc_disk_open(disk);
+	if (fd < 0)
+		return fd;
+	vol = calloc(1, sizeof(*vol));
+	if (!vol) {
+		xc_disk_close(fd);
+		return -ENOMEM;
+	}
+	vol->xi.data.fd = fd;
+	vol->xi.data.dev = next_dev++;
+	vol->xi.data.size = disk->size >> BBSHIFT;
+	vol->xi.data.bsize = BBSIZE;
+
+	error = GUARD(vol, do_mount(vol, disk->size, replayed));
+	if (error) {
+		if (!vol->dead) {
+			xc_disk_close(fd);
+			free(vol);
+		}
+		return error;
+	}
+	*volp = vol;
+	return 0;
+}
+
+static NOINLINE int
+do_umount(
+	struct xc_vol		*vol)
+{
+	libxfs_umount(&vol->mp);
+	return 0;
 }
 
 void
 xc_umount(
 	struct xc_vol		*vol)
 {
-	libxfs_umount(&vol->mp);
+	if (GUARD(vol, do_umount(vol)))
+		return;		/* abandonne */
+	xc_disk_close(vol->xi.data.fd);
 	free(vol);
 }
 
@@ -218,8 +347,8 @@ xc_get_info(
 	info->root_ino = sb->sb_rootino;
 }
 
-int
-xc_iget(
+static NOINLINE int
+do_iget(
 	struct xc_vol		*vol,
 	uint64_t		ino,
 	struct xc_inode		**ipp)
@@ -238,11 +367,12 @@ xc_iget(
 	return 0;
 }
 
-void
-xc_iput(
+static NOINLINE int
+do_iput(
 	struct xc_inode		*ip)
 {
 	libxfs_irele(XI(ip));
+	return 0;
 }
 
 static void
@@ -278,8 +408,8 @@ xc_getattr(
 		get_time(&st->crtime, &ip->i_crtime);
 }
 
-int
-xc_map(
+static NOINLINE int
+do_map(
 	struct xc_inode		*xip,
 	uint64_t		off,
 	uint64_t		*len,
@@ -321,8 +451,8 @@ xc_map(
 	return 0;
 }
 
-int
-xc_lookup(
+static NOINLINE int
+do_lookup(
 	struct xc_inode		*dir,
 	const char		*name,
 	unsigned int		len,
@@ -367,8 +497,8 @@ emit_one(
 	return !rd->stopped;
 }
 
-int
-xc_readdir(
+static NOINLINE int
+do_readdir(
 	struct xc_inode		*dir,
 	uint64_t		*pos,
 	int			*eof,
@@ -444,8 +574,8 @@ readlink_remote(
 	return pathlen ? -EFSCORRUPTED : 0;
 }
 
-int
-xc_readlink(
+static NOINLINE int
+do_readlink(
 	struct xc_inode		*xip,
 	char			*buf)
 {
@@ -466,4 +596,61 @@ xc_readlink(
 	}
 	buf[len] = '\0';
 	return error;
+}
+
+/* --- Fonctions publiques : memes parametres, plus le retour de xc_panic() --- */
+
+int
+xc_iget(
+	struct xc_vol		*vol,
+	uint64_t		ino,
+	struct xc_inode		**ipp)
+{
+	return GUARD(vol, do_iget(vol, ino, ipp));
+}
+
+int
+xc_map(
+	struct xc_inode		*xip,
+	uint64_t		off,
+	uint64_t		*len,
+	int64_t			*disk)
+{
+	return GUARD(VOL(xip), do_map(xip, off, len, disk));
+}
+
+int
+xc_lookup(
+	struct xc_inode		*dir,
+	const char		*name,
+	unsigned int		len,
+	uint64_t		*ino)
+{
+	return GUARD(VOL(dir), do_lookup(dir, name, len, ino));
+}
+
+int
+xc_readdir(
+	struct xc_inode		*dir,
+	uint64_t		*pos,
+	int			*eof,
+	xc_emit_t		emit,
+	void			*ctx)
+{
+	return GUARD(VOL(dir), do_readdir(dir, pos, eof, emit, ctx));
+}
+
+int
+xc_readlink(
+	struct xc_inode		*xip,
+	char			*buf)
+{
+	return GUARD(VOL(xip), do_readlink(xip, buf));
+}
+
+void
+xc_iput(
+	struct xc_inode		*ip)
+{
+	(void)GUARD(VOL(ip), do_iput(ip));
 }

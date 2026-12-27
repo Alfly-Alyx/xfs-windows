@@ -5,16 +5,10 @@
  */
 #include <windows.h>
 #include <bcrypt.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
-#include <sys/stat.h>
 #include "xfs_core.h"
-
-int win_open(const char *path, int flags, ...);
-ssize_t win_pread(int fd, void *buf, size_t len, int64_t off);
 
 
 struct entry {
@@ -23,7 +17,8 @@ struct entry {
 	char		name[XC_NAME_MAX + 1];
 };
 
-static int		fd, bad;
+static HANDLE		image;
+static int		bad;
 static struct xc_vol	*vol;
 static uint8_t		data[1 << 20];
 static uint64_t		seen[1 << 20];		/* table de hachage d'inodes */
@@ -32,6 +27,15 @@ static void fail(const char *what, const char *path, int error)
 {
 	printf("ERREUR %s %s: %d (classe %d)\n", what, path, error, xc_error(error));
 	bad++;
+}
+
+static int read_image(void *ctx, void *buf, uint32_t len, uint64_t off)
+{
+	OVERLAPPED	at = { .Offset = (DWORD)off, .OffsetHigh = off >> 32 };
+	DWORD		n;
+
+	(void)ctx;
+	return !ReadFile(image, buf, len, &n, &at) || n != len;
 }
 
 static int first_time(uint64_t ino)
@@ -68,7 +72,7 @@ static void hash_file(struct xc_inode *ip, const char *path, uint64_t size)
 			len = sizeof(data);
 		if (disk == XC_HOLE)
 			memset(data, 0, len);
-		else if (win_pread(fd, data, len, disk) != (ssize_t)len)
+		else if (read_image(NULL, data, (uint32_t)len, disk))
 			fail("lecture", path, 0);
 		BCryptHashData(hash, data, (ULONG)len, 0);
 		off += len;
@@ -165,23 +169,30 @@ static void walk(uint64_t ino, const char *path)
 int main(int argc, char **argv)
 {
 	struct xc_info	info;
-	struct _stat64	st;
-	int		error, i;
+	struct xc_disk	disk = { .read = read_image };
+	LARGE_INTEGER	size;
+	int		error, i, replayed;
 
-	if (argc < 2 || (fd = win_open(argv[1], O_RDONLY)) < 0)
+	if (argc < 2)
 		return 1;
-	_fstat64(fd, &st);
+	image = CreateFileA(argv[1], GENERIC_READ, FILE_SHARE_READ, NULL,
+			    OPEN_EXISTING, 0, NULL);
+	if (image == INVALID_HANDLE_VALUE || !GetFileSizeEx(image, &size))
+		return 1;
+	disk.size = size.QuadPart;
 	/* monter deux fois : le demontage doit tout rendre */
 	if (xc_init())
 		return 1;
 	for (i = 0; i < 2; i++) {
-		error = xc_mount(fd, st.st_size, &vol);
+		error = xc_mount(&disk, &vol, &replayed);
 		if (error) {
 			printf("montage: classe %d\n", xc_error(error));
 			xc_exit();
 			return 10 + xc_error(error);
 		}
 		if (i) {
+			if (replayed)
+				fprintf(stderr, "journal rejoue en memoire\n");
 			xc_get_info(vol, &info);
 			printf("V %u %llu %s\n", info.block_size,
 			       info.total_blocks, info.label);

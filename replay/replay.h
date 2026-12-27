@@ -17,4 +17,11 @@ int replay_process_intents(struct xfs_mount *mp, struct list_head *intents,
 /* inactive.c : fichiers supprimes mais encore ouverts lors de l'arret */
 int replay_process_unlinked(struct xfs_mount *mp, unsigned int *count);
 
+/* engine.c */
+const char *replay_unsupported(const struct xfs_sb *sb);
+void replay_init_log(struct xlog *log, struct xfs_mount *mp);
+int replay_finish(struct xfs_mount *mp, struct list_head *intents,
+		struct replay_count *nr, unsigned int *nr_unlinked,
+		const char **what);
+
 #endif /* __REPLAY_H__ */

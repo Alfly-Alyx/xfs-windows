@@ -18,7 +18,7 @@
 enum xc_error {
 	XC_OK,
 	XC_NOT_XFS,		/* un autre systeme de fichiers, ou aucun */
-	XC_DIRTY,		/* journal a rejouer */
+	XC_DIRTY,		/* journal que le coeur ne sait pas rejouer */
 	XC_UNSUPPORTED,
 	XC_CORRUPT,
 	XC_IO,
@@ -66,8 +66,18 @@ struct xc_stat {
 int xc_init(void);
 void xc_exit(void);
 
-/* fd : descripteur accepte par win_pread() */
-int xc_mount(int fd, uint64_t size, struct xc_vol **volp);
+/* Volume a lire. read() renvoie 0 si les len octets ont ete lus. */
+struct xc_disk {
+	int		(*read)(void *ctx, void *buf, uint32_t len, uint64_t off);
+	void		*ctx;
+	uint64_t	size;		/* octets */
+};
+
+/*
+ * Rien n'est ecrit sur le disque : si le journal est a rejouer, il l'est en
+ * memoire, et *replayed est mis a 1.
+ */
+int xc_mount(const struct xc_disk *disk, struct xc_vol **volp, int *replayed);
 void xc_umount(struct xc_vol *vol);
 void xc_get_info(struct xc_vol *vol, struct xc_info *info);
 

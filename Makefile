@@ -43,7 +43,10 @@ L	:= third_party/linux/fs/xfs
 REPLAY_SRC := $(wildcard replay/*.c) $(filter-out %/xfs_dir2_readdir.c,$(wildcard $(L)/*.c))
 
 # Coeur de lecture du driver, essaye d'abord dans un programme ordinaire
-CORE_SRC := core/xfs_core.c core/readdir.c
+# (tests/core_dump.c). Ses objets sont compiles a part, avec core_compat.h.
+CORE_SRC := $(wildcard core/*.c) $(filter-out replay/xfs_replay.c,$(REPLAY_SRC)) \
+	$(filter-out %/topology.c,$(addprefix $(X)/libxfs/,$(libxfs_mk))) \
+	$(addprefix $(X)/libfrog/,avl64.c bitmap.c crc32.c list_sort.c radix-tree.c util.c)
 
 obj = $(patsubst %.c,$(B)/obj/%.o,$(1))
 
@@ -55,8 +58,17 @@ $(B)/xfs_repair.exe: $(call obj,$(REPAIR_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_replay.exe: $(call obj,$(REPLAY_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(call obj,$(REPLAY_SRC)): CPPFLAGS := -Ireplay -Ireplay/include -I$(L)/libxfs \
 	$(CPPFLAGS) -include replay/include/kernel_shim.h
-$(call obj,$(CORE_SRC)): CPPFLAGS := -Icore -Ireplay -Ireplay/include $(CPPFLAGS)
-$(B)/core_dump.exe: $(call obj,$(CORE_SRC) $(WIN_SRC)) $(B)/obj/tests/core_dump.o $(B)/libxfs.a
+coreobj = $(patsubst %.c,$(B)/core/%.o,$(1))
+$(B)/core_dump.exe: $(call coreobj,$(CORE_SRC)) $(B)/obj/tests/core_dump.o
+$(call coreobj,$(CORE_SRC)): $(B)/core/%.o: %.c | $(B)/gen/crc32table.h
+	@mkdir -p $(@D)
+	@echo "  CC (coeur) $<"; $(CC) $(CFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
+		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
+$(call coreobj,$(filter replay/% $(L)/% core/xfs_core.c,$(CORE_SRC))): CORE_INC := \
+	-Ireplay -Ireplay/include -I$(L)/libxfs
+$(call coreobj,$(filter replay/% $(L)/% core/xfs_core.c,$(CORE_SRC))): CORE_SHIM := \
+	-include replay/include/kernel_shim.h
+$(call coreobj,core/readdir.c): CORE_INC := -Ireplay -Ireplay/include
 $(B)/obj/tests/core_dump.o: tests/core_dump.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Icore -Iwin/include -c -o $@ $<
@@ -107,4 +119,4 @@ setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe
 clean:
 	rm -rf $(B)
 .PHONY: all setup clean
--include $(shell find $(B)/obj $(B)/dll -name '*.d' 2>/dev/null)
+-include $(shell find $(B)/obj $(B)/dll $(B)/core -name '*.d' 2>/dev/null)
