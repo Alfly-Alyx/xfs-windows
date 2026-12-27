@@ -442,23 +442,73 @@ static void remember_trim(const WCHAR *serial)
 	RegSetKeyValueW(HKEY_LOCAL_MACHINE, TRIM_DATES, serial, REG_QWORD, &now, sizeof(now));
 }
 
-/* Une seule optimisation a la fois par volume ; Windows rend le verrou si l'on est arrete. */
-static HANDLE take_turn(const WCHAR *serial)
+/*
+ * Une seule optimisation a la fois par disque physique. Le nom est commun aux drivers
+ * qui s'ajoutent a VolFormat : ne pas le changer. Windows rend le verrou d'un programme
+ * arrete.
+ */
+#define MAX_DISKS	32
+
+struct turn {
+	HANDLE	held[MAX_DISKS];
+	DWORD	nr;
+};
+
+static void end_turn(struct turn *t)
 {
+	while (t->nr) {
+		ReleaseMutex(t->held[--t->nr]);
+		CloseHandle(t->held[t->nr]);
+	}
+}
+
+static int by_number(const void *a, const void *b)
+{
+	DWORD	x = ((const DISK_EXTENT *)a)->DiskNumber, y = ((const DISK_EXTENT *)b)->DiskNumber;
+
+	return (x > y) - (x < y);
+}
+
+/* 0, ou l'erreur : ERROR_BUSY si l'un des disques est pris */
+static DWORD take_turn(HANDLE volume, struct turn *t)
+{
+	union {
+		VOLUME_DISK_EXTENTS	e;
+		BYTE			room[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)];
+	}	d;
 	WCHAR	name[48];
 	HANDLE	h;
-	DWORD	r;
+	DWORD	i, r, got;
 
-	swprintf(name, 48, L"Global\\openXFS-optimisation-%ls", serial);
-	h = CreateMutexW(NULL, FALSE, name);
-	if (!h)
-		return NULL;
-	r = WaitForSingleObject(h, 0);
-	if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED)
-		return h;
-	CloseHandle(h);
-	SetLastError(ERROR_BUSY);
-	return NULL;
+	t->nr = 0;
+	if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &d, sizeof(d), &got,
+			     NULL))
+		return GetLastError();
+	/* meme ordre pour tous, et une seule fois chaque disque */
+	qsort(d.e.Extents, d.e.NumberOfDiskExtents, sizeof(DISK_EXTENT), by_number);
+	for (i = 0; i < d.e.NumberOfDiskExtents; i++) {
+		if (i && d.e.Extents[i].DiskNumber == d.e.Extents[i - 1].DiskNumber)
+			continue;
+		r = t->nr < MAX_DISKS ? 0 : ERROR_TOO_MANY_NAMES;
+		if (!r) {
+			swprintf(name, 48, L"Global\\VolFormatOptimize-Disk%lu", d.e.Extents[i].DiskNumber);
+			h = CreateMutexW(NULL, FALSE, name);
+			if (!h) {
+				r = GetLastError() == ERROR_ACCESS_DENIED ? ERROR_BUSY : GetLastError();
+			} else {
+				r = WaitForSingleObject(h, 0);
+				if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) {
+					t->held[t->nr++] = h;
+					continue;
+				}
+				r = r == WAIT_TIMEOUT ? ERROR_BUSY : GetLastError();
+				CloseHandle(h);
+			}
+		}
+		end_turn(t);
+		return r;
+	}
+	return 0;
 }
 
 static int one_volume(WCHAR letter, WCHAR action)
@@ -467,7 +517,7 @@ static int one_volume(WCHAR letter, WCHAR action)
 	WCHAR		root[] = { letter, L':', L'\\', 0 }, dev[] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
 	WCHAR		fs[32] = L"", serial[9];
 	DWORD		spc = 0, bps = 0, a, b, id = 0;
-	HANDLE		turn;
+	struct turn	turn = { .nr = 0 };
 	int		seek, trim, code = 0;
 
 	if (!GetVolumeInformationW(root, NULL, 0, &id, NULL, NULL, fs, 32) || wcscmp(fs, L"XFS")) {
@@ -485,15 +535,17 @@ static int one_volume(WCHAR letter, WCHAR action)
 			CloseHandle(v.h);
 		return NO_ACCESS;
 	}
-	turn = take_turn(serial);
-	if (!turn) {
-		if (GetLastError() == ERROR_BUSY || GetLastError() == ERROR_ACCESS_DENIED)
-			fwprintf(stderr, T("%lc: is already being optimized.\n",
-					   "%lc: est deja en cours d'optimisation.\n"), letter);
+	a = action == L'A' ? 0 : take_turn(v.h, &turn);
+	if (a) {
+		if (a == ERROR_BUSY)
+			fwprintf(stderr, T("%lc: the disk is already being optimized.\n",
+					   "%lc: le disque est deja en cours d'optimisation.\n"), letter);
 		else
-			explain(L"mutex", GetLastError());
+			explain(dev, a);
 		CloseHandle(v.h);
-		return BUSY;
+		if (a != ERROR_BUSY)
+			return FAILED;
+		return scheduled ? 0 : BUSY;	/* la tache repassera */
 	}
 	seek = property(v.h, StorageDeviceSeekPenaltyProperty);
 	trim = property(v.h, StorageDeviceTrimProperty);
@@ -527,8 +579,7 @@ static int one_volume(WCHAR letter, WCHAR action)
 		if (action == L'D' && !stop && v.fragmented)
 			code = defrag_volume(&v);
 	}
-	ReleaseMutex(turn);
-	CloseHandle(turn);
+	end_turn(&turn);
 	CloseHandle(v.h);
 	free(v.free);
 	return stop ? STOPPED : code;

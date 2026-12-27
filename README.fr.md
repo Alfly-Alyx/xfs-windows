@@ -62,7 +62,9 @@ de `journal-a-rejouer.img`, une image coupée en pleine écriture sous Linux.
 L'installation crée la tâche `openXFS\Optimisation`, avec les réglages de la tâche de
 Windows pour NTFS. Codes de retour : 0 réussi, 1 le volume n'est pas XFS, 2 arguments
 incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec, 5 interrompu,
-6 volume déjà en cours d'optimisation. Avec `/C`, c'est le dernier code non nul.
+6 disque déjà en cours d'optimisation
+(avec `/S` : 0, la tâche repassera). Pendant une optimisation, le mutex
+`Global\VolFormatOptimize-Disk<numéro du disque>` est pris. Avec `/C`, c'est le dernier code non nul.
 
 ## Compilation
 

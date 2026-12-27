@@ -61,9 +61,9 @@ Essai 'raccourci .lnk' { $s = New-Object -ComObject WScript.Shell; $c = $s.Creat
 
 # defragmentation et TRIM. Modele : ce que Windows fait sur NTFS
 Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
-$x = [xml]((schtasks /query /tn openXFS\Optimisation /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
-Note "tache openXFS : $($x.Task.Settings.OuterXml)"
-Verdict ($x.Task.Settings.MaintenanceSettings.Period -eq $w.Task.Settings.MaintenanceSettings.Period -and $x.Task.Settings.MaintenanceSettings.Deadline -eq $w.Task.Settings.MaintenanceSettings.Deadline) 'tache openXFS : meme rythme que celle de Windows'
+$nous = [xml]((schtasks /query /tn openXFS\Optimisation /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
+Note "tache openXFS : $($nous.Task.Settings.OuterXml)"
+Verdict ($nous.Task.Settings.MaintenanceSettings.Period -eq $w.Task.Settings.MaintenanceSettings.Period -and $nous.Task.Settings.MaintenanceSettings.Deadline -eq $w.Task.Settings.MaintenanceSettings.Deadline) 'tache openXFS : meme rythme que celle de Windows'
 schtasks /run /tn openXFS\Optimisation | Out-Null
 foreach ($i in 1..60) { Start-Sleep 2; $e = (Get-ScheduledTask -TaskPath '\openXFS\' -TaskName Optimisation).State; if ("$e" -ne 'Running') { break } }
 $e = (Get-ScheduledTaskInfo -TaskPath '\openXFS\' -TaskName Optimisation).LastTaskResult; Verdict ($e -eq 0) "tache openXFS lancee a la demande : code $e"
@@ -78,8 +78,8 @@ Verdict ((Defrag $v, '/D', '/V') -eq 0) 'xfsdefrag : defragmentation'
 $n = (fsutil file queryextents "$v\frag1" 2>&1) -join ' ; '; Note "  morceaux de frag1 : $n"
 Verdict (!(Compare-Object $avant (0..3 | % { Sha "$v\frag$_" }))) 'contenu intact apres la defragmentation'
 Verdict ((Defrag $v, '/L') -eq 0) 'xfsdefrag : TRIM'
-$m = New-Object Threading.Mutex $true, "Global\openXFS-optimisation-$((Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$v'").VolumeSerialNumber.ToLower())"
-Verdict ((Defrag $v, '/A') -eq 6) 'xfsdefrag : une seule optimisation a la fois'; $m.ReleaseMutex(); $m.Dispose()
+$m = New-Object Threading.Mutex $true, "Global\VolFormatOptimize-Disk$((Get-Partition -DriveLetter $x).DiskNumber)"
+Verdict ((Defrag $v, '/L') -eq 6 -and (Defrag $v, '/A') -eq 0) 'xfsdefrag : une seule optimisation a la fois par disque'; $m.ReleaseMutex(); $m.Dispose()
 $p = Lettre 'ARBRE'; Verdict ((Defrag "${p}:", '/O', '/V') -eq 0) 'xfsdefrag : SSD'
 Note "dates de TRIM : $((Get-ItemProperty HKLM:\SOFTWARE\openXFS\Trim | Out-String).Trim())"
 Verdict ((& C:\t\xfsdefrag.exe "${p}:" /O /S) -match 'mois|month') 'xfsdefrag : un TRIM par mois au plus pour la tache'

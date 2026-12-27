@@ -58,8 +58,9 @@ the XFS entry; run the installer again later. `/S` installs openXFS silently.
 
 Setup creates the `openXFS\Optimisation` task, with the settings of the task Windows uses
 for NTFS. Exit codes: 0 success, 1 not an XFS volume, 2 bad arguments, 3 access denied
-(administrator rights are needed), 4 failure, 5 interrupted, 6 the volume is already being
-optimized. With `/C`, the last non-zero code is returned.
+(administrator rights are needed), 4 failure, 5 interrupted, 6 the disk is already being
+optimized (0 with `/S`: the task will come back). The mutex
+`Global\VolFormatOptimize-Disk<disk number>` is held during an optimization. With `/C`, the last non-zero code is returned.
 
 ## Building
 
