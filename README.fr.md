@@ -90,6 +90,11 @@ de Windows voit un disque XFS comme RAW et charge `uraw.dll` ; une prochaine ver
 VolFormat en fournit une, qui trouve cette DLL grâce à la clé `Checkers\XFS` écrite par
 l'installation. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dll`.
 
+Quand le driver trouve un dégât, au montage ou en lisant, il le signale à Windows
+(`FSCTL_IS_VOLUME_DIRTY` et l'événement `FSRTL_VOLUME_NEEDS_CHKDSK`), pour qu'une réparation
+puisse être proposée. Rien n'est réparé sans votre accord. Un disque simplement débranché n'est
+pas abîmé : son journal est rejoué.
+
 ## Liens
 
 Les liens symboliques, les jonctions, les liens physiques et les raccourcis fonctionnent comme

@@ -87,6 +87,11 @@ sees an XFS disk as RAW and loads `uraw.dll`; a future version of VolFormat prov
 finds this DLL with the `Checkers\XFS` key written by setup. XFS for Windows does not install,
 change or remove `uraw.dll`.
 
+When the driver finds damage, at the mount or while reading, it reports it to Windows
+(`FSCTL_IS_VOLUME_DIRTY` and the `FSRTL_VOLUME_NEEDS_CHKDSK` event), so that a repair can be
+offered. Nothing is repaired without your consent. A disk that was only unplugged is not
+damaged: its journal is replayed.
+
 ## Links
 
 Symbolic links, junctions, hard links and shortcuts work as on NTFS. `mklink /J` and
