@@ -1,0 +1,10 @@
+#pragma once
+#define uatomic_read(p)			__atomic_load_n((p), __ATOMIC_RELAXED)
+#define uatomic_set(p, v)		__atomic_store_n((p), (v), __ATOMIC_RELAXED)
+#define uatomic_add(p, v)		((void)__atomic_add_fetch((p), (v), __ATOMIC_SEQ_CST))
+#define uatomic_sub(p, v)		((void)__atomic_sub_fetch((p), (v), __ATOMIC_SEQ_CST))
+#define uatomic_inc(p)			uatomic_add((p), 1)
+#define uatomic_dec(p)			uatomic_sub((p), 1)
+#define uatomic_add_return(p, v)	__atomic_add_fetch((p), (v), __ATOMIC_SEQ_CST)
+#define uatomic_sub_return(p, v)	__atomic_sub_fetch((p), (v), __ATOMIC_SEQ_CST)
+#define uatomic_cmpxchg(p, o, n)	__sync_val_compare_and_swap((p), (o), (n))

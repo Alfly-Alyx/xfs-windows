@@ -29,15 +29,15 @@ static struct btree_root	**ag_bmap;
 static void
 update_bmap(
 	struct btree_root	*bmap,
-	unsigned long		offset,
+	uint64_t		offset,
 	xfs_extlen_t		blen,
 	void			*new_state)
 {
-	unsigned long		end = offset + blen;
+	uint64_t		end = offset + blen;
 	int			*cur_state;
-	unsigned long		cur_key;
+	uint64_t		cur_key;
 	int			*next_state;
-	unsigned long		next_key;
+	uint64_t		next_key;
 	int			*prev_state;
 
 	cur_state = btree_find(bmap, offset, &cur_key);
@@ -140,7 +140,7 @@ get_bmap_ext(
 	xfs_extlen_t		*blen)
 {
 	int			*statep;
-	unsigned long		key;
+	uint64_t		key;
 
 	statep = btree_find(ag_bmap[agno], agbno, &key);
 	if (!statep)

@@ -11,6 +11,7 @@
 void
 thread_init(void)
 {
+#ifndef _WIN32
 	sigset_t	blocked;
 
 	/*
@@ -20,6 +21,7 @@ thread_init(void)
 	sigaddset(&blocked, SIGHUP);
 	sigaddset(&blocked, SIGALRM);
 	pthread_sigmask(SIG_BLOCK, &blocked, NULL);
+#endif
 }
 
 

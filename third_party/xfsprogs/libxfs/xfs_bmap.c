@@ -3286,7 +3286,7 @@ xfs_bmap_btalloc_accounting(
 		 */
 		ap->ip->i_delayed_blks += args->len;
 		xfs_trans_mod_dquot_byino(ap->tp, ap->ip, XFS_TRANS_DQ_RES_BLKS,
-				-(long)args->len);
+				-(int64_t)args->len);
 		return;
 	}
 
@@ -5247,7 +5247,7 @@ xfs_bmap_del_extent_real(
 	 * Adjust quota data.
 	 */
 	if (qfield && !(bflags & XFS_BMAPI_REMAP))
-		xfs_trans_mod_dquot_byino(tp, ip, qfield, (long)-nblks);
+		xfs_trans_mod_dquot_byino(tp, ip, qfield, (int64_t)-nblks);
 
 done:
 	*logflagsp = flags;

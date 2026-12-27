@@ -764,7 +764,7 @@ STATIC int
 xfs_alloc_update_counters(
 	struct xfs_trans	*tp,
 	struct xfs_buf		*agbp,
-	long			len)
+	int64_t			len)
 {
 	struct xfs_agf		*agf = agbp->b_addr;
 
@@ -2759,7 +2759,7 @@ xfs_alloc_fix_freelist(
 				goto out_agflbp_relse;
 		}
 		error = xfs_alloc_update_counters(tp, agbp,
-						  -((long)(targs.len)));
+						  -((int64_t)(targs.len)));
 		if (error)
 			goto out_agflbp_relse;
 
@@ -3399,7 +3399,7 @@ xfs_alloc_vextent_finish(
 
 	if (!args->wasfromfl) {
 		error = xfs_alloc_update_counters(args->tp, args->agbp,
-						  -((long)(args->len)));
+						  -((int64_t)(args->len)));
 		if (error)
 			goto out_drop_perag;
 

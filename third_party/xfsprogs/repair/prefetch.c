@@ -151,8 +151,8 @@ pf_queue_io(
 		libxfs_buf_set_priority(bp, B_DIR_META_2);
 	}
 
-	pftrace("getbuf %c %p (%llu) in AG %d (fsbno = %lu) added to queue"
-		"(inode_bufs_queued = %d, last_bno = %lu)", B_IS_INODE(flag) ?
+	pftrace("getbuf %c %p (%llu) in AG %d (fsbno = %llu) added to queue"
+		"(inode_bufs_queued = %d, last_bno = %llu)", B_IS_INODE(flag) ?
 		'I' : 'M', bp, (long long)xfs_buf_daddr(bp), args->agno, fsbno,
 		args->inode_bufs_queued, args->last_bno_read);
 
@@ -479,8 +479,8 @@ pf_batch_read(
 	int			len, size;
 	int			i;
 	int			inode_bufs;
-	unsigned long		fsbno = 0;
-	unsigned long		max_fsbno;
+	uint64_t		fsbno = 0;
+	uint64_t		max_fsbno;
 	char			*pbuf;
 
 	for (;;) {
@@ -564,7 +564,7 @@ pf_batch_read(
 				args->last_bno_read = (first_off >> mp->m_sb.sb_blocklog);
 		}
 #ifdef XR_PF_TRACE
-		pftrace("reading bbs %llu to %llu (%d bufs) from %s queue in AG %d (last_bno = %lu, inode_bufs = %d)",
+		pftrace("reading bbs %llu to %llu (%d bufs) from %s queue in AG %d (last_bno = %llu, inode_bufs = %d)",
 			(long long)xfs_buf_daddr(bplist[0]),
 			(long long)xfs_buf_daddr(bplist[num-1]), num,
 			(which != PF_SECONDARY) ? "pri" : "sec", args->agno,

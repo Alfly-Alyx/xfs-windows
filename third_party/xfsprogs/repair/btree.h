@@ -25,55 +25,55 @@ btree_is_empty(
 void *
 btree_lookup(
 	struct btree_root	*root,
-	unsigned long		key);
+	uint64_t		key);
 
 void *
 btree_find(
 	struct btree_root	*root,
-	unsigned long		key,
-	unsigned long		*actual_key);
+	uint64_t		key,
+	uint64_t		*actual_key);
 
 void *
 btree_peek_prev(
 	struct btree_root	*root,
-	unsigned long		*key);
+	uint64_t		*key);
 
 void *
 btree_peek_next(
 	struct btree_root	*root,
-	unsigned long		*key);
+	uint64_t		*key);
 
 void *
 btree_lookup_next(
 	struct btree_root	*root,
-	unsigned long		*key);
+	uint64_t		*key);
 
 void *
 btree_lookup_prev(
 	struct btree_root	*root,
-	unsigned long		*key);
+	uint64_t		*key);
 
 int
 btree_insert(
 	struct btree_root	*root,
-	unsigned long		key,
+	uint64_t		key,
 	void			*value);
 
 void *
 btree_delete(
 	struct btree_root	*root,
-	unsigned long		key);
+	uint64_t		key);
 
 int
 btree_update_key(
 	struct btree_root	*root,
-	unsigned long		old_key,
-	unsigned long		new_key);
+	uint64_t		old_key,
+	uint64_t		new_key);
 
 int
 btree_update_value(
 	struct btree_root	*root,
-	unsigned long		key,
+	uint64_t		key,
 	void 			*new_value);
 
 void

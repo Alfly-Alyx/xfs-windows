@@ -17,8 +17,8 @@
 #define BTREE_PTR_MAX		(BTREE_KEY_MAX + 1)
 
 struct btree_node {
-	unsigned long		num_keys;
-	unsigned long		keys[BTREE_KEY_MAX];
+	uint64_t		num_keys;
+	uint64_t		keys[BTREE_KEY_MAX];
 	struct btree_node	*ptrs[BTREE_PTR_MAX];
 };
 
@@ -33,15 +33,15 @@ struct btree_root {
 	int			height;
 	/* lookup cache */
 	int			keys_valid;	/* set if the cache is valid */
-	unsigned long		cur_key;
-	unsigned long		next_key;
+	uint64_t		cur_key;
+	uint64_t		next_key;
 	void			*next_value;
-	unsigned long		prev_key;
+	uint64_t		prev_key;
 	void			*prev_value;
 #ifdef BTREE_STATS
 	struct btree_stats {
-		unsigned long	num_items;
-		unsigned long	max_items;
+		uint64_t	num_items;
+		uint64_t	max_items;
 		int		alloced;
 		int		cache_hits;
 		int		cache_misses;
@@ -156,7 +156,7 @@ btree_invalidate_cursor(
 	root->keys_valid = 0;
 }
 
-static inline unsigned long
+static inline uint64_t
 btree_key_of_cursor(
 	struct btree_cursor	*cursor,
 	int			height)
@@ -169,7 +169,7 @@ btree_key_of_cursor(
 static void *
 btree_get_prev(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	struct btree_cursor	*cur = root->cursor;
 	int			level = 0;
@@ -205,7 +205,7 @@ btree_get_prev(
 static void *
 btree_get_next(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	struct btree_cursor	*cur = root->cursor;
 	int			level = 0;
@@ -240,9 +240,9 @@ btree_get_next(
 static int
 btree_do_search(
 	struct btree_root	*root,
-	unsigned long		key)
+	uint64_t		key)
 {
-	unsigned long		k = 0;
+	uint64_t		k = 0;
 	struct btree_cursor	*cur = root->cursor + root->height;
 	struct btree_node	*node = root->root_node;
 	int			height = root->height;
@@ -274,7 +274,7 @@ btree_do_search(
 static int
 btree_search(
 	struct btree_root	*root,
-	unsigned long		key)
+	uint64_t		key)
 {
 	if (root->keys_valid && key <= root->cur_key &&
 				(!root->prev_value || key > root->prev_key)) {
@@ -292,8 +292,8 @@ btree_search(
 void *
 btree_find(
 	struct btree_root	*root,
-	unsigned long		key,
-	unsigned long		*actual_key)
+	uint64_t		key,
+	uint64_t		*actual_key)
 {
 #ifdef BTREE_STATS
 	root->stats.find += 1;
@@ -309,7 +309,7 @@ btree_find(
 void *
 btree_lookup(
 	struct btree_root	*root,
-	unsigned long		key)
+	uint64_t		key)
 {
 #ifdef BTREE_STATS
 	root->stats.lookup += 1;
@@ -322,7 +322,7 @@ btree_lookup(
 void *
 btree_peek_prev(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	if (!root->keys_valid)
 		return NULL;
@@ -334,7 +334,7 @@ btree_peek_prev(
 void *
 btree_peek_next(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	if (!root->keys_valid)
 		return NULL;
@@ -348,7 +348,7 @@ btree_peek_next(
 static void *
 btree_move_cursor_to_next(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	struct btree_cursor	*cur = root->cursor;
 	int			level = 0;
@@ -378,7 +378,7 @@ btree_move_cursor_to_next(
 void *
 btree_lookup_next(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	void			*value;
 
@@ -402,7 +402,7 @@ btree_lookup_next(
 static void *
 btree_move_cursor_to_prev(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	struct btree_cursor	*cur = root->cursor;
 	int			level = 0;
@@ -427,7 +427,7 @@ btree_move_cursor_to_prev(
 void *
 btree_lookup_prev(
 	struct btree_root	*root,
-	unsigned long		*key)
+	uint64_t		*key)
 {
 	void			*value;
 
@@ -451,7 +451,7 @@ btree_update_node_key(
 	struct btree_root	*root,
 	struct btree_cursor	*cursor,
 	int			level,
-	unsigned long		new_key)
+	uint64_t		new_key)
 {
 	int			i;
 
@@ -472,8 +472,8 @@ btree_update_node_key(
 int
 btree_update_key(
 	struct btree_root	*root,
-	unsigned long		old_key,
-	unsigned long		new_key)
+	uint64_t		old_key,
+	uint64_t		new_key)
 {
 	if (!btree_search(root, old_key) || root->cur_key != old_key)
 		return ENOENT;
@@ -493,7 +493,7 @@ btree_update_key(
 int
 btree_update_value(
 	struct btree_root	*root,
-	unsigned long		key,
+	uint64_t		key,
 	void			*new_value)
 {
 	if (!new_value)
@@ -596,7 +596,7 @@ btree_shift_to_prev(
 	struct btree_node	*node;
 	struct btree_node	*prev_node;
 	int			num_remain;	/* # of keys left in "node" */
-	unsigned long		key;
+	uint64_t		key;
 	int			i;
 
 	if (!prev_cursor || !num_children)
@@ -762,7 +762,7 @@ static int
 btree_insert_item(
 	struct btree_root	*root,
 	int			level,
-	unsigned long		key,
+	uint64_t		key,
 	void			*value);
 
 
@@ -770,7 +770,7 @@ static struct btree_node *
 btree_split(
 	struct btree_root	*root,
 	int			level,
-	unsigned long		key,
+	uint64_t		key,
 	int			*index)
 {
 	struct btree_node	*node = root->cursor[level].node;
@@ -857,7 +857,7 @@ static int
 btree_insert_item(
 	struct btree_root	*root,
 	int			level,
-	unsigned long		key,
+	uint64_t		key,
 	void			*value)
 {
 	struct btree_node	*node = root->cursor[level].node;
@@ -903,7 +903,7 @@ insert:
 int
 btree_insert(
 	struct btree_root	*root,
-	unsigned long		key,
+	uint64_t		key,
 	void			*value)
 {
 	int			result;
@@ -1148,7 +1148,7 @@ btree_delete_key(
 void *
 btree_delete(
 	struct btree_root	*root,
-	unsigned long		key)
+	uint64_t		key)
 {
 	void			*value;
 
@@ -1174,13 +1174,13 @@ btree_print_stats(
 	struct btree_root	*root,
 	FILE			*f)
 {
-	unsigned long		max_items = root->stats.max_items *
+	uint64_t		max_items = root->stats.max_items *
 						(root->root_node->num_keys + 1);
 
-	fprintf(f, "\tnum_items = %lu, max_items = %lu (%lu%%)\n",
+	fprintf(f, "\tnum_items = %llu, max_items = %llu (%llu%%)\n",
 			root->stats.num_items, max_items,
 			root->stats.num_items * 100 / max_items);
-	fprintf(f, "\talloced = %d nodes, %lu bytes, %lu bytes per item\n",
+	fprintf(f, "\talloced = %d nodes, %llu bytes, %llu bytes per item\n",
 			root->stats.alloced,
 			root->stats.alloced * sizeof(struct btree_node),
 			root->stats.alloced * sizeof(struct btree_node) /

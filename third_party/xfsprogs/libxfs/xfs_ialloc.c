@@ -909,8 +909,8 @@ sparse_alloc:
 	/*
 	 * Modify/log superblock values for inode count and inode free count.
 	 */
-	xfs_trans_mod_sb(tp, XFS_TRANS_SB_ICOUNT, (long)newlen);
-	xfs_trans_mod_sb(tp, XFS_TRANS_SB_IFREE, (long)newlen);
+	xfs_trans_mod_sb(tp, XFS_TRANS_SB_ICOUNT, (int64_t)newlen);
+	xfs_trans_mod_sb(tp, XFS_TRANS_SB_IFREE, (int64_t)newlen);
 	return 0;
 }
 

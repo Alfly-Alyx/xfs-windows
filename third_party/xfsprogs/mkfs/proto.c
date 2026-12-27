@@ -20,7 +20,7 @@ static int newfile(xfs_trans_t *tp, xfs_inode_t *ip, int symlink, int logit,
 			char *buf, int len);
 static char *newregfile(char **pp, int *len);
 static void rtinit(xfs_mount_t *mp);
-static long filesize(int fd);
+static long long filesize(int fd);
 static int slashes_are_spaces;
 
 /*
@@ -61,7 +61,7 @@ setup_proto(
 	char		*buf = NULL;
 	static char	dflt[] = "d--755 0 0 $";
 	int		fd;
-	long		size;
+	long long	size;
 
 	if (!fname)
 		return dflt;
@@ -319,7 +319,7 @@ newregfile(
 	char		*buf;
 	int		fd;
 	char		*fname;
-	long		size;
+	long long	size;
 
 	fname = getstr(pp);
 	if ((fd = open(fname, O_RDONLY)) < 0 || (size = filesize(fd)) < 0) {
@@ -794,7 +794,7 @@ rtinit(
 	}
 }
 
-static long
+static long long
 filesize(
 	int		fd)
 {
@@ -802,5 +802,5 @@ filesize(
 
 	if (fstat(fd, &stb) < 0)
 		return -1;
-	return (long)stb.st_size;
+	return (long long)stb.st_size;
 }

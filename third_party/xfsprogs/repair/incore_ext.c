@@ -87,7 +87,7 @@ search_dup_extent(
 	xfs_agblock_t		start_agbno,
 	xfs_agblock_t		end_agbno)
 {
-	unsigned long	bno;
+	uint64_t	bno;
 	int		ret;
 
 	pthread_mutex_lock(&dup_extent_tree_locks[agno]);

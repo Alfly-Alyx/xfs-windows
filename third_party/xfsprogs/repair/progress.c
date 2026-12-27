@@ -104,6 +104,30 @@ typedef struct phase_times_s {
 static phase_times_t phase_times[8];
 
 static void *progress_rpt_thread(void *);
+
+#ifdef _WIN32
+/* Windows n'a ni SIGHUP ni timer_create : attente sur condition. */
+#define SIGHUP	1
+#define SIGALRM	14
+static pthread_mutex_t	win_rpt_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t	win_rpt_cond = PTHREAD_COND_INITIALIZER;
+static int		win_rpt_stop;
+
+static void
+win_rpt_wait(int interval, int *caught)
+{
+	struct timespec	ts;
+	int		err = 0;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += interval;
+	pthread_mutex_lock(&win_rpt_lock);
+	while (!win_rpt_stop && !err)
+		err = pthread_cond_timedwait(&win_rpt_cond, &win_rpt_lock, &ts);
+	*caught = win_rpt_stop ? SIGHUP : SIGALRM;
+	pthread_mutex_unlock(&win_rpt_lock);
+}
+#endif
 static int current_phase;
 static int running;
 static uint64_t prog_rpt_total;
@@ -151,7 +175,14 @@ stop_progress_rpt(void)
 	 */
 
 	running = 0;
+#ifdef _WIN32
+	pthread_mutex_lock(&win_rpt_lock);
+	win_rpt_stop = 1;
+	pthread_cond_signal(&win_rpt_cond);
+	pthread_mutex_unlock(&win_rpt_lock);
+#else
 	pthread_kill (report_thread, SIGHUP);
+#endif
 	pthread_join (report_thread, NULL);
 	free(prog_rpt_done);
 	return;
@@ -163,11 +194,15 @@ progress_rpt_thread (void *p)
 
 	int i;
 	int caught;
+#ifndef _WIN32
 	sigset_t sigs_to_catch;
+#endif
 	struct tm *tmp;
 	time_t now, elapsed;
+#ifndef _WIN32
 	timer_t timerid;
 	struct itimerspec timespec;
+#endif
 	char *msgbuf;
 	uint64_t *donep;
 	uint64_t sum;
@@ -184,6 +219,9 @@ progress_rpt_thread (void *p)
 	running = 1;
 	rcu_register_thread();
 
+#ifdef _WIN32
+	win_rpt_wait(msgp->interval, &caught);
+#else
 	/*
 	 * Specify a repeating timer that fires each MSG_INTERVAL seconds.
 	 */
@@ -207,6 +245,7 @@ progress_rpt_thread (void *p)
 	sigaddset (&sigs_to_catch, SIGALRM);
 	sigaddset (&sigs_to_catch, SIGHUP);
 	sigwait (&sigs_to_catch, &caught);
+#endif
 
 	while (caught != SIGHUP) {
 		/*
@@ -280,11 +319,17 @@ progress_rpt_thread (void *p)
 			do_error(
 			_("progress_rpt: error unlock msg mutex\n"));
 		}
+#ifdef _WIN32
+		win_rpt_wait(msgp->interval, &caught);
+#else
 		sigwait (&sigs_to_catch, &caught);
+#endif
 	}
 
+#ifndef _WIN32
 	if (timer_delete (timerid))
 		do_warn(_("cannot delete timer\n"));
+#endif
 
 	free (msgbuf);
 	rcu_unregister_thread();

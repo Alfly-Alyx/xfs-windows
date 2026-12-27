@@ -565,8 +565,8 @@ print_inode_list_int(xfs_agnumber_t agno, int uncertain)
 
 	while(ino_rec != NULL)  {
 		fprintf(stderr,
-	_("\tptr = %lx, start = 0x%x, free = 0x%llx, confirmed = 0x%llx\n"),
-			(unsigned long)ino_rec,
+	_("\tptr = %zx, start = 0x%x, free = 0x%llx, confirmed = 0x%llx\n"),
+			(uintptr_t)ino_rec,
 			ino_rec->ino_startnum,
 			(unsigned long long)ino_rec->ir_free,
 			(unsigned long long)ino_rec->ino_confirmed);

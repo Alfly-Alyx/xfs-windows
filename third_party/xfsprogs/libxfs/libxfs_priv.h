@@ -291,7 +291,7 @@ find_next_zero_bit(const unsigned long *addr, unsigned long size,
 #define find_first_zero_bit(addr, size) find_next_zero_bit((addr), (size), 0)
 
 static inline __attribute__((const))
-int is_power_of_2(unsigned long n)
+int is_power_of_2(uint64_t n)
 {
 	return (n != 0 && ((n & (n - 1)) == 0));
 }
@@ -481,7 +481,7 @@ int  libxfs_mod_incore_sb(struct xfs_mount *, int, int64_t, int);
 /* percpu counters in mp are #defined to the superblock sb_ counters */
 #define xfs_reinit_percpu_counters(mp)
 
-void xfs_trans_mod_sb(struct xfs_trans *, uint, long);
+void xfs_trans_mod_sb(struct xfs_trans *, uint, int64_t);
 
 void xfs_verifier_error(struct xfs_buf *bp, int error,
 			xfs_failaddr_t failaddr);

@@ -9,8 +9,8 @@
 static inline int __do_div(unsigned long long *n, unsigned base)
 {
 	int __res;
-	__res = (int)(((unsigned long) *n) % (unsigned) base);
-	*n = ((unsigned long) *n) / (unsigned) base;
+	__res = (int)((*n) % (unsigned) base);
+	*n = (*n) / (unsigned) base;
 	return __res;
 }
 

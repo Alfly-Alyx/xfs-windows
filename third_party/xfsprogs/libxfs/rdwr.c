@@ -211,9 +211,9 @@ libxfs_bcompare(struct cache_node *node, cache_key_t key)
 #ifdef IO_BCOMPARE_CHECK
 		if (!(libxfs_bcache->c_flags & CACHE_MISCOMPARE_PURGE)) {
 			fprintf(stderr,
-	"%lx: Badness in key lookup (length)\n"
+	"%llx: Badness in key lookup (length)\n"
 	"bp=(bno 0x%llx, len %u bytes) key=(bno 0x%llx, len %u bytes)\n",
-				pthread_self(),
+				(unsigned long long)pthread_self(),
 				(unsigned long long)xfs_buf_daddr(bp),
 				BBTOB(bp->b_length),
 				(unsigned long long)bkey->blkno,

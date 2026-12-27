@@ -259,6 +259,35 @@ out_free_probe:
  * So instead of some messy attempts, just disable any checks
  * and always return 'nothing found'.
  */
+#ifdef _WIN32
+/*
+ * Sans libblkid : une image dont les 128 premiers Kio ne sont pas nuls est
+ * consideree comme deja utilisee, et mkfs exige alors -f.
+ */
+int
+check_overwrite(
+	const char	*device)
+{
+	static char	buf[128 * 1024];
+	ssize_t		n, i;
+	int		fd;
+
+	fd = open(device, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	n = pread(fd, buf, sizeof(buf), 0);
+	close(fd);
+	for (i = 0; i < n; i++) {
+		if (buf[i]) {
+			fprintf(stderr,
+				_("%s: %s appears to contain existing data.\n"),
+				progname, device);
+			return 1;
+		}
+	}
+	return n < 0;
+}
+#else
 #  warning BLKID is disabled, so signature detection and block device\
  access are not working!
 int
@@ -267,6 +296,7 @@ check_overwrite(
 {
 	return 1;
 }
+#endif
 
 static void blkid_get_topology(
 	const char	*device,

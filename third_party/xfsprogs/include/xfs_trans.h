@@ -76,10 +76,10 @@ typedef struct xfs_trans {
 	xfs_agnumber_t		t_highest_agno;	/* highest AGF locked */
 	struct xfs_mount 	*t_mountp;	/* ptr to fs mount struct */
 	struct xfs_dquot_acct	*t_dqinfo;	/* acctg info for dquots */
-	long			t_icount_delta;	/* superblock icount change */
-	long			t_ifree_delta;	/* superblock ifree change */
-	long			t_fdblocks_delta;/* superblock fdblocks chg */
-	long			t_frextents_delta;/* superblock freextents chg*/
+	int64_t			t_icount_delta;	/* superblock icount change */
+	int64_t			t_ifree_delta;	/* superblock ifree change */
+	int64_t			t_fdblocks_delta;/* superblock fdblocks chg */
+	int64_t			t_frextents_delta;/* superblock freextents chg*/
 	struct list_head	t_items;	/* log item descriptors */
 	struct list_head	t_dfops;	/* deferred operations */
 } xfs_trans_t;
