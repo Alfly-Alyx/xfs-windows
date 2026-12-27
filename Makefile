@@ -64,7 +64,7 @@ $(call coreobj,$(CORE_SRC)): $(B)/core/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC (coeur) $<"; $(CC) $(CFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
 		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
-SHIMMED := $(filter replay/% $(L)/% core/xfs_core.c core/journal.c core/change.c,$(CORE_SRC))
+SHIMMED := $(filter replay/% $(L)/% core/xfs_core.c core/journal.c core/change.c core/space.c,$(CORE_SRC))
 $(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_INC := \
 	-Ireplay -Ireplay/include -I$(L)/libxfs
 $(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_SHIM := \

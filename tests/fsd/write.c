@@ -6,11 +6,12 @@
  * Windows. Entre elles, le cache ecrit une partie de ses pages quand il veut.
  */
 #include "test.h"
+#include "../../driver/openxfs_ioctl.h"
 
 #define ANY	7		/* tous les partages */
 
 static UCHAR	data[4 << 20];
-static ULONG	line;
+static ULONG	line, moves;
 
 /* Contenu : l'octet o du fichier vaut (graine + o / 509) & 255. */
 static void fill(ULONGLONG off, ULONG len, ULONG seed)
@@ -249,6 +250,88 @@ static NTSTATUS digest(const char *path, BOOLEAN direct)
 	return s;
 }
 
+static NTSTATUS open_volume(struct open *o)
+{
+	NTSTATUS	s = open_at(o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+
+	o->file.ReadAccess = o->file.WriteAccess = TRUE;
+	return s;
+}
+
+static NTSTATUS trim_volume(ULONGLONG min)
+{
+	OPENXFS_TRIM	t = { .Length = ~0ULL, .Minimum = min };
+	ULONG		turns = 0;
+	struct open	o;
+	NTSTATUS	s = open_volume(&o);
+
+	while (NT_SUCCESS(s) && t.Length && turns++ < 5000)
+		s = fsctl(&o, FSCTL_OPENXFS_TRIM, &t, sizeof(t), NULL);
+	check(!NT_SUCCESS(s) || !t.Length, "TRIM sans fin");
+	close(&o);
+	return s;
+}
+
+/* Deplacer une partie d'un fichier vers une place libre, comme un defragmenteur. */
+static NTSTATUS move_some(const char *path)
+{
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
+	static union { STARTING_VCN_INPUT_BUFFER in; RETRIEVAL_POINTERS_BUFFER p; UCHAR room[1 << 16]; } a;
+	MOVE_FILE_DATA	m;
+	struct open	vol, o;
+	LONGLONG	vcn = 0, free = 0, best = 0, best_at = 0, i;
+	ULONG		n;
+	NTSTATUS	s = open_volume(&vol);
+
+	if (!NT_SUCCESS(s))
+		return s;
+	s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+	if (!NT_SUCCESS(s))
+		goto out;
+	if (rnd(5))
+		s = flush(&o);
+	map.in.StartingLcn.QuadPart = 0;
+	if (NT_SUCCESS(s))
+		s = fsctl(&vol, FSCTL_GET_VOLUME_BITMAP, &map, sizeof(map), NULL);
+	check(NT_SUCCESS(s), "carte du volume");
+	n = rnd(4) ? 1 << 30 : 1 + rnd(40);
+	for (i = 0; NT_SUCCESS(s) && i < map.b.BitmapSize.QuadPart && best < 1000; i++) {
+		free = map.b.Buffer[i / 8] >> (i & 7) & 1 ? 0 : free + 1;
+		if (free > best && rnd(8)) {
+			best = free;
+			best_at = i + 1 - free;
+		}
+	}
+	a.in.StartingVcn.QuadPart = 0;
+	if (NT_SUCCESS(s))
+		s = fsctl(&o, FSCTL_GET_RETRIEVAL_POINTERS, &a, sizeof(a), NULL);
+	if (s == STATUS_END_OF_FILE || !best) {
+		s = STATUS_SUCCESS;
+	} else if (NT_SUCCESS(s) || s == STATUS_BUFFER_OVERFLOW) {
+		i = rnd(a.p.ExtentCount);
+		vcn = i ? a.p.Extents[i - 1].NextVcn.QuadPart : 0;
+		m.FileHandle = &o.file;
+		m.StartingVcn.QuadPart = vcn;
+		m.StartingLcn.QuadPart = best_at;
+		m.ClusterCount = (ULONG)min(min(best, n), a.p.Extents[i].NextVcn.QuadPart - vcn);
+		s = fsctl(&vol, FSCTL_MOVE_FILE, &m, sizeof(m), NULL);
+		if (NT_SUCCESS(s)) {
+			moves++;
+			a.in.StartingVcn.QuadPart = vcn;
+			check(NT_SUCCESS(fsctl(&o, FSCTL_GET_RETRIEVAL_POINTERS, &a, sizeof(a), NULL)) ||
+			      TRUE, "");
+			i = vcn - a.p.StartingVcn.QuadPart;
+			check(i >= 0 && a.p.Extents[0].Lcn.QuadPart + i == best_at, "partie deplacee");
+		} else if (a.p.Extents[i].Lcn.QuadPart == -1 || s == STATUS_NOT_SUPPORTED) {
+			s = STATUS_SUCCESS;	/* trou, ou blocs partages : refuse */
+		}
+	}
+	close(&o);
+out:
+	close(&vol);
+	return s;
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -355,6 +438,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			s = flush(&o);
 			close(&o);
 		}
+	} else if (!strcmp(op, "move")) {
+		s = move_some(a);
+	} else if (!strcmp(op, "trim")) {
+		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* deja la */
 		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "hash")) {
@@ -435,5 +522,6 @@ void write_test(const char *ops)
 		check(FALSE, "ejection a la fin");
 	host_thread_run();
 	check_clean("fin");
-	host_printf("%u operations, %u signalements\n", line, reports);
+	host_printf("%u operations, %u signalements, %u deplacements, %llu Mio en TRIM\n", line, reports, moves,
+		    disk.trimmed >> 20);
 }

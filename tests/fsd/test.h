@@ -5,6 +5,7 @@
 
 #include "ntos.h"
 
+int	atoi(const char *);
 int	sscanf(const char *, const char *, ...);
 
 /* Ouvert comme par le gestionnaire d'E/S. */

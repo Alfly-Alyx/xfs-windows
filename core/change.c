@@ -22,8 +22,8 @@ ftype_of(
 }
 
 /* Apres une erreur, les tampons modifies ne valent plus rien. */
-static int
-done(
+int
+xc_op_done(
 	struct xc_vol		*vol,
 	bool			dirty,
 	int			error)
@@ -35,8 +35,8 @@ done(
 	return error;
 }
 
-static int
-cancel(
+int
+xc_op_cancel(
 	struct xc_vol		*vol,
 	struct xfs_trans	*tp,
 	int			error)
@@ -44,15 +44,15 @@ cancel(
 	bool			dirty = tp->t_flags & XFS_TRANS_DIRTY;
 
 	libxfs_trans_cancel(tp);
-	return done(vol, dirty, error);
+	return xc_op_done(vol, dirty, error);
 }
 
 /* Un lot moyen, a une frontiere d'operation. */
-static int
-finish(
+int
+xc_op_finish(
 	struct xc_vol		*vol)
 {
-	return done(vol, true, replay_do_step(&vol->mp, false));
+	return xc_op_done(vol, true, replay_do_step(&vol->mp, false));
 }
 
 int
@@ -171,7 +171,7 @@ do_create(
 		return error;
 	error = libxfs_dir_ialloc(&tp, dp, mode, is_dir ? 2 : 1, 0, &cr, &fsx, &ip);
 	if (error)
-		return cancel(vol, tp, error);
+		return xc_op_cancel(vol, tp, error);
 	libxfs_trans_ijoin(tp, dp, 0);
 	error = libxfs_dir_createname(tp, dp, &name, ip->i_ino, res);
 	if (error)
@@ -184,14 +184,14 @@ do_create(
 			goto out;
 		bump_link(tp, dp);
 	}
-	error = done(vol, true, libxfs_trans_commit(tp));
+	error = xc_op_done(vol, true, libxfs_trans_commit(tp));
 	if (!error)
-		error = finish(vol);
+		error = xc_op_finish(vol);
 	if (!error)
 		*ipp = (struct xc_inode *)ip;
 	return error;
 out:
-	return cancel(vol, tp, error);
+	return xc_op_cancel(vol, tp, error);
 }
 
 static NOINLINE int
@@ -239,7 +239,7 @@ do_remove(
 		error = xfs_dir_removename(tp, dp, &name, ip->i_ino,
 				XFS_REMOVE_SPACE_RES(mp));
 	if (error) {
-		error = cancel(vol, tp, error);
+		error = xc_op_cancel(vol, tp, error);
 		goto out;
 	}
 	libxfs_trans_ichgtime(tp, dp, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
@@ -247,9 +247,9 @@ do_remove(
 	error = libxfs_trans_commit(tp);
 	if (!error)
 		error = inactivate(ip);
-	error = done(vol, true, error);
+	error = xc_op_done(vol, true, error);
 	if (!error)
-		error = finish(vol);
+		error = xc_op_finish(vol);
 out:
 	if (!vol->dead)
 		libxfs_irele(ip);
@@ -364,12 +364,12 @@ do_rename(
 	error = libxfs_trans_commit(tp);
 	if (!error && tip)
 		error = inactivate(tip);
-	error = done(vol, true, error);
+	error = xc_op_done(vol, true, error);
 	if (!error)
-		error = finish(vol);
+		error = xc_op_finish(vol);
 	goto out;
 cancel:
-	error = cancel(vol, tp, error);
+	error = xc_op_cancel(vol, tp, error);
 out:
 	if (!vol->dead) {
 		libxfs_irele(ip);
@@ -457,7 +457,7 @@ do_allocate(
 	if (vol->journal.freed) {
 		error = journal_commit(&vol->journal);
 		if (error)
-			return done(vol, true, error);
+			return xc_op_done(vol, true, error);
 	}
 	first = XFS_B_TO_FSBT(mp, off);
 	end = XFS_B_TO_FSB(mp, off + len);
@@ -488,12 +488,12 @@ do_allocate(
 		if (!error && nr == 0)
 			error = -ENOSPC;
 		if (error)
-			return cancel(vol, tp, error);
+			return xc_op_cancel(vol, tp, error);
 		first = map.br_startoff + map.br_blockcount;
 		if (first >= end && off + len > (uint64_t)ip->i_disk_size)
 			ip->i_disk_size = off + len;
 		libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
-		error = done(vol, true, libxfs_trans_commit(tp));
+		error = xc_op_done(vol, true, libxfs_trans_commit(tp));
 		if (error)
 			return error;
 	}
@@ -525,9 +525,9 @@ do_truncate(
 	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 	error = replay_itruncate(&tp, ip, XFS_DATA_FORK, XFS_B_TO_FSB(mp, size));
 	if (error)
-		return cancel(vol, tp, error);
-	error = done(vol, true, libxfs_trans_commit(tp));
-	return error ? error : finish(vol);
+		return xc_op_cancel(vol, tp, error);
+	error = xc_op_done(vol, true, libxfs_trans_commit(tp));
+	return error ? error : xc_op_finish(vol);
 }
 
 /* xfs_symlink_write_target() de Linux */
@@ -605,18 +605,18 @@ do_symlink(
 		return error;
 	error = libxfs_dir_ialloc(&tp, dp, S_IFLNK | 0777, 1, 0, &cr, &fsx, &ip);
 	if (error)
-		return cancel(vol, tp, error);
+		return xc_op_cancel(vol, tp, error);
 	libxfs_trans_ijoin(tp, dp, 0);
 	error = write_target(tp, ip, target, size, res);
 	if (!error)
 		error = libxfs_dir_createname(tp, dp, &name, ip->i_ino, res);
 	if (error)
-		return cancel(vol, tp, error);
+		return xc_op_cancel(vol, tp, error);
 	libxfs_trans_ichgtime(tp, dp, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
 	libxfs_trans_log_inode(tp, dp, XFS_ILOG_CORE);
-	error = done(vol, true, libxfs_trans_commit(tp));
+	error = xc_op_done(vol, true, libxfs_trans_commit(tp));
 	if (!error)
-		error = finish(vol);
+		error = xc_op_finish(vol);
 	if (!error)
 		*ipp = (struct xc_inode *)ip;
 	return error;
@@ -648,13 +648,13 @@ do_link(
 	libxfs_trans_ijoin(tp, ip, 0);
 	error = libxfs_dir_createname(tp, dp, &name, ip->i_ino, res);
 	if (error)
-		return cancel(vol, tp, error);
+		return xc_op_cancel(vol, tp, error);
 	libxfs_trans_ichgtime(tp, dp, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
 	libxfs_trans_log_inode(tp, dp, XFS_ILOG_CORE);
 	libxfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_CHG);
 	bump_link(tp, ip);
-	error = done(vol, true, libxfs_trans_commit(tp));
-	return error ? error : finish(vol);
+	error = xc_op_done(vol, true, libxfs_trans_commit(tp));
+	return error ? error : xc_op_finish(vol);
 }
 
 static void
@@ -698,8 +698,8 @@ do_setattr(
 	if ((what & XC_SET_CRTIME) && xfs_has_v3inodes(mp))
 		set_time(&ip->i_crtime, &st->crtime);
 	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
-	error = done(vol, true, libxfs_trans_commit(tp));
-	return error ? error : finish(vol);
+	error = xc_op_done(vol, true, libxfs_trans_commit(tp));
+	return error ? error : xc_op_finish(vol);
 }
 
 static NOINLINE int
@@ -767,14 +767,11 @@ do_setxattr(
 
 	if (error == -ENOATTR)
 		return -ENOENT;
-	error = done(vol, true, error);
-	return error ? error : finish(vol);
+	error = xc_op_done(vol, true, error);
+	return error ? error : xc_op_finish(vol);
 }
 
 /* --- Fonctions publiques --- */
-
-#define CHANGE(vol, call) \
-	(!(vol)->journal.on ? ((vol)->dead ? -EIO : -EROFS) : GUARD(vol, call))
 
 int
 xc_writable(
@@ -787,7 +784,7 @@ int
 xc_commit(
 	struct xc_vol		*vol)
 {
-	return CHANGE(vol, done(vol, true, journal_commit(&vol->journal)));
+	return CHANGE(vol, xc_op_done(vol, true, journal_commit(&vol->journal)));
 }
 
 int

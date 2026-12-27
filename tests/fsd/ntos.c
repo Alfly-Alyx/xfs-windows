@@ -332,11 +332,27 @@ NTSTATUS NTAPI my_IoGetDeviceObjectPointer(PUNICODE_STRING name, ACCESS_MASK a, 
 	*dev = name->Buffer[1] == L'D' ? &manager : &disk.dev;
 	return STATUS_SUCCESS;
 }
+/* Une poignee est l'adresse de l'objet fichier. */
+static POBJECT_TYPE	file_type;
+static LONG		handle_refs;
+NTSTATUS NTAPI my_ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m,
+		PVOID *o, POBJECT_HANDLE_INFORMATION i)
+{
+	(void)a; (void)t; (void)m; (void)i;
+	if (!h)
+		return STATUS_INVALID_HANDLE;
+	handle_refs++;
+	*o = h;
+	return STATUS_SUCCESS;
+}
+VOID NTAPI my_ProbeForRead(const VOID *p, SIZE_T l, ULONG a) { (void)p; (void)l; (void)a; }
 LONG_PTR FASTCALL my_ObfReferenceObject(PVOID o) { check(o == &disk.dev, "reference inattendue"); return ++disk.refs; }
 LONG_PTR FASTCALL my_ObfDereferenceObject(PVOID o)
 {
 	if (o == &some_file)
 		return --file_refs;
+	if (handle_refs && o != &disk.dev)
+		return --handle_refs;
 	check(o == &disk.dev, "dereference inattendue");
 	return --disk.refs;
 }
@@ -350,6 +366,32 @@ static NTSTATUS finish(PIRP irp, NTSTATUS s, ULONG_PTR info)
 	my_IofCompleteRequest(irp, 0);
 	return s;
 }
+
+/* Le contenu devient quelconque : une erreur du driver se voit a la relecture. */
+static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
+{
+	static UCHAR		junk[65536];
+	PDEVICE_DATA_SET_RANGE	r = (PVOID)((PUCHAR)d + d->DataSetRangesOffset);
+	ULONG			n = d->DataSetRangesLength / sizeof(*r);
+	ULONGLONG		end, at, len;
+
+	check(d->Size == sizeof(*d) && d->Action == DeviceDsmAction_Trim && n, "TRIM mal forme");
+	memset(junk, 0xDB, sizeof(junk));
+	for (; n; n--, r++) {
+		end = r->StartingOffset + r->LengthInBytes;
+		check(!(r->StartingOffset % disk.sector) && !(end % disk.sector) && end <= disk.size, "TRIM hors du disque");
+		disk.trimmed += r->LengthInBytes;
+		for (at = r->StartingOffset; at < end; at += len) {
+			/* le debut et la fin suffisent pour une grande partie */
+			if (r->LengthInBytes > 1 << 20 && at == r->StartingOffset + (1 << 19))
+				at = end - (1 << 19);
+			len = min(end - at, sizeof(junk));
+			host_disk_write(junk, (ULONG)len, at);
+		}
+	}
+	return STATUS_SUCCESS;
+}
+
 
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 {
@@ -414,6 +456,12 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			h->DeviceHotplug = disk.hotplug;
 			return finish(irp, STATUS_SUCCESS, sizeof(*h));
 		}
+		case IOCTL_STORAGE_QUERY_PROPERTY:
+			memset(irp->UserBuffer, 0, sizeof(DEVICE_TRIM_DESCRIPTOR));
+			((PDEVICE_TRIM_DESCRIPTOR)irp->UserBuffer)->TrimEnabled = disk.writable;
+			return finish(irp, STATUS_SUCCESS, sizeof(DEVICE_TRIM_DESCRIPTOR));
+		case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
+			return finish(irp, trim(irp->AssociatedIrp.SystemBuffer), 0);
 		case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME: {
 			PMOUNTDEV_NAME	n = irp->UserBuffer;
 
@@ -1078,7 +1126,8 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues),
 	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
-	S(KeQuerySystemTimePrecise),
+	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
+	{ "IoFileObjectType", &file_type },
 };
 
 void *mock_symbol(const char *name)

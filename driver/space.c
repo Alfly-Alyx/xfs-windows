@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Espace libre : TRIM, et les requetes standard des defragmenteurs. Un cluster
+ * est un bloc XFS, compte depuis le debut du volume.
+ */
+#include "fsd.h"
+#include "openxfs_ioctl.h"
+
+#define MOVE_CHUNK	(4U << 20)	/* deplace sous les verrous, d'un coup */
+#define COPY_CHUNK	(1U << 20)
+#define TRIM_RANGES	64
+#define TRIM_MAX	(4ULL << 30)	/* par requete au disque */
+
+/* --- TRIM --- */
+
+BOOLEAN
+disk_has_trim(PDEVICE_OBJECT dev)
+{
+	STORAGE_PROPERTY_QUERY	query = { StorageDeviceTrimProperty, PropertyStandardQuery };
+	DEVICE_TRIM_DESCRIPTOR	trim = { 0 };
+
+	return NT_SUCCESS(disk_ioctl(dev, IOCTL_STORAGE_QUERY_PROPERTY, &query,
+				     sizeof(query), &trim, sizeof(trim))) &&
+	       trim.TrimEnabled;
+}
+
+struct trim_batch {
+	struct {
+		DEVICE_MANAGE_DATA_SET_ATTRIBUTES	head;
+		DEVICE_DATA_SET_RANGE			ranges[TRIM_RANGES];
+	}		in;
+	ULONG		nr;
+	ULONGLONG	bytes, total;
+	NTSTATUS	status;
+};
+
+static void
+send_trim(struct vcb *vcb, struct trim_batch *b)
+{
+	if (!b->nr)
+		return;
+	RtlZeroMemory(&b->in.head, sizeof(b->in.head));
+	b->in.head.Size = sizeof(b->in.head);
+	b->in.head.Action = DeviceDsmAction_Trim;
+	b->in.head.DataSetRangesOffset = FIELD_OFFSET(struct trim_batch, in.ranges) -
+					 FIELD_OFFSET(struct trim_batch, in);
+	b->in.head.DataSetRangesLength = b->nr * sizeof(b->in.ranges[0]);
+	b->status = disk_ioctl(vcb->target, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, &b->in,
+			       b->in.head.DataSetRangesOffset +
+			       b->in.head.DataSetRangesLength, NULL, 0);
+	if (NT_SUCCESS(b->status))
+		b->total += b->bytes;
+	b->nr = 0;
+	b->bytes = 0;
+}
+
+static void
+add_trim(struct vcb *vcb, struct trim_batch *b, ULONGLONG off, ULONGLONG len)
+{
+	ULONGLONG	part;
+
+	for (; len && NT_SUCCESS(b->status); off += part, len -= part) {
+		part = min(len, TRIM_MAX);
+		b->in.ranges[b->nr].StartingOffset = off;
+		b->in.ranges[b->nr++].LengthInBytes = part;
+		b->bytes += part;
+		if (b->nr == TRIM_RANGES || b->bytes >= TRIM_MAX)
+			send_trim(vcb, b);
+	}
+}
+
+/*
+ * Apres xc_commit() reussi : prevenir le disque de ce qui vient d'etre rendu et
+ * l'est encore. Dans core_run : personne ne peut reprendre ces blocs entre-temps.
+ */
+void
+trim_freed(struct vcb *vcb)
+{
+	struct xc_range		*list;
+	struct trim_batch	*b;
+	uint64_t		off, len, end;
+	unsigned int		i, nr;
+
+	list = fsd_alloc(XC_MAX_FREED * sizeof(*list) + sizeof(*b));
+	if (!list)
+		return;
+	b = (struct trim_batch *)(list + XC_MAX_FREED);
+	nr = xc_freed(vcb->vol, list);
+	if (vcb->trim_on_delete && !(vcb->flags & VCB_LOST)) {
+		for (i = 0; i < nr; i++) {
+			end = list[i].off + list[i].len;
+			for (off = list[i].off; off < end; off += len) {
+				if (xc_next_free(vcb->vol, &off, &len) || !len || off >= end)
+					break;
+				len = min(len, end - off);
+				add_trim(vcb, b, off, len);
+			}
+		}
+		send_trim(vcb, b);
+		/* un disque qui refuse refusera toujours */
+		if (!NT_SUCCESS(b->status))
+			vcb->trim_on_delete = FALSE;
+	}
+	fsd_free(list);
+}
+
+struct trim_job {
+	struct vcb		*vcb;
+	OPENXFS_TRIM		*arg;
+	struct trim_batch	batch;
+	int			error;
+};
+
+static void
+do_trim_free(void *p)
+{
+	struct trim_job	*job = p;
+	struct vcb	*vcb = job->vcb;
+	uint64_t	off = job->arg->Offset, len;
+	uint64_t	end = job->arg->Length > ~0ULL - off ? ~0ULL : off + job->arg->Length;
+	ULONG		n;
+
+	job->error = -EIO;
+	if (!vcb->vol || !vcb->writable)
+		return;
+	/* ce que le journal du disque croit encore utilise ne doit pas etre efface */
+	vcb->dirty = FALSE;
+	job->error = xc_commit(vcb->vol);
+	/* un nombre borne de parties : ne pas bloquer le volume trop longtemps */
+	for (n = 0; !job->error && NT_SUCCESS(job->batch.status) && off < end; n++) {
+		if (n == TRIM_RANGES || job->batch.total + job->batch.bytes >= TRIM_MAX)
+			break;
+		job->error = xc_next_free(vcb->vol, &off, &len);
+		if (job->error || !len || off >= end) {
+			off = end;
+			break;
+		}
+		len = min(len, min(end - off, TRIM_MAX));
+		if (len >= job->arg->Minimum)
+			add_trim(vcb, &job->batch, off, len);
+		off += len;
+	}
+	send_trim(vcb, &job->batch);
+	job->arg->Offset = off;
+	job->arg->Length = end - off;
+	job->arg->Trimmed = job->batch.total;
+}
+
+static NTSTATUS
+trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
+{
+	struct trim_job	*job;
+	NTSTATUS	status;
+
+	if (sp->Parameters.FileSystemControl.InputBufferLength < sizeof(OPENXFS_TRIM) ||
+	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(OPENXFS_TRIM))
+		return STATUS_BUFFER_TOO_SMALL;
+	if (!vcb->has_trim)
+		return STATUS_NOT_SUPPORTED;
+	job = fsd_alloc(sizeof(*job));
+	if (!job)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	job->vcb = vcb;
+	job->arg = irp->AssociatedIrp.SystemBuffer;
+	status = core_run(do_trim_free, job);
+	if (NT_SUCCESS(status))
+		status = job->error ? core_status(job->error) : job->batch.status;
+	fsd_free(job);
+	if (NT_SUCCESS(status))
+		irp->IoStatus.Information = sizeof(OPENXFS_TRIM);
+	return status;
+}
+
+/* --- Carte du volume et des fichiers --- */
+
+/* Requetes METHOD_NEITHER : pointeurs du programme, dans son contexte. */
+static NTSTATUS
+read_input(PIRP irp, PIO_STACK_LOCATION sp, PVOID out, ULONG len)
+{
+	PVOID	in = sp->Parameters.FileSystemControl.Type3InputBuffer;
+
+	if (sp->Parameters.FileSystemControl.InputBufferLength < len || !in)
+		return STATUS_INVALID_PARAMETER;
+	__try {
+		if (irp->RequestorMode != KernelMode)
+			ProbeForRead(in, len, 1);
+		RtlCopyMemory(out, in, len);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return STATUS_INVALID_USER_BUFFER;
+	}
+	return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+write_output(PIRP irp, const void *data, ULONG len)
+{
+	__try {
+		if (irp->RequestorMode != KernelMode)
+			ProbeForWrite(irp->UserBuffer, len, 1);
+		RtlCopyMemory(irp->UserBuffer, data, len);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return STATUS_INVALID_USER_BUFFER;
+	}
+	irp->IoStatus.Information = len;
+	return STATUS_SUCCESS;
+}
+
+struct bitmap_job {
+	struct vcb	*vcb;
+	ULONGLONG	first, count;		/* blocs */
+	PUCHAR		bits;			/* deja a 1 : occupe */
+	int		error;
+};
+
+static void
+do_bitmap(void *arg)
+{
+	struct bitmap_job	*job = arg;
+	ULONG			bs = job->vcb->info.block_size;
+	uint64_t		off = job->first * bs, len;
+	uint64_t		end = off + job->count * bs;
+	ULONGLONG		b, stop;
+
+	job->error = -EIO;
+	if (!job->vcb->vol)
+		return;
+	for (;; off += len) {
+		job->error = xc_next_free(job->vcb->vol, &off, &len);
+		if (job->error || !len || off >= end)
+			return;
+		stop = min(off + len, end) / bs - job->first;
+		for (b = off / bs - job->first; b < stop;) {
+			if (!(b & 7) && stop - b >= 8) {
+				job->bits[b / 8] = 0;
+				b += 8;
+			} else {
+				job->bits[b / 8] &= ~(1 << (b & 7));
+				b++;
+			}
+		}
+	}
+}
+
+static NTSTATUS
+get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
+{
+	ULONG			max = sp->Parameters.FileSystemControl.OutputBufferLength;
+	ULONG			head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), size;
+	ULONGLONG		total = vcb->info.total_blocks, left;
+	STARTING_LCN_INPUT_BUFFER in;
+	VOLUME_BITMAP_BUFFER	*out;
+	struct bitmap_job	job = { .vcb = vcb };
+	NTSTATUS		status;
+
+	status = read_input(irp, sp, &in, sizeof(in));
+	if (!NT_SUCCESS(status))
+		return status;
+	if (max <= head)
+		return STATUS_BUFFER_TOO_SMALL;
+	if (in.StartingLcn.QuadPart < 0 || (ULONGLONG)in.StartingLcn.QuadPart >= total)
+		return STATUS_INVALID_PARAMETER;
+	job.first = in.StartingLcn.QuadPart & ~7ULL;
+	left = total - job.first;
+	/* au plus 16 Mio a la fois : la suite se demande comme si la place manquait */
+	size = (ULONG)min(min((ULONGLONG)(max - head), 16ULL << 20), (left + 7) / 8);
+	job.count = min((ULONGLONG)size * 8, left);
+	out = fsd_alloc(head + size);
+	if (!out)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	out->StartingLcn.QuadPart = job.first;
+	out->BitmapSize.QuadPart = left;
+	RtlFillMemory(out->Buffer, size, 0xff);
+	job.bits = out->Buffer;
+	status = core_run(do_bitmap, &job);
+	if (NT_SUCCESS(status))
+		status = core_status(job.error);
+	if (NT_SUCCESS(status))
+		status = write_output(irp, out, head + size);
+	fsd_free(out);
+	return NT_SUCCESS(status) && job.count < left ? STATUS_BUFFER_OVERFLOW : status;
+}
+
+static NTSTATUS
+get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
+{
+	ULONG				max = sp->Parameters.FileSystemControl.OutputBufferLength;
+	ULONG				head = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents);
+	ULONG				bs = fcb->vcb->info.block_size, room, i, n = 0;
+	STARTING_VCN_INPUT_BUFFER	in;
+	RETRIEVAL_POINTERS_BUFFER	*out;
+	struct extent			*e;
+	ULONGLONG			from;
+	BOOLEAN				more = FALSE;
+	NTSTATUS			status;
+
+	if (fcb->kind != FCB_FILE)
+		return STATUS_INVALID_PARAMETER;
+	status = read_input(irp, sp, &in, sizeof(in));
+	if (!NT_SUCCESS(status))
+		return status;
+	if (max < sizeof(*out))
+		return STATUS_BUFFER_TOO_SMALL;
+	if (in.StartingVcn.QuadPart < 0 || in.StartingVcn.QuadPart > MAXLONGLONG / bs)
+		return STATUS_INVALID_PARAMETER;
+	status = load_map(fcb);
+	if (!NT_SUCCESS(status))
+		return status;
+	from = in.StartingVcn.QuadPart * bs;
+	room = min((max - head) / sizeof(out->Extents[0]), 65536);
+	out = fsd_alloc(head + room * sizeof(out->Extents[0]));
+	if (!out)
+		return STATUS_INSUFFICIENT_RESOURCES;
+
+	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	if (!fcb->mapped) {
+		status = STATUS_VOLUME_DISMOUNTED;
+	} else {
+		for (i = 0; i < fcb->nr_map; i++) {
+			e = &fcb->map[i];
+			if (e->off + e->len <= from)
+				continue;
+			if (n == room) {
+				more = TRUE;
+				break;
+			}
+			if (!n)
+				out->StartingVcn.QuadPart = e->off / bs;
+			out->Extents[n].NextVcn.QuadPart = (e->off + e->len) / bs;
+			out->Extents[n++].Lcn.QuadPart = e->disk < 0 ? -1 : e->disk / bs;
+		}
+		/* un trou en fin de fichier n'interesse personne */
+		if (!more && n && out->Extents[n - 1].Lcn.QuadPart == -1 && n == 1)
+			n = 0;
+		if (!n)
+			status = STATUS_END_OF_FILE;
+	}
+	ExReleaseResourceLite(&fcb->map_lock);
+	if (NT_SUCCESS(status)) {
+		out->ExtentCount = n;
+		status = write_output(irp, out, head + n * sizeof(out->Extents[0]));
+		if (NT_SUCCESS(status) && more)
+			status = STATUS_BUFFER_OVERFLOW;
+	}
+	fsd_free(out);
+	return status;
+}
+
+/* --- Deplacer --- */
+
+struct move_job {
+	struct fcb	*fcb;
+	ULONGLONG	off, disk;
+	ULONG		len;
+	PUCHAR		copy;			/* COPY_CHUNK octets */
+	NTSTATUS	status;
+};
+
+/*
+ * Copier, puis changer l'emplacement. Une coupure laisse le fichier entier a l'une
+ * des deux places : l'ancienne n'est reprise qu'apres l'ecriture du journal.
+ */
+static void
+do_move(void *arg)
+{
+	struct move_job	*job = arg;
+	struct fcb	*fcb = job->fcb;
+	struct vcb	*vcb = fcb->vcb;
+	uint64_t	at = job->disk, len;
+	struct extent	*e;
+	ULONG		done, part;
+	int		error;
+
+	job->status = STATUS_VOLUME_DISMOUNTED;
+	if (!fcb->ip || !vcb->vol || !vcb->writable)
+		return;
+	for (done = 0; done < job->len; done += part) {
+		e = find_extent(fcb, job->off + done);
+		job->status = STATUS_INVALID_PARAMETER;
+		if (!e || e->disk < 0)
+			return;
+		part = (ULONG)min(e->off + e->len - (job->off + done), job->len - done);
+	}
+	/* la place doit etre libre pour le journal du disque aussi */
+	vcb->dirty = TRUE;
+	error = xc_commit(vcb->vol);
+	if (!error)
+		error = xc_next_free(vcb->vol, &at, &len);
+	if (error) {
+		job->status = core_status(error);
+		return;
+	}
+	job->status = STATUS_ALREADY_COMMITTED;
+	if (at != job->disk || len < job->len)
+		return;
+	job->status = STATUS_IO_DEVICE_ERROR;
+	for (done = 0; done < job->len; done += part) {
+		e = find_extent(fcb, job->off + done);
+		part = (ULONG)min(min(e->off + e->len - (job->off + done),
+				      job->len - done), COPY_CHUNK);
+		if (read_for_core(vcb, job->copy, part, e->disk + (job->off + done - e->off)) ||
+		    write_for_core(vcb, job->copy, part, job->disk + done))
+			return;
+	}
+	error = xc_move(fcb->ip, job->off, job->len, job->disk);
+	job->status = map_load(fcb, fcb->ip, job->off, job->off + job->len);
+	if (!NT_SUCCESS(job->status))
+		fcb->mapped = FALSE;
+	else if (error)
+		job->status = error == -EEXIST ? STATUS_ALREADY_COMMITTED : core_status(error);
+	refresh_stat(fcb);
+	update_free(vcb);
+}
+
+static NTSTATUS
+move_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG disk, ULONGLONG len)
+{
+	struct move_job	job = { .fcb = fcb };
+	NTSTATUS	status = STATUS_SUCCESS;
+
+	job.copy = ExAllocatePoolWithTag(NonPagedPoolNx, COPY_CHUNK, TAG_FSD);
+	if (!job.copy)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	while (len && NT_SUCCESS(status)) {
+		job.off = off;
+		job.disk = disk;
+		job.len = (ULONG)min(len, MOVE_CHUNK);
+		ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
+		if (!fcb->mapped)
+			status = STATUS_VOLUME_DISMOUNTED;
+		else if (fcb->st.shared)
+			status = STATUS_NOT_SUPPORTED;	/* perdrait le partage */
+		else
+			status = core_run(do_move, &job);
+		ExReleaseResourceLite(&fcb->map_lock);
+		if (NT_SUCCESS(status))
+			status = job.status;
+		off += job.len;
+		disk += job.len;
+		len -= job.len;
+	}
+	ExFreePoolWithTag(job.copy, TAG_FSD);
+	return status;
+}
+
+/* Variable du noyau : sans dllimport, l'adresse ne serait jamais remplie. */
+extern POBJECT_TYPE	*__imp_IoFileObjectType;
+
+static NTSTATUS
+move_file(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
+{
+	MOVE_FILE_DATA	*in = irp->AssociatedIrp.SystemBuffer;
+	ULONG		bs = vcb->info.block_size;
+	PFILE_OBJECT	file;
+	struct fcb	*fcb;
+	NTSTATUS	status;
+
+	if (sp->Parameters.FileSystemControl.InputBufferLength < sizeof(*in))
+		return STATUS_INVALID_PARAMETER;
+	if (in->StartingVcn.QuadPart < 0 || in->StartingLcn.QuadPart < 0 || !in->ClusterCount ||
+	    (ULONGLONG)in->StartingVcn.QuadPart > MAXLONGLONG / bs - in->ClusterCount ||
+	    (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.total_blocks)
+		return STATUS_INVALID_PARAMETER;
+	status = ObReferenceObjectByHandle(in->FileHandle, 0, *__imp_IoFileObjectType,
+					   irp->RequestorMode, (PVOID *)&file, NULL);
+	if (!NT_SUCCESS(status))
+		return status;
+	fcb = FCB(file);
+	if (file->Vpb != vcb->vpb || !fcb || fcb->vcb != vcb || fcb->kind != FCB_FILE)
+		status = STATUS_INVALID_PARAMETER;
+	else
+		status = load_map(fcb);
+	if (NT_SUCCESS(status))
+		status = move_blocks(fcb, in->StartingVcn.QuadPart * bs,
+				     in->StartingLcn.QuadPart * bs,
+				     (ULONGLONG)in->ClusterCount * bs);
+	ObDereferenceObject(file);
+	return status;
+}
+
+NTSTATUS
+space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
+{
+	PFILE_OBJECT	file = sp->FileObject;
+	struct fcb	*fcb = FCB(file);
+	ULONG		code = sp->Parameters.FileSystemControl.FsControlCode;
+	NTSTATUS	status = check_volume(vcb);
+
+	if (!NT_SUCCESS(status))
+		return status;
+	if (code == FSCTL_GET_RETRIEVAL_POINTERS)
+		return get_pointers(fcb, irp, sp);
+	if (fcb->kind != FCB_VOLUME)
+		return STATUS_INVALID_PARAMETER;
+	/* Windows ne donne ces acces au volume qu'aux administrateurs */
+	if (!file->ReadAccess && !file->WriteAccess)
+		return STATUS_ACCESS_DENIED;
+	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	/* empeche un demontage pendant le travail, rien d'autre */
+	ExAcquireResourceSharedLite(&vcb->lock, TRUE);
+	if (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED | VCB_LOST))
+		status = STATUS_VOLUME_DISMOUNTED;
+	else if (code == FSCTL_GET_VOLUME_BITMAP)
+		status = get_bitmap(vcb, irp, sp);
+	else if (code == FSCTL_MOVE_FILE)
+		status = move_file(vcb, irp, sp);
+	else
+		status = trim_free(vcb, irp, sp);
+	ExReleaseResourceLite(&vcb->lock);
+	return status;
+}

@@ -223,6 +223,11 @@ NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *got)
 	irp->AssociatedIrp.SystemBuffer = buf;
 	sp->Parameters.FileSystemControl.FsControlCode = code;
 	sp->Parameters.FileSystemControl.OutputBufferLength = len;
+	sp->Parameters.FileSystemControl.InputBufferLength = len;
+	if ((code & 3) == METHOD_NEITHER) {		/* un seul tampon pour les deux */
+		sp->Parameters.FileSystemControl.Type3InputBuffer = buf;
+		irp->UserBuffer = buf;
+	}
 	s = send(o->vpb->DeviceObject, irp);
 	if (got)
 		*got = (ULONG)irp->IoStatus.Information;

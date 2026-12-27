@@ -201,6 +201,32 @@ cancel(
 	xc_disk_drop(j->fd, BBTOB((uint64_t)l->bno), BBTOB(l->len));
 }
 
+/* TRIM n'est qu'un conseil au disque : au-dela de la place prevue, oublier. */
+static void
+remember_free(
+	struct journal		*j,
+	uint64_t		off,
+	uint64_t		len)
+{
+	struct xc_range		*r;
+	unsigned int		i;
+
+	for (i = j->nr_ranges; i > 0; i--) {
+		r = &j->ranges[i - 1];
+		if (r->off + r->len == off) {
+			r->len += len;
+			return;
+		}
+		if (off + len == r->off) {
+			r->off = off;
+			r->len += len;
+			return;
+		}
+	}
+	if (j->nr_ranges < XC_MAX_FREED)
+		j->ranges[j->nr_ranges++] = (struct xc_range){ off, len };
+}
+
 static void
 on_free(
 	struct xfs_mount	*mp,
@@ -214,6 +240,7 @@ on_free(
 	if (!j || !j->on)
 		return;
 	j->freed = true;
+	remember_free(j, BBTOB(bno), BBTOB(len));
 	first = (uint64_t)bno >> HASH_SHIFT;
 	last = (uint64_t)(bno + len - 1) >> HASH_SHIFT;
 	if (first)

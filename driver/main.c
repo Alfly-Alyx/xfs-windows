@@ -131,31 +131,40 @@ do_init(void *arg)
 	*(int *)arg = xc_init();
 }
 
-/* Parametre « ReadOnly » du service, different de 0 : ne jamais rien ecrire. */
-static BOOLEAN
-wants_read_only(PUNICODE_STRING registry)
+/* Valeur DWORD du registre ; 0 si elle manque. */
+static ULONG
+read_setting(ULONG root, PCWSTR path, PCWSTR key, PCWSTR value)
 {
 	RTL_QUERY_REGISTRY_TABLE	table[3];
-	ULONG				value = 0, none = 0;
-	PWCHAR				path;
-	NTSTATUS			status;
+	ULONG				result = 0, none = 0;
 
-	path = fsd_alloc(registry->Length + sizeof(WCHAR));
-	if (!path)
-		return FALSE;
-	RtlCopyMemory(path, registry->Buffer, registry->Length);
 	RtlZeroMemory(table, sizeof(table));
 	table[0].Flags = RTL_QUERY_REGISTRY_SUBKEY;
-	table[0].Name = (PWCHAR)L"Parameters";
+	table[0].Name = (PWCHAR)key;
 	table[1].Flags = RTL_QUERY_REGISTRY_DIRECT | 0x100;	/* TYPECHECK */
-	table[1].Name = (PWCHAR)L"ReadOnly";
-	table[1].EntryContext = &value;
+	table[1].Name = (PWCHAR)value;
+	table[1].EntryContext = &result;
 	table[1].DefaultType = REG_DWORD << 24 | REG_DWORD;
 	table[1].DefaultData = &none;
 	table[1].DefaultLength = sizeof(none);
-	status = RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, path, table, NULL, NULL);
-	fsd_free(path);
-	return NT_SUCCESS(status) && value;
+	return NT_SUCCESS(RtlQueryRegistryValues(root, path, table, NULL, NULL)) ? result : 0;
+}
+
+static void
+read_settings(PUNICODE_STRING registry)
+{
+	PWCHAR	path = fsd_alloc(registry->Length + sizeof(WCHAR));
+
+	/* 1 : ne jamais rien ecrire */
+	if (path) {
+		RtlCopyMemory(path, registry->Buffer, registry->Length);
+		global.read_only = !!read_setting(RTL_REGISTRY_ABSOLUTE, path, L"Parameters",
+						  L"ReadOnly");
+		fsd_free(path);
+	}
+	/* « fsutil behavior set DisableDeleteNotify 1 » */
+	global.no_trim = !!read_setting(RTL_REGISTRY_CONTROL, L"", L"FileSystem",
+					L"DisableDeleteNotification");
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry);
@@ -168,7 +177,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	int		i, error = 0;
 
 	global.driver = driver;
-	global.read_only = wants_read_only(registry);
+	read_settings(registry);
 	InitializeListHead(&global.vcbs);
 	InitializeListHead(&global.closes);
 	ExInitializeFastMutex(&global.closes_lock);

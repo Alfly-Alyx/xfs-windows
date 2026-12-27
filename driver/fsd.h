@@ -132,6 +132,7 @@ struct vcb {				/* extension du peripherique de volume */
 	struct xc_info	info;
 	NTSTATUS	bad;			/* volume XFS illisible */
 	BOOLEAN		writable;
+	BOOLEAN		has_trim, trim_on_delete;
 	BOOLEAN		dirty;			/* modifications a journaliser */
 	volatile LONG64	reserved;		/* blocs promis aux parties DELAYED */
 	PVOID		super;			/* premier secteur, pour verifier */
@@ -151,6 +152,7 @@ struct global {
 	FAST_MUTEX	closes_lock;
 	KEVENT		wake;
 	BOOLEAN		read_only;
+	BOOLEAN		no_trim;		/* reglage de Windows, commun a NTFS */
 };
 extern struct global global;
 
@@ -271,6 +273,13 @@ void	dismount(struct vcb *vcb);		/* vcb->lock exclusif */
 BOOLEAN	try_delete_vcb(struct vcb *vcb, LONG busy);
 void	unlock_volume(struct vcb *vcb);
 void	finish_close(struct ccb *ccb);		/* create.c, vcb->lock exclusif */
+
+NTSTATUS load_map(struct fcb *fcb);		/* create.c */
+
+/* space.c */
+BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
+void	trim_freed(struct vcb *vcb);		/* dans core_run */
+NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
 /* automount.c */
 void	automount_start(void);

@@ -829,6 +829,8 @@ do_commit(void *arg)
 		return;
 	job->vcb->dirty = FALSE;
 	job->error = xc_commit(job->vcb->vol);
+	if (!job->error)
+		trim_freed(job->vcb);
 }
 
 /* Journaliser ce que le coeur a modifie ; to_disk : et que le disque l'ait garde. */

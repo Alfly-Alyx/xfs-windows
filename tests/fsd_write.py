@@ -120,7 +120,7 @@ class Model:
         elif op == "attr":
             f = self.f[t[a[0]]]
             f[1], f[2] = int(a[1], 16), self.line
-        elif op in ("hash", "sync", "commit", "remount", "lock"):
+        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim"):
             return []
         return a[:1]
 
@@ -221,12 +221,19 @@ def make_ops(seed, count, sector):
             out("hash", r.choice(files))
         elif k < .96:
             out("sync", r.choice(rw))
+        elif k < .972:
+            out("move", r.choice(files))
+        elif k < .974:
+            out("trim", r.choice((0, 0, 100000)))
         elif k < .985:
             out("commit")
         elif k < .993:
             out("remount")
         else:
             out("lock")
+        if r.random() < .08:
+            big = sorted((p for p in m.t if isinstance(m.t[p], int)), key=lambda p: -len(m.f[m.t[p]][0]))
+            out("move", r.choice(big[:12]))
         if r.random() < .01:        # rafale dans un seul dossier, puis nettoyage
             d = r.choice([""] + [d for d in dirs if m.t.get(d) == DIR])
             made = []

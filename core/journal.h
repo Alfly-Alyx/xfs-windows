@@ -12,6 +12,8 @@
  * operations differees de libxfs etant finies avant la fin du lot, le journal
  * n'a pas besoin de leurs intentions (EFI, RUI...).
  */
+#include "xfs_core.h"
+
 struct logged;
 
 struct journal {
@@ -26,6 +28,9 @@ struct journal {
 	struct logged	**table;	/* tampons presents dans le journal actif */
 	bool		freed;		/* le lot en cours rend des blocs */
 	bool		fresh;		/* il en donne, deja remplis par l'appelant */
+	/* rendus depuis le dernier xc_freed(), au mieux ; pour TRIM */
+	struct xc_range	ranges[XC_MAX_FREED];
+	unsigned int	nr_ranges;
 	uint32_t	nr_dirty;	/* a journaliser dans ce lot */
 	uint64_t	dirty_bytes;
 	struct xfs_buf_log_item	item;	/* donne le LSN aux tampons */

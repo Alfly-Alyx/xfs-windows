@@ -19,7 +19,7 @@ struct disk {
 	BOOLEAN		writable, hotplug;
 	LONG		refs;
 	ULONG		reads, writes;
-	uint64_t	written;
+	uint64_t	written, trimmed;
 };
 
 extern struct disk	disk;

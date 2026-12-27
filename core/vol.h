@@ -31,4 +31,14 @@ int xc_kill_vol(struct xc_vol *vol);
 /* change.c : compteurs exacts dans le superbloc, avant une fin propre */
 int xc_log_counters(struct xc_vol *vol);
 
+/* Fonctions publiques qui modifient le volume. */
+#define CHANGE(vol, call) \
+	(!(vol)->journal.on ? ((vol)->dead ? -EIO : -EROFS) : GUARD(vol, call))
+
+/* Fin d'une operation (change.c). dirty : une erreur condamne le volume. */
+int xc_op_done(struct xc_vol *vol, bool dirty, int error);
+int xc_op_cancel(struct xc_vol *vol, struct xfs_trans *tp, int error);
+/* Peut journaliser le lot, s'il est gros. */
+int xc_op_finish(struct xc_vol *vol);
+
 #endif

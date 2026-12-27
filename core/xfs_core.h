@@ -174,4 +174,26 @@ int xc_getxattr(struct xc_inode *ip, const char *name, void *buf,
 int xc_setxattr(struct xc_inode *ip, const char *name, const void *buf,
 		unsigned int len);
 
+/* --- Espace libre et deplacements --- */
+
+/* Premiere partie libre a partir de *off (octets du volume) ; *len nul : aucune. */
+int xc_next_free(struct xc_vol *vol, uint64_t *off, uint64_t *len);
+
+/*
+ * Mettre cette partie du fichier, d'un seul tenant, a la position disk du volume.
+ * Ces blocs doivent etre libres depuis un lot deja journalise, et l'appelant y a
+ * copie le contenu. Trou ou blocs reserves : XC_INVALID ; place prise : XC_EXISTS.
+ */
+int xc_move(struct xc_inode *ip, uint64_t off, uint64_t len, uint64_t disk);
+
+struct xc_range {
+	uint64_t	off, len;
+};
+#define XC_MAX_FREED	256
+/*
+ * Parties rendues depuis le dernier appel ; list a XC_MAX_FREED places. Elles ont
+ * pu etre reprises, et ne sont libres sur le disque qu'apres xc_commit().
+ */
+unsigned int xc_freed(struct xc_vol *vol, struct xc_range *list);
+
 #endif

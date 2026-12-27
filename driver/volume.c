@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Volume : montage, verification, verrouillage, demontage, retrait du disque. */
 #include "fsd.h"
+#include "openxfs_ioctl.h"
 
 NTSTATUS
 init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
@@ -259,6 +260,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->writable = can_write(vcb, super);
 	if (can_vanish(vcb))
 		vcb->flags |= VCB_HOTPLUG;
+	vcb->has_trim = disk_has_trim(target);
+	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
 	status = init_fcb(&vcb->volume, vcb, FCB_VOLUME);
 	if (NT_SUCCESS(status) && !vcb->spare_vpb)
@@ -617,6 +620,11 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return change_reparse(vcb, irp, sp, TRUE);
 	case FSCTL_DELETE_REPARSE_POINT:
 		return change_reparse(vcb, irp, sp, FALSE);
+	case FSCTL_GET_VOLUME_BITMAP:
+	case FSCTL_GET_RETRIEVAL_POINTERS:
+	case FSCTL_MOVE_FILE:
+	case FSCTL_OPENXFS_TRIM:
+		return space_fsctl(vcb, irp, sp);
 	case FSCTL_SET_SPARSE:
 		/* un fichier XFS peut toujours avoir des trous */
 		return !vcb->writable ? STATUS_MEDIA_WRITE_PROTECTED :

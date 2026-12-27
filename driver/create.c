@@ -152,18 +152,25 @@ do_map(void *arg)
 	struct map_job	*job = arg;
 	struct fcb	*fcb = job->fcb;
 
+	job->status = STATUS_VOLUME_DISMOUNTED;
+	if (!fcb->ip)
+		return;
 	job->status = map_load(fcb, fcb->ip, 0,
 			       ROUND_UP(fcb->disk_size, fcb->vcb->info.block_size));
 }
 
-/* Emplacement de tous les blocs du fichier. */
-static NTSTATUS
+/* Emplacement de tous les blocs du fichier, s'il n'est pas deja connu. */
+NTSTATUS
 load_map(struct fcb *fcb)
 {
 	struct map_job	job = { fcb, STATUS_SUCCESS };
 	NTSTATUS	status;
 
 	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
+	if (fcb->mapped) {
+		ExReleaseResourceLite(&fcb->map_lock);
+		return STATUS_SUCCESS;
+	}
 	status = core_run(do_map, &job);
 	if (NT_SUCCESS(status))
 		status = job.status;
