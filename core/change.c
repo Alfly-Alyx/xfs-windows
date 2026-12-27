@@ -467,6 +467,247 @@ do_truncate(
 	return error ? error : finish(vol);
 }
 
+/* xfs_symlink_write_target() de Linux */
+static int
+write_target(
+	struct xfs_trans	*tp,
+	struct xfs_inode	*ip,
+	const char		*target,
+	int			len,
+	uint			res)
+{
+	struct xfs_mount	*mp = tp->t_mountp;
+	struct xfs_bmbt_irec	map[XFS_SYMLINK_MAPS];
+	struct xfs_buf		*bp;
+	char			*to;
+	int			nr = XFS_SYMLINK_MAPS, i, offset = 0, n, error;
+
+	ip->i_disk_size = len;
+	if (len <= xfs_inode_data_fork_size(ip)) {
+		libxfs_init_local_fork(ip, XFS_DATA_FORK, target, len);
+		ip->i_df.if_format = XFS_DINODE_FMT_LOCAL;
+		libxfs_trans_log_inode(tp, ip, XFS_ILOG_DDATA | XFS_ILOG_CORE);
+		return 0;
+	}
+	error = libxfs_bmapi_write(tp, ip, 0, libxfs_symlink_blocks(mp, len),
+			XFS_BMAPI_METADATA, res, map, &nr);
+	if (error)
+		return error;
+	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
+	for (i = 0; i < nr && len; i++) {
+		n = XFS_FSB_TO_B(mp, map[i].br_blockcount);
+		error = libxfs_trans_get_buf(tp, mp->m_ddev_targp,
+				XFS_FSB_TO_DADDR(mp, map[i].br_startblock),
+				BTOBB(n), 0, &bp);
+		if (error)
+			return error;
+		bp->b_ops = &xfs_symlink_buf_ops;
+		n = min(XFS_SYMLINK_BUF_SPACE(mp, n), len);
+		to = bp->b_addr;
+		to += xfs_symlink_hdr_set(mp, ip->i_ino, offset, n, bp);
+		memcpy(to, target + offset, n);
+		libxfs_trans_log_buf(tp, bp, 0,
+				(to + n - 1) - (char *)bp->b_addr);
+		offset += n;
+		len -= n;
+	}
+	return len ? -ENOSPC : 0;
+}
+
+static NOINLINE int
+do_symlink(
+	struct xc_inode		*xdir,
+	const char		*str,
+	unsigned int		len,
+	const char		*target,
+	const struct xc_owner	*owner,
+	struct xc_inode		**ipp)
+{
+	struct xfs_inode	*dp = XI(xdir), *ip = NULL;
+	struct xfs_mount	*mp = dp->i_mount;
+	struct xc_vol		*vol = VOL(xdir);
+	struct xfs_name		name = NAME(str, len, XFS_DIR3_FT_SYMLINK);
+	struct cred		cr = { owner->uid, owner->gid, 0 };
+	struct fsxattr		fsx = { 0 };
+	size_t			size = strlen(target);
+	struct xfs_trans	*tp;
+	uint			res;
+	int			error;
+
+	if (!size || size >= XFS_SYMLINK_MAXLEN)
+		return -EINVAL;
+	res = XFS_SYMLINK_SPACE_RES(mp, len, libxfs_symlink_blocks(mp, size));
+	error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_symlink, res, 0, 0, &tp);
+	if (error)
+		return error;
+	error = libxfs_dir_ialloc(&tp, dp, S_IFLNK | 0777, 1, 0, &cr, &fsx, &ip);
+	if (error)
+		return cancel(vol, tp, error);
+	libxfs_trans_ijoin(tp, dp, 0);
+	error = write_target(tp, ip, target, size, res);
+	if (!error)
+		error = libxfs_dir_createname(tp, dp, &name, ip->i_ino, res);
+	if (error)
+		return cancel(vol, tp, error);
+	libxfs_trans_ichgtime(tp, dp, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
+	libxfs_trans_log_inode(tp, dp, XFS_ILOG_CORE);
+	error = done(vol, true, libxfs_trans_commit(tp));
+	if (!error)
+		error = finish(vol);
+	if (!error)
+		*ipp = (struct xc_inode *)ip;
+	return error;
+}
+
+static NOINLINE int
+do_link(
+	struct xc_inode		*xip,
+	struct xc_inode		*xdir,
+	const char		*str,
+	unsigned int		len)
+{
+	struct xfs_inode	*dp = XI(xdir), *ip = XI(xip);
+	struct xfs_mount	*mp = dp->i_mount;
+	struct xc_vol		*vol = VOL(xdir);
+	struct xfs_name		name = NAME(str, len, ftype_of(ip));
+	struct xfs_trans	*tp;
+	uint			res = XFS_LINK_SPACE_RES(mp, len);
+	int			error;
+
+	if (S_ISDIR(VFS_I(ip)->i_mode))
+		return -EPERM;
+	if (VFS_I(ip)->i_nlink >= XFS_MAXLINK)
+		return -EMLINK;
+	error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_link, res, 0, 0, &tp);
+	if (error)
+		return error;
+	libxfs_trans_ijoin(tp, dp, 0);
+	libxfs_trans_ijoin(tp, ip, 0);
+	error = libxfs_dir_createname(tp, dp, &name, ip->i_ino, res);
+	if (error)
+		return cancel(vol, tp, error);
+	libxfs_trans_ichgtime(tp, dp, XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG);
+	libxfs_trans_log_inode(tp, dp, XFS_ILOG_CORE);
+	libxfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_CHG);
+	bump_link(tp, ip);
+	error = done(vol, true, libxfs_trans_commit(tp));
+	return error ? error : finish(vol);
+}
+
+static void
+set_time(
+	struct timespec64	*to,
+	const struct xc_time	*from)
+{
+	to->tv_sec = from->sec;
+	to->tv_nsec = from->nsec;
+}
+
+static NOINLINE int
+do_setattr(
+	struct xc_inode		*xip,
+	const struct xc_stat	*st,
+	unsigned int		what)
+{
+	struct xfs_inode	*ip = XI(xip);
+	struct xfs_mount	*mp = ip->i_mount;
+	struct inode		*inode = VFS_I(ip);
+	struct xc_vol		*vol = VOL(xip);
+	struct timespec64	t;
+	struct xfs_trans	*tp;
+	int			error;
+
+	error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_ichange, 0, 0, 0, &tp);
+	if (error)
+		return error;
+	libxfs_trans_ijoin(tp, ip, 0);
+	libxfs_trans_ichgtime(tp, ip, XFS_ICHGTIME_CHG);
+	if (what & XC_SET_MODE)
+		inode->i_mode = (inode->i_mode & S_IFMT) | (st->mode & 07777);
+	if (what & XC_SET_ATIME)
+		set_time(&inode->i_atime, &st->atime);
+	if (what & XC_SET_MTIME)
+		set_time(&inode->i_mtime, &st->mtime);
+	if (what & XC_SET_CTIME) {
+		set_time(&t, &st->ctime);
+		inode_set_ctime_to_ts(inode, t);
+	}
+	if ((what & XC_SET_CRTIME) && xfs_has_v3inodes(mp))
+		set_time(&ip->i_crtime, &st->crtime);
+	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
+	error = done(vol, true, libxfs_trans_commit(tp));
+	return error ? error : finish(vol);
+}
+
+static NOINLINE int
+do_refresh(
+	struct xc_inode		*xip)
+{
+	struct xfs_inode	*ip = XI(xip), *now;
+	struct xfs_inode	old;
+	int			error;
+
+	error = libxfs_iget(ip->i_mount, NULL, ip->i_ino, 0, &now);
+	if (error)
+		return error;
+	/* echanger les contenus : l'appelant garde son pointeur */
+	old = *ip;
+	*ip = *now;
+	*now = old;
+	libxfs_irele(now);
+	return 0;
+}
+
+/* Attributs etendus de l'espace « user » */
+static NOINLINE int
+do_getxattr(
+	struct xc_inode		*xip,
+	const char		*name,
+	void			*buf,
+	unsigned int		*len)
+{
+	struct xfs_inode	*ip = XI(xip);
+	struct xfs_da_args	args = {
+		.dp		= ip,
+		.geo		= ip->i_mount->m_attr_geo,
+		.whichfork	= XFS_ATTR_FORK,
+		.name		= (const unsigned char *)name,
+		.namelen	= strlen(name),
+		.value		= buf,
+		.valuelen	= *len,
+	};
+	int			error = libxfs_attr_get(&args);
+
+	*len = args.valuelen;
+	return error == -ENOATTR ? -ENOENT : error;
+}
+
+static NOINLINE int
+do_setxattr(
+	struct xc_inode		*xip,
+	const char		*name,
+	const void		*buf,
+	unsigned int		len)
+{
+	struct xfs_inode	*ip = XI(xip);
+	struct xc_vol		*vol = VOL(xip);
+	struct xfs_da_args	args = {
+		.dp		= ip,
+		.geo		= ip->i_mount->m_attr_geo,
+		.whichfork	= XFS_ATTR_FORK,
+		.name		= (const unsigned char *)name,
+		.namelen	= strlen(name),
+		.value		= (void *)buf,
+		.valuelen	= len,
+	};
+	int			error = libxfs_attr_set(&args);
+
+	if (error == -ENOATTR)
+		return -ENOENT;
+	error = done(vol, true, error);
+	return error ? error : finish(vol);
+}
+
 /* --- Fonctions publiques --- */
 
 #define CHANGE(vol, call) \
@@ -534,4 +775,62 @@ xc_truncate(
 	uint64_t		size)
 {
 	return CHANGE(VOL(ip), do_truncate(ip, size));
+}
+
+int
+xc_symlink(
+	struct xc_inode		*dir,
+	const char		*name,
+	unsigned int		len,
+	const char		*target,
+	const struct xc_owner	*owner,
+	struct xc_inode		**ipp)
+{
+	return CHANGE(VOL(dir), do_symlink(dir, name, len, target, owner, ipp));
+}
+
+int
+xc_link(
+	struct xc_inode		*ip,
+	struct xc_inode		*dir,
+	const char		*name,
+	unsigned int		len)
+{
+	return CHANGE(VOL(dir), do_link(ip, dir, name, len));
+}
+
+int
+xc_setattr(
+	struct xc_inode		*ip,
+	const struct xc_stat	*st,
+	unsigned int		what)
+{
+	return CHANGE(VOL(ip), do_setattr(ip, st, what));
+}
+
+int
+xc_refresh(
+	struct xc_inode		*ip)
+{
+	return GUARD(VOL(ip), do_refresh(ip));
+}
+
+int
+xc_getxattr(
+	struct xc_inode		*ip,
+	const char		*name,
+	void			*buf,
+	unsigned int		*len)
+{
+	return GUARD(VOL(ip), do_getxattr(ip, name, buf, len));
+}
+
+int
+xc_setxattr(
+	struct xc_inode		*ip,
+	const char		*name,
+	const void		*buf,
+	unsigned int		len)
+{
+	return CHANGE(VOL(ip), do_setxattr(ip, name, buf, len));
 }

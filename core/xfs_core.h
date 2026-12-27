@@ -140,4 +140,30 @@ int xc_rename(struct xc_inode *from, const char *name, unsigned int len,
 int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len);
 int xc_truncate(struct xc_inode *ip, uint64_t size);
 
+int xc_symlink(struct xc_inode *dir, const char *name, unsigned int len,
+		const char *target, const struct xc_owner *owner,
+		struct xc_inode **ipp);
+/* Un nom de plus pour un fichier ou un lien. */
+int xc_link(struct xc_inode *ip, struct xc_inode *dir, const char *name,
+		unsigned int len);
+
+#define XC_SET_MODE	1	/* droits seulement */
+#define XC_SET_ATIME	2
+#define XC_SET_MTIME	4
+#define XC_SET_CTIME	8
+#define XC_SET_CRTIME	16
+int xc_setattr(struct xc_inode *ip, const struct xc_stat *st, unsigned int what);
+
+/*
+ * xc_iget() rend chaque fois une copie. Apres une modification faite par une
+ * autre copie du meme inode, relire celle-ci avant de s'en servir.
+ */
+int xc_refresh(struct xc_inode *ip);
+
+/* Attributs etendus « user. » ; *len : place, puis taille. buf NULL : retirer. */
+int xc_getxattr(struct xc_inode *ip, const char *name, void *buf,
+		unsigned int *len);
+int xc_setxattr(struct xc_inode *ip, const char *name, const void *buf,
+		unsigned int len);
+
 #endif

@@ -173,6 +173,29 @@ int main(int argc, char **argv)
 			to = parent(b, &name2, line);
 			error = xc_rename(dir, name, (unsigned int)strlen(name),
 					  to, name2, (unsigned int)strlen(name2));
+		} else if (!strcmp(op, "link") && n == 3) {
+			ip = get(a, line);
+			to = parent(b, &name2, line);
+			error = xc_link(ip, to, name2, (unsigned int)strlen(name2));
+		} else if (!strcmp(op, "symlink") && n == 3) {
+			to = parent(b, &name2, line);
+			error = xc_symlink(to, name2, (unsigned int)strlen(name2), a, &owner, &ip);
+		} else if (!strcmp(op, "chmod") && sscanf(text, "%*s %*s %o", &seed) == 1) {
+			struct xc_stat	st = { .mode = seed, .mtime = { seed * 1000000LL, 7 } };
+
+			ip = get(a, line);
+			error = xc_setattr(ip, &st, XC_SET_MODE | XC_SET_MTIME);
+		} else if (!strcmp(op, "xattr") && n == 3) {
+			unsigned int	len = sizeof(data);
+
+			ip = get(a, line);
+			error = xc_setxattr(ip, "essai", b, (unsigned int)strlen(b));
+			if (!error)
+				error = xc_getxattr(ip, "essai", data, &len);
+			if (!error && (len != strlen(b) || memcmp(data, b, len)))
+				error = -1;
+			if (!error)
+				error = xc_refresh(ip);
 		} else if (!strcmp(op, "write") &&
 			   sscanf(text, "%*s %*s %llu %llu %u", &x, &y, &seed) == 3) {
 			ip = get(a, line);

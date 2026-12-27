@@ -14,91 +14,129 @@ trouver. --nous : faire rejouer d'abord par core/, coupe lui aussi une fois sur 
 import hashlib
 import os
 import random
+import stat
 import struct
 import subprocess
 import sys
 
 
 def make_ops(seed, count, bs):
+    """Le modele suit chaque operation : elles sont donc toujours permises."""
     r = random.Random(seed)
-    dirs, files, n = [""], {}, 0
+    m, n = Model(), 0
 
     def path():
         nonlocal n
         n += 1
-        d = r.choice(dirs)
+        d = r.choice([""] + [p for p, v in m.t.items() if v == DIR])
         return (d + "/" if d else "") + f"f{n}" + "x" * r.choice((0, 0, 3, 40, 200))
+
+    def out(*a):
+        line = " ".join(map(str, a))
+        print(line)
+        m.apply(line)
 
     for i in range(count):
         k = r.random()
-        if k < .30 or not files:
-            p = path()
-            files[p] = 0
-            print("create", p)
-        elif k < .36 and len(dirs) < 40:
-            p = path()
-            dirs.append(p)
-            print("mkdir", p)
-        elif k < .66:
-            p = r.choice(list(files))
-            start = files[p] + r.choice((0, 0, 0, 1, 7)) * bs
-            size = r.choice((1, 100, bs, 3 * bs + 5, 20 * bs, 90 * bs))
-            print("write", p, start, size, r.randrange(256))
-            files[p] = (start + size + bs - 1) // bs * bs
-        elif k < .72:
-            p = r.choice(list(files))
-            files[p] = r.randrange(files[p] // bs + 1) * bs
-            print("truncate", p, files[p])
-        elif k < .86:
-            p = r.choice(list(files))
-            del files[p]
-            print("rm", p)
-        elif k < .93:
-            p = r.choice(list(files))
-            q = r.choice(list(files)) if r.random() < .3 else path()
-            size = files.pop(p)
-            files[q] = size
-            print("mv", p, q)
-        elif k < .95:
-            free = [d for d in dirs[1:] if not any(x.startswith(d + "/") for x in list(files) + dirs)]
+        files = [p for p, v in m.t.items() if isinstance(v, int)]
+        names = [p for p, v in m.t.items() if v != DIR]
+        dirs = [p for p, v in m.t.items() if v == DIR]
+        if k < .24 or len(files) < 3:
+            out("create", path())
+        elif k < .30 and len(dirs) < 40:
+            out("mkdir", path())
+        elif k < .56:
+            p = r.choice(files)
+            size = (m.f[m.t[p]][0] + bs - 1) // bs * bs
+            out("write", p, size + r.choice((0, 0, 0, 1, 7)) * bs,
+                r.choice((1, 100, bs, 3 * bs + 5, 20 * bs, 90 * bs)), r.randrange(256))
+        elif k < .62:
+            p = r.choice(files)
+            out("truncate", p, r.randrange(m.f[m.t[p]][0] // bs + 1) * bs)
+        elif k < .74:
+            out("rm", r.choice(names))
+        elif k < .81:
+            p, q = r.choice(names), r.choice(names) if r.random() < .3 else path()
+            if m.t[p] != m.t[q] if q in m.t else True:
+                out("mv", p, q)
+        elif k < .84 and dirs:
+            p, q = r.choice(dirs), path()
+            if not q.startswith(p + "/"):
+                out("mv", p, q)
+        elif k < .87:
+            out("link", r.choice(files), path())
+        elif k < .90:
+            out("symlink", r.choice(("a", "../b/c", "/d" * 60, "e/" * r.randrange(100, 500))), path())
+        elif k < .92:
+            out("chmod", r.choice(files), oct(r.randrange(0o1000))[2:])
+        elif k < .94:
+            out("xattr", r.choice(files + dirs or files), "v" * r.choice((1, 60, 400, 3000)))
+        elif k < .96:
+            free = [d for d in dirs if not any(x.startswith(d + "/") for x in m.t)]
             if free:
-                d = r.choice(free)
-                dirs.remove(d)
-                print("rm", d)
+                out("rm", r.choice(free))
         else:
-            print("commit")
+            out("commit")
         if r.random() < .02:       # rafale dans un seul dossier
-            d = r.choice(dirs)
+            d = r.choice([""] + dirs)
             for j in range(r.choice((30, 300))):
                 n += 1
-                p = (d + "/" if d else "") + f"serie-{n}"
-                files[p] = 0
-                print("create", p)
+                out("create", (d + "/" if d and m.t.get(d) == DIR else "") + f"serie-{n}")
     print("commit")
 
 
+DIR = "dossier"
+
+
 class Model:
-    def __init__(self):
-        self.t = {}                 # chemin : None (dossier) ou (taille, morceaux)
+    def __init__(self, other=None):
+        self.t = dict(other.t) if other else {}     # chemin : DIR, ("lien", cible) ou numero
+        self.f = dict(other.f) if other else {}     # numero : (taille, morceaux, droits, attribut)
+        self.x = dict(other.x) if other else {}     # dossier : attribut
+        self.n = other.n if other else 0
+
+    def drop(self, p):
+        v = self.t.pop(p)
+        self.x.pop(p, None)
+        if isinstance(v, int) and v not in self.t.values():
+            del self.f[v]
 
     def apply(self, line):
         op, *a = line.split()
         t = self.t
         if op == "mkdir":
-            t[a[0]] = None
+            t[a[0]] = DIR
         elif op == "create":
-            t[a[0]] = (0, ())
+            self.n += 1
+            t[a[0]] = self.n
+            self.f[self.n] = (0, (), 0o644, "")
+        elif op == "symlink":
+            t[a[1]] = ("lien", a[0])
+        elif op == "link":
+            t[a[1]] = t[a[0]]
         elif op == "rm":
-            del t[a[0]]
+            self.drop(a[0])
         elif op == "mv":
-            if a[0] != a[1]:
-                t[a[1]] = t.pop(a[0])
-        elif op == "write":
-            off, size, seed = map(int, a[1:])
-            t[a[0]] = (off + size, t[a[0]][1] + ((off, size, seed),))
-        elif op == "truncate":
-            size = int(a[1])
-            t[a[0]] = (size, tuple((o, min(n, size - o), s) for o, n, s in t[a[0]][1] if o < size))
+            if a[1] in t:
+                self.drop(a[1])
+            for d in (t, self.x):
+                for p in [p for p in d if p == a[0] or p.startswith(a[0] + "/")]:
+                    d[a[1] + p[len(a[0]):]] = d.pop(p)
+        elif op == "xattr" and t[a[0]] == DIR:
+            self.x[a[0]] = a[1]
+        elif op != "commit":
+            size, parts, mode, attr = self.f[t[a[0]]]
+            if op == "write":
+                off, n, seed = map(int, a[1:])
+                size, parts = off + n, parts + ((off, n, seed),)
+            elif op == "truncate":
+                size = int(a[1])
+                parts = tuple((o, min(n, size - o), s) for o, n, s in parts if o < size)
+            elif op == "chmod":
+                mode = int(a[1], 8)
+            elif op == "xattr":
+                attr = a[1]
+            self.f[t[a[0]]] = (size, parts, mode, attr)
 
     @staticmethod
     def digest(v, cache={}):
@@ -110,23 +148,51 @@ class Model:
         return cache[v]
 
     def same(self, tree):
+        """tree : read_tree() ; les fichiers y ont leur numero d'inode."""
         if tree.keys() != self.t.keys():
             return False
-        return all((v is None) == (tree[p] is None) and (v is None or v[0] == tree[p][0]) for p, v in self.t.items()) and \
-            all(v is None or self.digest(v) == tree[p][1] for p, v in self.t.items())
+        inos = {}
+        links = {}
+        for p, v in self.t.items():
+            links[v] = links.get(v, 0) + 1
+        for p, v in self.t.items():
+            w = tree[p]
+            if v == DIR:
+                if w != (DIR, self.x.get(p, "")):
+                    return False
+            elif not isinstance(v, int):
+                if w != v:
+                    return False
+            else:
+                f = self.f[v]
+                if len(w) != 6 or w[1:3] != (links[v], f[0]) or w[4:] != f[2:] or inos.setdefault(v, w[0]) != w[0]:
+                    return False
+        return all(self.digest(self.f[v][:2]) == tree[p][3] for p, v in self.t.items() if isinstance(v, int))
 
 
 def read_tree(top):
     res = {}
+
+    def attr(p):
+        try:
+            return os.getxattr(p, "user.essai", follow_symlinks=False).decode()
+        except OSError:
+            return ""
+
     for d, ds, fs in os.walk(top):
         rel = os.path.relpath(d, top)
         rel = "" if rel == "." else rel + "/"
-        for x in ds:
-            res[rel + x] = None
-        for x in fs:
-            with open(os.path.join(d, x), "rb") as f:
-                b = f.read()
-            res[rel + x] = (len(b), hashlib.sha1(b).digest())
+        for x in ds + fs:
+            p = os.path.join(d, x)
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                res[rel + x] = ("lien", os.readlink(p))
+            elif stat.S_ISDIR(st.st_mode):
+                res[rel + x] = (DIR, attr(p))
+            else:
+                with open(p, "rb") as f:
+                    b = f.read()
+                res[rel + x] = (st.st_ino, st.st_nlink, len(b), hashlib.sha1(b).digest(), st.st_mode & 0o7777, attr(p))
     return res
 
 
@@ -210,8 +276,7 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
         while applied < low:
             model.apply(ops[applied])
             applied += 1
-        m, at, found = Model(), low, None
-        m.t = dict(model.t)
+        m, at, found = Model(model), low, None
         while True:
             if m.same(tree):
                 found = at
