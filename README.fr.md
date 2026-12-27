@@ -168,4 +168,13 @@ Ce projet est open source. Vous pouvez le reprendre, le modifier et le partager.
 proposez vos changements ici, par une issue ou une pull request, pour que tout le monde en
 profite.
 
-Licence : GPL-2.0 (voir `LICENSE`).
+## Licence et auteurs
+
+GPL-2.0 (voir `LICENSE`). Copyright (c) 2026 XFS for Windows contributors, pour le code écrit
+pour ce projet.
+
+Le reste vient des auteurs de XFS pour Linux (noyau et xfsprogs), qui gardent leurs droits :
+Silicon Graphics, Inc. ; Red Hat, Inc. ; Oracle ; Christoph Hellwig ; Dave Chinner ; Christoph
+Lameter ; Barry Naujok ; Momchil Velikov ; Jie Liu ; Deepa Dinamani ; NetApp, Inc. ; Intel
+Corporation ; Google LLC. `inih` est de Ben Hoyt. La mention de chaque fichier source fait
+foi.

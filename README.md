@@ -163,4 +163,13 @@ These tests do not replace a trial on Windows 10 or 11.
 This project is open source. You may reuse it, change it and share it. If possible, propose
 your changes here, with an issue or a pull request, so that everyone benefits from them.
 
-License: GPL-2.0 (see `LICENSE`).
+## License and authors
+
+GPL-2.0 (see `LICENSE`). Copyright (c) 2026 XFS for Windows contributors, for the code written
+for this project.
+
+The rest comes from the authors of XFS for Linux (kernel and xfsprogs), who keep their
+copyright: Silicon Graphics, Inc.; Red Hat, Inc.; Oracle; Christoph Hellwig; Dave Chinner;
+Christoph Lameter; Barry Naujok; Momchil Velikov; Jie Liu; Deepa Dinamani; NetApp, Inc.; Intel
+Corporation; Google LLC. `inih` is by Ben Hoyt. The notice in each source file is
+authoritative.
