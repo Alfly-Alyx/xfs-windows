@@ -20,9 +20,13 @@ rm -rf "$W/t"; mkdir "$W/t"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 30 -subj "/CN=openXFS essai" \
 	-addext extendedKeyUsage=codeSigning 2>/dev/null
 openssl x509 -in "$W/c.pem" -outform DER -out "$W/t/essai.cer"
-for f in openxfs openxfs-debug probe; do
-	osslsigncode sign -h sha256 -certs "$W/c.pem" -key "$W/k.pem" -ph -in build/$f.sys -out "$W/t/$f.sys" || exit 1
-done
+sign() { osslsigncode sign -h sha256 -certs "$W/c.pem" -key "$W/k.pem" "$@" >/dev/null || exit 1; }
+sign -ph -in build/openxfs.sys -out "$W/t/openxfs.sys"
+# variantes, pour comprendre un refus de chargement
+bash tests/vm/styles.sh; mkdir "$W/t/styles"
+for f in build/styles/*-probe.sys build/styles/*-openxfs.sys; do sign -in $f -out "$W/t/styles/$(basename $f)"; done
+sign -ph -in build/styles/actuel-probe.sys -out "$W/t/styles/pages-probe.sys"
+cp build/styles/actuel-probe.sys "$W/t/styles/nonsigne-probe.sys"
 rm "$W/k.pem"
 cp build/win_tree.exe build/load.exe "$here"/guest/* "$W/t"
 
@@ -133,7 +137,8 @@ for n in ARBRE DEBRANCHE SECTEUR4K USB; do
 done
 for f in "$out"/*.dmp; do
 	[ -f "$f" ] || continue
-	echo "ECHEC  ecran bleu : $f"; fail=1; python3 "$here/dump.py" "$f" build/openxfs-debug.sys
+	echo "ECHEC  ecran bleu : $f"; fail=1; style=$(sed -n 's/.*style choisi : \([a-z0-9]*\).*/\1/p' "$out/serie.log")
+	python3 "$here/dump.py" "$f" "$([ -n "$style" ] && echo build/styles/$style-debug.sys || echo build/openxfs-debug.sys)"
 done
 grep -q "FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }
 grep "ECHEC" "$out/serie.log" && fail=1

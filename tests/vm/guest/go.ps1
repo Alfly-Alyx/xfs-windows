@@ -17,15 +17,26 @@ Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
 Import-Certificate -FilePath C:\t\essai.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 $r = & C:\t\load.exe openxfs
 Verdict ($r -eq '0x00000000') "openxfs.sys demarre : $r"
-if ($r -ne '0x00000000') {   # chercher pourquoi, puis essayer quand meme avec ce qui se charge
-  Copy-Item C:\t\openxfs.sys C:\Windows\System32\drivers\oxsans.sys   # nom non surveille par Driver Verifier
-  foreach ($f in 'probe', 'openxfs-debug', 'oxsans') {
-    sc.exe config openxfs binPath= "C:\Windows\System32\drivers\$f.sys" | Out-Null
-    $r = & C:\t\load.exe openxfs; Note "variante $f : $r"; if ($r -eq '0x00000000') { break } }
-}
 if ($r -ne '0x00000000') {
-  Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-5) } | ? { $_.Message -match 'openxfs|oxsans|probe' } | % { Note "evenement $($_.Id) : $($_.Message -replace '\s+', ' ')" }
-  Note 'FIN'; Stop-Computer -Force; exit }
+  # chercher pourquoi : probe.sys lie ou signe autrement ; charge, il rend 0xc00000a3
+  $d = 'C:\Windows\System32\drivers'
+  function Essaie($f, $n) {
+    Copy-Item $f "$d\$n.sys"; sc.exe create $n type= kernel start= demand binPath= "$d\$n.sys" | Out-Null
+    $q = & C:\t\load.exe $n; sc.exe delete $n | Out-Null; $q }
+  Note "temoin de Microsoft : $(Essaie "$d\null.sys" 'temoin')"
+  Copy-Item C:\t\styles\nonsigne-probe.sys C:\t\styles\windows-probe.sys
+  $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=essai windows' -CertStoreLocation Cert:\LocalMachine\My
+  Set-AuthenticodeSignature C:\t\styles\windows-probe.sys $c -HashAlgorithm SHA256 | Out-Null
+  $bon = $null
+  Get-ChildItem C:\t\styles\*-probe.sys | % {
+    $s = $_.Name -replace '-probe.sys'; $q = Essaie $_.FullName "p$s"; Note "style $s : $q"
+    if ($q -eq '0xc00000a3' -and !$bon -and (Test-Path "C:\t\styles\$s-openxfs.sys")) { $bon = $s } }
+  if ($bon) {
+    Note "style choisi : $bon"
+    Copy-Item "C:\t\styles\$bon-openxfs.sys" "$d\openxfs.sys"; $r = & C:\t\load.exe openxfs
+    Verdict ($r -eq '0x00000000') "openxfs.sys ($bon) demarre : $r" }
+}
+if ($r -ne '0x00000000') { Note 'FIN'; Stop-Computer -Force; exit }
 Note "$(verifier /query | Select-String -Pattern 'openxfs' -Context 0, 4)"
 Get-Disk | % { Note "disque $($_.Number) [$($_.SerialNumber)] $($_.Size) secteur $($_.LogicalSectorSize)" }
 
