@@ -30,13 +30,73 @@ int xc_readdir_linux(struct xfs_inode *dp, struct dir_context *ctx);
  * condition fausse). On revient alors a la fonction publique en cours ; son
  * volume est abandonne : ni acces, ni liberation, son etat etant inconnu.
  */
-static void		*panic_buf[5];
+static char		panic_buf[256] __attribute__((aligned(16)));
 extern char		*progname;
+
+/*
+ * Pas __builtin_setjmp : clang y enregistre un rbp faux dans les fonctions qui
+ * ont des donnees SEH (Windows 64 bits). Registres a preserver sous Windows :
+ * rbx, rbp, rdi, rsi, r12 a r15, rsp, xmm6 a xmm15.
+ */
+int xc_setjmp(void *buf) __attribute__((returns_twice));
+void xc_longjmp(void *buf) __attribute__((noreturn));
+__asm__(
+"	.text\n"
+"	.globl xc_setjmp\n"
+"xc_setjmp:\n"
+"	movq (%rsp), %rax\n"		/* adresse de retour */
+"	leaq 8(%rsp), %rdx\n"		/* rsp apres le retour */
+"	movq %rax, 0(%rcx)\n"
+"	movq %rdx, 8(%rcx)\n"
+"	movq %rbx, 16(%rcx)\n"
+"	movq %rbp, 24(%rcx)\n"
+"	movq %rdi, 32(%rcx)\n"
+"	movq %rsi, 40(%rcx)\n"
+"	movq %r12, 48(%rcx)\n"
+"	movq %r13, 56(%rcx)\n"
+"	movq %r14, 64(%rcx)\n"
+"	movq %r15, 72(%rcx)\n"
+"	movaps %xmm6, 80(%rcx)\n"
+"	movaps %xmm7, 96(%rcx)\n"
+"	movaps %xmm8, 112(%rcx)\n"
+"	movaps %xmm9, 128(%rcx)\n"
+"	movaps %xmm10, 144(%rcx)\n"
+"	movaps %xmm11, 160(%rcx)\n"
+"	movaps %xmm12, 176(%rcx)\n"
+"	movaps %xmm13, 192(%rcx)\n"
+"	movaps %xmm14, 208(%rcx)\n"
+"	movaps %xmm15, 224(%rcx)\n"
+"	xorl %eax, %eax\n"
+"	ret\n"
+"	.globl xc_longjmp\n"
+"xc_longjmp:\n"
+"	movq 16(%rcx), %rbx\n"
+"	movq 24(%rcx), %rbp\n"
+"	movq 32(%rcx), %rdi\n"
+"	movq 40(%rcx), %rsi\n"
+"	movq 48(%rcx), %r12\n"
+"	movq 56(%rcx), %r13\n"
+"	movq 64(%rcx), %r14\n"
+"	movq 72(%rcx), %r15\n"
+"	movaps 80(%rcx), %xmm6\n"
+"	movaps 96(%rcx), %xmm7\n"
+"	movaps 112(%rcx), %xmm8\n"
+"	movaps 128(%rcx), %xmm9\n"
+"	movaps 144(%rcx), %xmm10\n"
+"	movaps 160(%rcx), %xmm11\n"
+"	movaps 176(%rcx), %xmm12\n"
+"	movaps 192(%rcx), %xmm13\n"
+"	movaps 208(%rcx), %xmm14\n"
+"	movaps 224(%rcx), %xmm15\n"
+"	movl $1, %eax\n"
+"	movq 8(%rcx), %rsp\n"
+"	jmpq *0(%rcx)\n"
+);
 
 void
 xc_panic(void)
 {
-	__builtin_longjmp(panic_buf, 1);
+	xc_longjmp(panic_buf);
 }
 
 void
@@ -64,7 +124,7 @@ kill_vol(
 
 #define GUARD(vol, call) \
 	((vol)->dead ? -EIO : \
-	 __builtin_setjmp(panic_buf) ? kill_vol(vol) : (call))
+	 xc_setjmp(panic_buf) ? kill_vol(vol) : (call))
 
 enum xc_error
 xc_error(
@@ -91,7 +151,7 @@ xc_init(void)
 {
 	progname = "openxfs";
 	libxfs_bhash_size = CACHE_BUCKETS;
-	if (__builtin_setjmp(panic_buf))
+	if (xc_setjmp(panic_buf))
 		return -ENOMEM;
 	return libxfs_init(&global) ? 0 : -ENOMEM;
 }

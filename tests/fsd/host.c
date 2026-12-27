@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Cote Windows ordinaire du banc d'essai : fichiers, memoire, chargement du .sys. */
+#include <windows.h>
+#include <bcrypt.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include "host.h"
+
+#define STACK	0x11800		/* pile agrandie : KERNEL_LARGE_STACK_SIZE - 2 Kio */
+
+static HANDLE	image;
+
+/*
+ * Chaque bloc finit contre une page interdite : tout debordement arrete l'essai.
+ * Les petits blocs passent par un tas, avec une marque a la fin (voir ntos.c).
+ */
+void *host_alloc(size_t size)
+{
+	return HeapAlloc(GetProcessHeap(), 0, size);
+}
+
+void host_free(void *p)
+{
+	HeapFree(GetProcessHeap(), 0, p);
+}
+
+int host_disk_open(const char *path, uint64_t *size)
+{
+	LARGE_INTEGER	n;
+
+	if (image)
+		CloseHandle(image);
+	image = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (image == INVALID_HANDLE_VALUE || !GetFileSizeEx(image, &n))
+		return -1;
+	*size = n.QuadPart;
+	return 0;
+}
+
+int host_disk_read(void *buf, uint32_t len, uint64_t off)
+{
+	OVERLAPPED	at = { .Offset = (DWORD)off, .OffsetHigh = off >> 32 };
+	DWORD		n;
+
+	return !ReadFile(image, buf, len, &n, &at) || n != len;
+}
+
+struct scopes {
+	DWORD	Count;
+	struct { DWORD BeginAddress, EndAddress, HandlerAddress, JumpTarget; } ScopeRecord[];
+};
+
+/*
+ * Celui de wine 9 ne transmet pas le code de l'exception au bloc __except ;
+ * Windows le passe dans RAX.
+ */
+static EXCEPTION_DISPOSITION seh_handler(PEXCEPTION_RECORD rec, PVOID frame, PCONTEXT ctx,
+					 PDISPATCHER_CONTEXT d)
+{
+	struct scopes	*t = d->HandlerData;
+	ULONG64		base = d->ImageBase, pc = d->ControlPc - base;
+	EXCEPTION_POINTERS ptrs = { rec, ctx };
+	DWORD		i;
+	LONG		r;
+
+	for (i = d->ScopeIndex; i < t->Count; i++) {
+		if (pc < t->ScopeRecord[i].BeginAddress || pc >= t->ScopeRecord[i].EndAddress)
+			continue;
+		if (rec->ExceptionFlags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND)) {
+			if ((rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND) &&
+			    d->TargetIp == base + t->ScopeRecord[i].JumpTarget)
+				break;
+			if (!t->ScopeRecord[i].JumpTarget) {
+				d->ScopeIndex = i + 1;
+				((void (*)(BOOLEAN, PVOID))(base + t->ScopeRecord[i].HandlerAddress))(TRUE, frame);
+			}
+		} else if (t->ScopeRecord[i].JumpTarget) {
+			r = t->ScopeRecord[i].HandlerAddress == 1 ? 1 :
+				((LONG (*)(PEXCEPTION_POINTERS, PVOID))(base + t->ScopeRecord[i].HandlerAddress))(&ptrs, frame);
+			if (r < 0)
+				return ExceptionContinueExecution;
+			if (r > 0)
+				RtlUnwindEx(frame, (PVOID)(base + t->ScopeRecord[i].JumpTarget), rec,
+					    (PVOID)(ULONG64)rec->ExceptionCode, d->ContextRecord,
+					    d->HistoryTable);
+		}
+	}
+	return ExceptionContinueSearch;
+}
+
+void *host_load_driver(const char *path)
+{
+	HANDLE			f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+						OPEN_EXISTING, 0, NULL);
+	DWORD			size = GetFileSize(f, NULL), n, i;
+	BYTE			*raw = malloc(size), *base;
+	IMAGE_NT_HEADERS64	*nt;
+	IMAGE_SECTION_HEADER	*s;
+	IMAGE_DATA_DIRECTORY	*d;
+	IMAGE_IMPORT_DESCRIPTOR	*imp;
+	IMAGE_BASE_RELOCATION	*rel;
+	ULONG64			delta, *slot;
+
+	if (!ReadFile(f, raw, size, &n, NULL) || n != size)
+		return NULL;
+	CloseHandle(f);
+	nt = (void *)(raw + ((IMAGE_DOS_HEADER *)raw)->e_lfanew);
+	base = VirtualAlloc(NULL, nt->OptionalHeader.SizeOfImage, MEM_COMMIT | MEM_RESERVE,
+			    PAGE_EXECUTE_READWRITE);
+	memcpy(base, raw, nt->OptionalHeader.SizeOfHeaders);
+	s = IMAGE_FIRST_SECTION(nt);
+	for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+		memcpy(base + s[i].VirtualAddress, raw + s[i].PointerToRawData,
+		       min(s[i].SizeOfRawData, s[i].Misc.VirtualSize));
+	delta = (ULONG64)base - nt->OptionalHeader.ImageBase;
+	d = nt->OptionalHeader.DataDirectory;
+	rel = (void *)(base + d[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress);
+	while ((BYTE *)rel < base + d[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress +
+			d[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size) {
+		WORD	*e = (WORD *)(rel + 1);
+
+		for (i = 0; i < (rel->SizeOfBlock - sizeof(*rel)) / 2; i++)
+			if (e[i] >> 12 == IMAGE_REL_BASED_DIR64)
+				*(ULONG64 *)(base + rel->VirtualAddress + (e[i] & 0xfff)) += delta;
+		rel = (void *)((BYTE *)rel + rel->SizeOfBlock);
+	}
+	imp = (void *)(base + d[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+	for (; imp->Name; imp++) {
+		slot = (void *)(base + imp->FirstThunk);
+		for (; *slot; slot++) {
+			const char	*name = (char *)base + *slot + 2;
+			void		*fn = mock_symbol(name);
+
+			if (!strcmp(name, "__C_specific_handler"))
+				fn = seh_handler;
+			if (!fn)
+				fn = (void *)GetProcAddress(GetModuleHandleA("ntdll"), name);
+			if (!fn) {
+				printf("fonction absente du faux noyau : %s\n", name);
+				return NULL;
+			}
+			*slot = (ULONG64)fn;
+		}
+	}
+	RtlAddFunctionTable((void *)(base + d[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress),
+			    d[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size / 12, (ULONG64)base);
+	printf("driver charge en %p\n", base);
+	return base + nt->OptionalHeader.AddressOfEntryPoint;
+}
+
+/* Une vraie pile de la taille de celle du noyau, pour mesurer ce qui en sert. */
+static void	*main_fiber, *kernel_fiber;
+static void	(*job_fn)(void *);
+static void	*job_arg;
+static BYTE	*stack_low;
+static size_t	stack_used;
+
+static VOID CALLBACK kernel_loop(PVOID unused)
+{
+	(void)unused;
+	for (;;) {
+		job_fn(job_arg);
+		SwitchToFiber(main_fiber);
+	}
+}
+
+void host_on_kernel_stack(void (*fn)(void *), void *arg)
+{
+	BYTE	here, *p;
+
+	if (!main_fiber) {
+		main_fiber = ConvertThreadToFiber(NULL);
+		kernel_fiber = CreateFiberEx(0x40000, 0x40000, 0, kernel_loop, NULL);
+	}
+	if (GetCurrentFiber() == kernel_fiber) {	/* deja dessus */
+		fn(arg);
+		return;
+	}
+	job_fn = fn;
+	job_arg = arg;
+	SwitchToFiber(kernel_fiber);
+	(void)here;
+	/* haut de la pile dans le contexte de la fibre : champ StackBase */
+	{
+		BYTE	*top = ((BYTE **)kernel_fiber)[2];
+		MEMORY_BASIC_INFORMATION mbi;
+
+		VirtualQuery(top - 1, &mbi, sizeof(mbi));
+		stack_low = mbi.BaseAddress;
+		for (p = stack_low; p < top && !*p; p++)
+			;
+		if ((size_t)(top - p) > stack_used)
+			stack_used = top - p;
+	}
+}
+
+size_t host_stack_used(void)
+{
+	return stack_used;
+}
+
+void host_sha1(int step, const void *data, uint32_t len, char *hex)
+{
+	static BCRYPT_ALG_HANDLE	alg;
+	static BCRYPT_HASH_HANDLE	hash;
+	UCHAR				digest[20];
+	int				i;
+
+	if (step == 0) {
+		if (!alg)
+			BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA1_ALGORITHM, NULL, 0);
+		BCryptCreateHash(alg, &hash, NULL, 0, NULL, 0, 0);
+	} else if (step == 1) {
+		BCryptHashData(hash, (PUCHAR)data, len, 0);
+	} else {
+		BCryptFinishHash(hash, digest, 20, 0);
+		BCryptDestroyHash(hash);
+		for (i = 0; i < 20; i++)
+			sprintf(hex + 2 * i, "%02x", digest[i]);
+	}
+}
+
+int host_printf(const char *fmt, ...)
+{
+	va_list	ap;
+	int	n;
+
+	va_start(ap, fmt);
+	n = vprintf(fmt, ap);
+	if (*fmt == '#' || *fmt == 'E')
+		fflush(stdout);
+	va_end(ap);
+	return n;
+}
+
+void host_exit(int code)
+{
+	fflush(stdout);
+	ExitProcess(code);
+}
+
+int main(int argc, char **argv)
+{
+	int	r = test_main(argc, argv);
+
+	fflush(stdout);
+	return r;
+}

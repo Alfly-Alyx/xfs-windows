@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Fonctions du noyau utilisees par openxfs.sys, sur un seul fil d'execution. */
+#include "ntos.h"
+#include <stdarg.h>
+int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
+
+struct disk	disk;
+PDEVICE_OBJECT	fs_device;
+PDRIVER_OBJECT	fsd;
+LONG		held, critical, pools, pools_core, devices, fail_in, letters;
+BOOLEAN		fail_core;
+int		errors;
+
+void check(BOOLEAN ok, const char *what)
+{
+	if (!ok) {
+		host_printf("ERREUR %s\n", what);
+		if (++errors > 5000)
+			host_exit(1);
+	}
+}
+
+static void fatal(const char *what)
+{
+	host_printf("ERREUR GRAVE %s\n", what);
+	host_exit(3);
+}
+
+/* --- Memoire : marques avant et apres chaque bloc, contenu initial quelconque --- */
+
+struct pool {
+	ULONG64	magic;
+	SIZE_T	size;
+	ULONG	tag;
+	ULONG	pad;
+	PVOID	from;		/* qui l'a alloue */
+};
+#define ALIVE	0x4556494c41ULL
+#define END	0xE5
+
+PVOID NTAPI my_ExAllocatePoolWithTag(POOL_TYPE type, SIZE_T size, ULONG tag)
+{
+	struct pool	*p;
+
+	(void)type;
+	if (fail_in && (tag != 'cSFX' || fail_core) && !--fail_in)
+		return NULL;
+	if (!size)
+		fatal("allocation vide");
+	p = host_alloc(sizeof(*p) + size + 16);
+	if (!p)
+		return NULL;
+	p->magic = ALIVE;
+	p->size = size;
+	p->tag = tag;
+	p->from = __builtin_return_address(0);
+	memset(p + 1, 0xCD, size);
+	memset((PUCHAR)(p + 1) + size, END, 16);
+	if (tag == 'cSFX')
+		pools_core++;
+	else
+		pools++;
+	return p + 1;
+}
+
+VOID NTAPI my_ExFreePoolWithTag(PVOID v, ULONG tag)
+{
+	struct pool	*p = (struct pool *)v - 1;
+	int		i;
+
+	if (p->magic != ALIVE)
+		fatal("bloc libere deux fois ou inconnu");
+	if (tag && p->tag != tag)
+		fatal("etiquette de bloc differente");
+	for (i = 0; i < 16; i++)
+		if (((PUCHAR)v)[p->size + i] != END)
+{ {int k; for (k = -8; k < 64; k++) host_printf("%02x ", ((PUCHAR)v)[p->size + k]); host_printf("\n");} host_printf("# bloc de %u octets, alloue par %p, libere par %p, marque %d\n", (ULONG)p->size, (void*)(p->from), __builtin_return_address(0), i);
+			fatal("ecriture apres la fin d'un bloc");}
+	p->magic = 0;
+	if (p->tag == 'cSFX')
+		pools_core--;
+	else
+		pools--;
+	memset(v, 0xDD, p->size);
+	host_free(p);
+}
+
+VOID NTAPI my_ExFreePool(PVOID v) { my_ExFreePoolWithTag(v, 0); }
+
+/* --- Verrous --- */
+
+NTSTATUS NTAPI my_ExInitializeResourceLite(PERESOURCE r) { memset(r, 0, sizeof(*r)); r->ActiveCount = 0; r->NumberOfSharedWaiters = 0x5152; return 0; }
+NTSTATUS NTAPI my_ExDeleteResourceLite(PERESOURCE r)
+{
+	if (r->NumberOfSharedWaiters != 0x5152)
+		fatal("verrou non initialise ou deja detruit");
+	if (r->ActiveCount)
+		fatal("verrou detruit alors qu'il est pris");
+	r->NumberOfSharedWaiters = 0;
+	return 0;
+}
+static BOOLEAN acquire(PERESOURCE r)
+{
+	if (r->NumberOfSharedWaiters != 0x5152)
+		fatal("verrou invalide");
+	if (!critical)
+		fatal("verrou pris hors d'une region critique");
+	r->ActiveCount++;
+	held++;
+	return TRUE;
+}
+BOOLEAN NTAPI my_ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w) { (void)w; return acquire(r); }
+BOOLEAN NTAPI my_ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { (void)w; return acquire(r); }
+VOID FASTCALL my_ExReleaseResourceLite(PERESOURCE r)
+{
+	if (r->NumberOfSharedWaiters != 0x5152 || r->ActiveCount <= 0)
+		fatal("verrou rendu sans avoir ete pris");
+	r->ActiveCount--;
+	held--;
+}
+VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
+VOID NTAPI my_KeLeaveCriticalRegion(VOID) { critical--; }
+VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; e->Header.SignalState = s; }
+LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; return 0; }
+NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
+{
+	(void)r; (void)m; (void)a; (void)t;
+	if (!((PRKEVENT)o)->Header.SignalState)
+		fatal("attente sans fin");
+	return 0;
+}
+static KIRQL irql;
+VOID NTAPI my_IoAcquireVpbSpinLock(PKIRQL i) { if (irql) fatal("VpbSpinLock deja pris"); *i = 0; irql = 2; }
+VOID NTAPI my_IoReleaseVpbSpinLock(KIRQL i) { if (!irql) fatal("VpbSpinLock non pris"); irql = i; }
+
+NTSTATUS NTAPI my_KeExpandKernelStackAndCallout(PEXPAND_STACK_CALLOUT fn, PVOID arg, SIZE_T size)
+{
+	(void)size;
+	host_on_kernel_stack((void (*)(void *))fn, arg);
+	return STATUS_SUCCESS;
+}
+
+/* --- MDL et IRP --- */
+
+PMDL NTAPI my_IoAllocateMdl(PVOID va, ULONG len, BOOLEAN sec, BOOLEAN quota, PIRP irp)
+{
+	PMDL	m = my_ExAllocatePoolWithTag(NonPagedPool, sizeof(MDL), 'ldM ');
+
+	(void)sec; (void)quota;
+	if (!m)
+		return NULL;
+	if (!len)
+		fatal("MDL vide");
+	memset(m, 0, sizeof(*m));
+	m->StartVa = (PVOID)((ULONG_PTR)va & ~0xfffULL);
+	m->ByteOffset = (ULONG_PTR)va & 0xfff;
+	m->ByteCount = len;
+	if (irp)
+		irp->MdlAddress = m;
+	return m;
+}
+VOID NTAPI my_IoFreeMdl(PMDL m) { my_ExFreePoolWithTag(m, 'ldM '); }
+static PVOID mdl_va(PMDL m) { return (PUCHAR)m->StartVa + m->ByteOffset; }
+VOID NTAPI my_MmBuildMdlForNonPagedPool(PMDL m) { m->MappedSystemVa = mdl_va(m); m->MdlFlags |= MDL_SOURCE_IS_NONPAGED_POOL; }
+VOID NTAPI my_MmProbeAndLockPages(PMDL m, KPROCESSOR_MODE mode, LOCK_OPERATION op) { (void)mode; (void)op; m->MdlFlags |= MDL_PAGES_LOCKED; }
+PVOID NTAPI my_MmMapLockedPagesSpecifyCache(PMDL m, KPROCESSOR_MODE mode, MEMORY_CACHING_TYPE c, PVOID b, ULONG bug, ULONG prio)
+{
+	(void)mode; (void)c; (void)b; (void)bug; (void)prio;
+	if (!(m->MdlFlags & (MDL_PAGES_LOCKED | MDL_PARTIAL)))
+		fatal("MDL non verrouille");
+	return mdl_va(m);
+}
+VOID NTAPI my_IoBuildPartialMdl(PMDL src, PMDL dst, PVOID va, ULONG len)
+{
+	PUCHAR	from = mdl_va(src);
+
+	if (!(src->MdlFlags & (MDL_PAGES_LOCKED | MDL_SOURCE_IS_NONPAGED_POOL)))
+		fatal("MDL source non verrouille");
+	if ((PUCHAR)va < from || (PUCHAR)va + len > from + src->ByteCount || len > dst->ByteCount)
+		fatal("MDL partiel hors du tampon");
+	dst->MdlFlags |= MDL_PARTIAL;
+}
+
+PIRP NTAPI my_IoAllocateIrp(CCHAR n, BOOLEAN quota)
+{
+	SIZE_T	size = sizeof(IRP) + n * sizeof(IO_STACK_LOCATION);
+	PIRP	irp = my_ExAllocatePoolWithTag(NonPagedPool, size, ' prI');
+
+	(void)quota;
+	if (!irp)
+		return NULL;
+	memset(irp, 0, size);
+	irp->Type = IO_TYPE_IRP;
+	irp->Size = (USHORT)size;
+	irp->StackCount = n;
+	irp->CurrentLocation = n + 1;
+	irp->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(irp + 1) + n;
+	return irp;
+}
+VOID NTAPI my_IoFreeIrp(PIRP irp) { my_ExFreePoolWithTag(irp, ' prI'); }
+
+NTSTATUS FASTCALL my_IofCallDriver(PDEVICE_OBJECT dev, PIRP irp)
+{
+	PIO_STACK_LOCATION	sp;
+
+	if (--irp->CurrentLocation <= 0)
+		fatal("pile de l'IRP epuisee");
+	sp = --irp->Tail.Overlay.CurrentStackLocation;
+	sp->DeviceObject = dev;
+	return dev->DriverObject->MajorFunction[sp->MajorFunction](dev, irp);
+}
+
+#define DONE	0x40		/* AllocationFlags : IRP termine */
+
+VOID FASTCALL my_IofCompleteRequest(PIRP irp, CCHAR boost)
+{
+	PIO_STACK_LOCATION	sp;
+
+	(void)boost;
+	if (irp->AllocationFlags & DONE)
+		fatal("IRP termine deux fois");
+	if (irp->IoStatus.Status == STATUS_PENDING)
+		fatal("IRP termine avec STATUS_PENDING");
+	while (irp->CurrentLocation <= irp->StackCount) {
+		sp = irp->Tail.Overlay.CurrentStackLocation++;
+		irp->CurrentLocation++;
+		if (sp->CompletionRoutine && (sp->Control & (SL_INVOKE_ON_SUCCESS | SL_INVOKE_ON_ERROR))) {
+			PIO_COMPLETION_ROUTINE	fn = sp->CompletionRoutine;
+
+			sp->CompletionRoutine = NULL;
+			if (fn(NULL, irp, sp->Context) == STATUS_MORE_PROCESSING_REQUIRED)
+				return;
+		}
+	}
+	irp->AllocationFlags |= DONE;
+	if (irp->UserIosb) {				/* IoBuildDeviceIoControlRequest */
+		*irp->UserIosb = irp->IoStatus;
+		if (irp->UserEvent)
+			my_KeSetEvent(irp->UserEvent, 0, FALSE);
+		my_IoFreeIrp(irp);
+	}
+}
+
+PIRP NTAPI my_IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT dev, PVOID in, ULONG in_len, PVOID out,
+		ULONG out_len, BOOLEAN internal, PKEVENT event, PIO_STATUS_BLOCK ios)
+{
+	PIRP			irp = my_IoAllocateIrp(dev->StackSize, FALSE);
+	PIO_STACK_LOCATION	sp;
+
+	if (!irp)
+		return NULL;
+	sp = IoGetNextIrpStackLocation(irp);
+	sp->MajorFunction = internal ? IRP_MJ_INTERNAL_DEVICE_CONTROL : IRP_MJ_DEVICE_CONTROL;
+	sp->Parameters.DeviceIoControl.IoControlCode = code;
+	sp->Parameters.DeviceIoControl.InputBufferLength = in_len;
+	sp->Parameters.DeviceIoControl.OutputBufferLength = out_len;
+	irp->AssociatedIrp.SystemBuffer = in;
+	irp->UserBuffer = out;
+	irp->UserIosb = ios;
+	irp->UserEvent = event;
+	return irp;
+}
+
+/* --- Peripheriques --- */
+
+NTSTATUS NTAPI my_IoCreateDevice(PDRIVER_OBJECT drv, ULONG ext, PUNICODE_STRING name, DEVICE_TYPE type,
+		ULONG ch, BOOLEAN excl, PDEVICE_OBJECT *out)
+{
+	PDEVICE_OBJECT	d = my_ExAllocatePoolWithTag(NonPagedPool, sizeof(*d) + 16 + ext, 'iveD');
+
+	(void)name; (void)excl;
+	if (!d)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	memset(d, 0, sizeof(*d) + 16 + ext);
+	d->Type = IO_TYPE_DEVICE;
+	d->DriverObject = drv;
+	d->DeviceType = type;
+	d->Characteristics = ch;
+	d->StackSize = 1;
+	d->Flags = DO_DEVICE_INITIALIZING;
+	d->DeviceExtension = ext ? (PVOID)(((ULONG_PTR)(d + 1) + 15) & ~15ULL) : NULL;
+	devices++;
+	*out = d;
+	return STATUS_SUCCESS;
+}
+VOID NTAPI my_IoDeleteDevice(PDEVICE_OBJECT d) { devices--; my_ExFreePoolWithTag(d, 'iveD'); }
+VOID NTAPI my_IoRegisterFileSystem(PDEVICE_OBJECT d) { fs_device = d; }
+
+static PDRIVER_NOTIFICATION_CALLBACK_ROUTINE on_volume;
+NTSTATUS NTAPI my_IoRegisterPlugPlayNotification(IO_NOTIFICATION_EVENT_CATEGORY c, ULONG f, PVOID data, PDRIVER_OBJECT drv,
+		PDRIVER_NOTIFICATION_CALLBACK_ROUTINE fn, PVOID ctx, PVOID *entry)
+{
+	(void)c; (void)f; (void)data; (void)drv; (void)ctx;
+	on_volume = fn;
+	*entry = &on_volume;
+	return STATUS_SUCCESS;
+}
+static struct { PIO_WORKITEM_ROUTINE fn; PVOID ctx; } work;
+PIO_WORKITEM NTAPI my_IoAllocateWorkItem(PDEVICE_OBJECT d) { (void)d; return my_ExAllocatePoolWithTag(NonPagedPool, 64, 'kroW'); }
+VOID NTAPI my_IoFreeWorkItem(PIO_WORKITEM w) { my_ExFreePoolWithTag(w, 'kroW'); }
+VOID NTAPI my_IoQueueWorkItem(PIO_WORKITEM w, PIO_WORKITEM_ROUTINE fn, WORK_QUEUE_TYPE q, PVOID ctx) { (void)w; (void)q; work.fn = fn; work.ctx = ctx; }
+void run_work_items(void) { if (work.fn) { PIO_WORKITEM_ROUTINE fn = work.fn; work.fn = NULL; fn(fs_device, work.ctx); } }
+
+void announce_volume(void)
+{
+	static const GUID	arrival = { 0xcb3a4004, 0x46f0, 0x11d0, { 0xb0, 0x8f, 0, 0x60, 0x97, 0x13, 5, 0x3f } };
+	UNICODE_STRING		name = RTL_CONSTANT_STRING(L"\\??\\Volume{essai}");
+	DEVICE_INTERFACE_CHANGE_NOTIFICATION n = { .Version = 1, .Size = sizeof(n), .Event = arrival, .SymbolicLinkName = &name };
+
+	on_volume(&n, NULL);
+	run_work_items();
+}
+
+static DEVICE_OBJECT	manager;
+static FILE_OBJECT	some_file;
+static LONG		file_refs;
+
+NTSTATUS NTAPI my_IoGetDeviceObjectPointer(PUNICODE_STRING name, ACCESS_MASK a, PFILE_OBJECT *file, PDEVICE_OBJECT *dev)
+{
+	(void)a;
+	*file = &some_file;
+	file_refs++;
+	*dev = name->Buffer[1] == L'D' ? &manager : &disk.dev;
+	return STATUS_SUCCESS;
+}
+LONG_PTR FASTCALL my_ObfReferenceObject(PVOID o) { check(o == &disk.dev, "reference inattendue"); return ++disk.refs; }
+LONG_PTR FASTCALL my_ObfDereferenceObject(PVOID o)
+{
+	if (o == &some_file)
+		return --file_refs;
+	check(o == &disk.dev, "dereference inattendue");
+	return --disk.refs;
+}
+
+/* --- Le disque --- */
+
+static NTSTATUS finish(PIRP irp, NTSTATUS s, ULONG_PTR info)
+{
+	irp->IoStatus.Status = s;
+	irp->IoStatus.Information = info;
+	my_IofCompleteRequest(irp, 0);
+	return s;
+}
+
+static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
+{
+	PIO_STACK_LOCATION	sp = IoGetCurrentIrpStackLocation(irp);
+	ULONG			len = sp->Parameters.Read.Length;
+	LONGLONG		off = sp->Parameters.Read.ByteOffset.QuadPart;
+
+	if (dev == &manager) {
+		if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT) {
+			((PMOUNTMGR_QUERY_AUTO_MOUNT)irp->UserBuffer)->CurrentState = Enabled;
+			return finish(irp, STATUS_SUCCESS, 4);
+		}
+		if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER) {
+			PMOUNTDEV_NAME	n = irp->AssociatedIrp.SystemBuffer;
+
+			check(sp->Parameters.DeviceIoControl.InputBufferLength == 2u + n->NameLength &&
+			      n->NameLength == 46 && !memcmp(n->Name, L"\\Device\\HarddiskVolume9", 46),
+			      "demande de lettre mal formee");
+			letters++;
+			return finish(irp, STATUS_SUCCESS, 2);
+		}
+		return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
+	}
+	if (disk.gone && sp->MajorFunction != IRP_MJ_PNP)
+		return finish(irp, STATUS_NO_SUCH_DEVICE, 0);
+	switch (sp->MajorFunction) {
+	case IRP_MJ_READ:
+	case IRP_MJ_WRITE:
+		if (!len || ((off | len) & (disk.sector - 1)) || off < 0 || (uint64_t)off + len > disk.size)
+			fatal("transfert mal aligne ou hors du disque");
+		if (!irp->MdlAddress || irp->MdlAddress->ByteCount < len)
+			fatal("transfert sans MDL suffisant");
+		if (sp->MajorFunction == IRP_MJ_WRITE) {
+			disk.writes++;
+			disk.written += len;
+			return finish(irp, STATUS_SUCCESS, len);
+		}
+		disk.reads++;
+		return host_disk_read(mdl_va(irp->MdlAddress), len, off) ?
+			finish(irp, STATUS_IO_DEVICE_ERROR, 0) : finish(irp, STATUS_SUCCESS, len);
+	case IRP_MJ_DEVICE_CONTROL:
+		switch (sp->Parameters.DeviceIoControl.IoControlCode) {
+		case IOCTL_DISK_GET_DRIVE_GEOMETRY: {
+			PDISK_GEOMETRY	g = irp->UserBuffer;
+
+			memset(g, 0, sizeof(*g));
+			g->BytesPerSector = disk.sector;
+			return finish(irp, STATUS_SUCCESS, sizeof(*g));
+		}
+		case IOCTL_DISK_GET_LENGTH_INFO:
+			((PGET_LENGTH_INFORMATION)irp->UserBuffer)->Length.QuadPart = disk.size;
+			return finish(irp, STATUS_SUCCESS, 8);
+		case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME: {
+			PMOUNTDEV_NAME	n = irp->UserBuffer;
+
+			n->NameLength = 46;
+			memcpy(n->Name, L"\\Device\\HarddiskVolume9", 46);
+			return finish(irp, STATUS_SUCCESS, 48);
+		}
+		}
+		return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
+	case IRP_MJ_PNP:
+	case IRP_MJ_FLUSH_BUFFERS:
+		return finish(irp, STATUS_SUCCESS, 0);
+	}
+	return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
+}
+
+void insert_disk(void)
+{
+	int	i;
+
+	memset(&disk.dev, 0, sizeof(disk.dev));
+	for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++)
+		disk.driver.MajorFunction[i] = disk_dispatch;
+	disk.dev.Type = IO_TYPE_DEVICE;
+	disk.dev.DriverObject = &disk.driver;
+	disk.dev.StackSize = 3;
+	disk.gone = FALSE;
+	disk.refs = 0;
+	manager = disk.dev;
+	disk.vpb = my_ExAllocatePoolWithTag(NonPagedPool, sizeof(VPB), ' bpV');
+	memset(disk.vpb, 0, sizeof(VPB));
+	disk.vpb->Type = IO_TYPE_VPB;
+	disk.vpb->Size = sizeof(VPB);
+	disk.vpb->RealDevice = &disk.dev;
+	disk.dev.Vpb = disk.vpb;
+}
+
+/* --- Appels au driver --- */
+
+PIRP new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file)
+{
+	LONG			f = fail_in;
+	PIRP			irp;
+	PIO_STACK_LOCATION	sp;
+
+	fail_in = 0;
+	irp = my_IoAllocateIrp(5, FALSE);
+	fail_in = f;
+	sp = IoGetNextIrpStackLocation(irp);
+	sp->MajorFunction = major;
+	sp->MinorFunction = minor;
+	sp->FileObject = file;
+	irp->RequestorMode = UserMode;
+	irp->Tail.Overlay.OriginalFileObject = file;
+	return irp;
+}
+
+void free_irp(PIRP irp)
+{
+	if (irp->MdlAddress)
+		my_IoFreeMdl(irp->MdlAddress);
+	my_IoFreeIrp(irp);
+}
+
+NTSTATUS send(PDEVICE_OBJECT dev, PIRP irp)
+{
+	LONG		h = held, c = critical;
+	NTSTATUS	s = my_IofCallDriver(dev, irp);
+
+	if (held != h || critical != c)
+		fatal("verrou garde apres un IRP");
+	if (irql)
+		fatal("spinlock garde apres un IRP");
+	if (s == STATUS_PENDING)
+		return s;
+	if (!(irp->AllocationFlags & DONE))
+		fatal("IRP jamais termine");
+	check(irp->IoStatus.Status == s, "resultat rendu different de celui de l'IRP");
+	return s;
+}
+
+NTSTATUS NTAPI my_IoVerifyVolume(PDEVICE_OBJECT dev, BOOLEAN raw)
+{
+	PIRP			irp;
+	PIO_STACK_LOCATION	sp;
+	NTSTATUS		s;
+	PVPB			vpb = dev->Vpb;
+
+	(void)raw;
+	if (held)
+		fatal("IoVerifyVolume avec un verrou");
+	irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_VERIFY_VOLUME, NULL);
+	sp = IoGetNextIrpStackLocation(irp);
+	sp->Parameters.VerifyVolume.Vpb = vpb;
+	sp->Parameters.VerifyVolume.DeviceObject = dev;
+	s = send(vpb->DeviceObject, irp);
+	free_irp(irp);
+	return s;
+}
+
+/* --- Cache : chaque lecture relit les pages par le driver --- */
+
+VOID NTAPI my_CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES sizes, BOOLEAN pin, PCACHE_MANAGER_CALLBACKS cb, PVOID ctx)
+{
+	(void)pin; (void)cb; (void)ctx;
+	check(sizes->FileSize.QuadPart == sizes->ValidDataLength.QuadPart &&
+	      sizes->AllocationSize.QuadPart >= sizes->FileSize.QuadPart, "tailles donnees au cache");
+	f->PrivateCacheMap = f;
+}
+BOOLEAN NTAPI my_CcUninitializeCacheMap(PFILE_OBJECT f, PLARGE_INTEGER s, PCACHE_UNINITIALIZE_EVENT e) { (void)s; (void)e; f->PrivateCacheMap = NULL; return TRUE; }
+BOOLEAN NTAPI my_CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER o, ULONG l, ULONG u) { (void)s; (void)o; (void)l; (void)u; return TRUE; }
+BOOLEAN NTAPI my_MmFlushImageSection(PSECTION_OBJECT_POINTERS s, MMFLUSH_TYPE t) { (void)s; (void)t; return TRUE; }
+
+VOID NTAPI RtlRaiseStatus(NTSTATUS s);
+BOOLEAN NTAPI my_CcCopyRead(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOLEAN wait, PVOID to, PIO_STATUS_BLOCK ios)
+{
+	LONGLONG	first = off->QuadPart & ~0xfffLL, end = (off->QuadPart + len + 0xfff) & ~0xfffLL;
+	PUCHAR		pages = host_alloc((SIZE_T)(end - first));
+	PIRP		irp = new_irp(IRP_MJ_READ, 0, f);
+	PIO_STACK_LOCATION sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS	s;
+	LONG		h = held;
+
+	(void)wait;
+	memset(pages, 0xEE, (SIZE_T)(end - first));
+	irp->Flags = IRP_PAGING_IO | IRP_NOCACHE;
+	irp->UserBuffer = pages;
+	irp->RequestorMode = KernelMode;
+	sp->Parameters.Read.Length = (ULONG)(end - first);
+	sp->Parameters.Read.ByteOffset.QuadPart = first;
+	check(h == 0, "lecture du cache avec un verrou pris");
+	s = send(f->Vpb->DeviceObject, irp);
+	if (NT_SUCCESS(s)) {
+		check(irp->IoStatus.Information >= off->QuadPart - first + len, "lecture de page trop courte");
+		memcpy(to, pages + (off->QuadPart - first), len);
+	}
+	free_irp(irp);
+	host_free(pages);
+	if (!NT_SUCCESS(s))
+		RtlRaiseStatus(s);
+	ios->Status = STATUS_SUCCESS;
+	ios->Information = len;
+	return TRUE;
+}
+VOID NTAPI my_CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i) { (void)f; (void)o; (void)l; (void)m; (void)i; fatal("CcMdlRead non simule"); }
+VOID NTAPI my_CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { (void)f; (void)m; fatal("CcMdlReadComplete non simule"); }
+VOID NTAPI unused(VOID) { fatal("fonction FastIo appelee"); }
+
+/* --- FsRtl et partage --- */
+
+static int live_locks;
+PFILE_LOCK NTAPI my_FsRtlAllocateFileLock(PVOID a, PVOID b)
+{
+	PFILE_LOCK	l = my_ExAllocatePoolWithTag(PagedPool, 128, 'kcoL');
+
+	(void)a; (void)b;
+	if (l)
+		live_locks++;
+	return l;
+}
+VOID NTAPI my_FsRtlFreeFileLock(PFILE_LOCK l) { live_locks--; my_ExFreePoolWithTag(l, 'kcoL'); }
+BOOLEAN NTAPI my_FsRtlCheckLockForReadAccess(PFILE_LOCK l, PIRP i) { (void)l; (void)i; return TRUE; }
+BOOLEAN NTAPI my_FsRtlFastCheckLockForRead(PFILE_LOCK l, PLARGE_INTEGER a, PLARGE_INTEGER b, ULONG k, PFILE_OBJECT f, PVOID p) { (void)l; (void)a; (void)b; (void)k; (void)f; (void)p; return TRUE; }
+NTSTATUS NTAPI my_FsRtlFastUnlockAll(PFILE_LOCK l, PFILE_OBJECT f, PEPROCESS p, PVOID c) { (void)l; (void)f; (void)p; (void)c; return 0; }
+NTSTATUS NTAPI my_FsRtlProcessFileLock(PFILE_LOCK l, PIRP irp, PVOID c) { (void)l; (void)c; return finish(irp, STATUS_SUCCESS, 0); }
+VOID NTAPI my_FsRtlTeardownPerStreamContexts(PFSRTL_ADVANCED_FCB_HEADER h) { check(IsListEmpty(&h->FilterContexts), "contextes de filtre"); }
+BOOLEAN NTAPI my_FsRtlIsNtstatusExpected(NTSTATUS s) { return s != STATUS_ACCESS_VIOLATION && s != STATUS_DATATYPE_MISALIGNMENT && s != STATUS_ILLEGAL_INSTRUCTION && s != STATUS_INSTRUCTION_MISALIGNMENT; }
+
+/* Une demande d'avertissement en attente. */
+static struct { PIRP irp; PVOID ctx; } notify;
+VOID NTAPI my_FsRtlNotifyInitializeSync(PNOTIFY_SYNC *s) { *s = my_ExAllocatePoolWithTag(PagedPool, 32, 'yfiN'); if (!*s) RtlRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); }
+VOID NTAPI my_FsRtlNotifyUninitializeSync(PNOTIFY_SYNC *s) { my_ExFreePoolWithTag(*s, 'yfiN'); *s = NULL; }
+VOID NTAPI my_FsRtlNotifyFullChangeDirectory(PNOTIFY_SYNC s, PLIST_ENTRY l, PVOID ctx, PSTRING name, BOOLEAN tree, BOOLEAN ign,
+		ULONG f, PIRP irp, PVOID a, PVOID b) { (void)s; (void)l; (void)name; (void)tree; (void)ign; (void)f; (void)a; (void)b; notify.irp = irp; notify.ctx = ctx; }
+VOID NTAPI my_FsRtlNotifyCleanup(PNOTIFY_SYNC s, PLIST_ENTRY l, PVOID ctx)
+{
+	(void)s; (void)l;
+	if (notify.irp && notify.ctx == ctx) {
+		finish(notify.irp, STATUS_NOTIFY_CLEANUP, 0);
+		notify.irp = NULL;
+	}
+}
+NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; (void)e; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
+
+BOOLEAN NTAPI my_FsRtlDoesNameContainWildCards(PUNICODE_STRING n)
+{
+	ULONG	i;
+
+	for (i = 0; i < n->Length / 2u; i++)
+		if (wcschr(L"*?<>\"", n->Buffer[i]))
+			return TRUE;
+	return FALSE;
+}
+static BOOLEAN like(const WCHAR *e, ULONG el, const WCHAR *n, ULONG nl)
+{
+	while (el) {
+		if (*e == L'*') {
+			while (el && *e == L'*')
+				e++, el--;
+			if (!el)
+				return TRUE;
+			for (;; n++, nl--) {
+				if (like(e, el, n, nl))
+					return TRUE;
+				if (!nl)
+					return FALSE;
+			}
+		}
+		if (!nl || (*e != L'?' && *e != *n))
+			return FALSE;
+		e++, el--, n++, nl--;
+	}
+	return !nl;
+}
+BOOLEAN NTAPI my_FsRtlIsNameInExpression(PUNICODE_STRING e, PUNICODE_STRING n, BOOLEAN ic, PWCH t) { (void)ic; (void)t; return like(e->Buffer, e->Length / 2, n->Buffer, n->Length / 2); }
+
+VOID NTAPI my_IoSetShareAccess(ACCESS_MASK a, ULONG s, PFILE_OBJECT f, PSHARE_ACCESS x)
+{
+	f->ReadAccess = !!(a & (FILE_READ_DATA | FILE_EXECUTE));
+	f->WriteAccess = !!(a & (FILE_WRITE_DATA | FILE_APPEND_DATA));
+	f->SharedRead = !!(s & FILE_SHARE_READ);
+	f->SharedWrite = !!(s & FILE_SHARE_WRITE);
+	x->OpenCount = 1;
+	x->Readers = f->ReadAccess;
+	x->Writers = f->WriteAccess;
+	x->SharedRead = f->SharedRead;
+	x->SharedWrite = f->SharedWrite;
+}
+NTSTATUS NTAPI my_IoCheckShareAccess(ACCESS_MASK a, ULONG s, PFILE_OBJECT f, PSHARE_ACCESS x, BOOLEAN up)
+{
+	SHARE_ACCESS	one;
+
+	(void)up;
+	my_IoSetShareAccess(a, s, f, &one);
+	if ((f->ReadAccess && x->SharedRead < x->OpenCount) || (f->WriteAccess && x->SharedWrite < x->OpenCount) ||
+	    (x->Readers && !f->SharedRead) || (x->Writers && !f->SharedWrite))
+		return STATUS_SHARING_VIOLATION;
+	x->OpenCount++;
+	x->Readers += one.Readers;
+	x->Writers += one.Writers;
+	x->SharedRead += one.SharedRead;
+	x->SharedWrite += one.SharedWrite;
+	return STATUS_SUCCESS;
+}
+VOID NTAPI my_IoRemoveShareAccess(PFILE_OBJECT f, PSHARE_ACCESS x)
+{
+	x->OpenCount--;
+	x->Readers -= f->ReadAccess;
+	x->Writers -= f->WriteAccess;
+	x->SharedRead -= f->SharedRead;
+	x->SharedWrite -= f->SharedWrite;
+}
+PEPROCESS NTAPI my_IoGetCurrentProcess(VOID) { return NULL; }
+PEPROCESS NTAPI my_IoGetRequestorProcess(PIRP i) { (void)i; return NULL; }
+VOID NTAPI my_ProbeForWrite(PVOID p, SIZE_T l, ULONG a) { (void)p; (void)l; (void)a; }
+ULONG __cdecl my_DbgPrintEx(ULONG id, ULONG level, PCSTR fmt, ...)
+{
+	CHAR	line[300];
+	va_list	ap;
+
+	(void)id; (void)level;
+	va_start(ap, fmt);
+	_vsnprintf(line, sizeof(line) - 1, fmt, ap);
+	va_end(ap);
+	line[299] = 0;
+	host_printf("# %s", line);
+	return 0;
+}
+
+#define S(n) { #n, (void *)my_##n }
+static const struct { const char *name; void *fn; } symbols[] = {
+	S(ExAllocatePoolWithTag), S(ExFreePoolWithTag), S(ExFreePool), S(ExInitializeResourceLite),
+	S(ExDeleteResourceLite), S(ExAcquireResourceExclusiveLite), S(ExAcquireResourceSharedLite),
+	S(ExReleaseResourceLite), S(KeEnterCriticalRegion), S(KeLeaveCriticalRegion), S(KeInitializeEvent),
+	S(KeSetEvent), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
+	S(KeExpandKernelStackAndCallout), S(IoAllocateMdl), S(IoFreeMdl),
+	S(MmBuildMdlForNonPagedPool), S(MmProbeAndLockPages), S(MmMapLockedPagesSpecifyCache),
+	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IofCallDriver), S(IofCompleteRequest),
+	S(IoBuildDeviceIoControlRequest), S(IoCreateDevice), S(IoDeleteDevice), S(IoRegisterFileSystem),
+	S(IoRegisterPlugPlayNotification), S(IoAllocateWorkItem), S(IoFreeWorkItem), S(IoQueueWorkItem),
+	S(IoGetDeviceObjectPointer), S(ObfReferenceObject), S(ObfDereferenceObject), S(IoVerifyVolume),
+	S(CcInitializeCacheMap), S(CcUninitializeCacheMap), S(CcPurgeCacheSection), S(MmFlushImageSection),
+	S(CcCopyRead), S(CcMdlRead), S(CcMdlReadComplete), { "FsRtlCopyRead", unused },
+	{ "FsRtlMdlReadDev", unused }, { "FsRtlMdlReadCompleteDev", unused }, S(FsRtlAllocateFileLock),
+	S(FsRtlFreeFileLock), S(FsRtlCheckLockForReadAccess), S(FsRtlFastCheckLockForRead),
+	S(FsRtlFastUnlockAll), S(FsRtlProcessFileLock), S(FsRtlTeardownPerStreamContexts),
+	S(FsRtlIsNtstatusExpected), S(FsRtlNotifyInitializeSync), S(FsRtlNotifyUninitializeSync),
+	S(FsRtlNotifyFullChangeDirectory), S(FsRtlNotifyCleanup), S(FsRtlNotifyVolumeEvent),
+	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
+	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess),
+	S(ProbeForWrite), S(DbgPrintEx),
+};
+
+void *mock_symbol(const char *name)
+{
+	ULONG	i;
+
+	for (i = 0; i < ARRAYSIZE(symbols); i++)
+		if (!strcmp(symbols[i].name, name))
+			return symbols[i].fn;
+	return NULL;
+}

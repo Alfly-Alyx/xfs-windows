@@ -84,7 +84,15 @@ $(B)/openxfs.sys: $(DRV_OBJ)
 	@echo "  LD $@"; $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
 		--gc-sections --allow-multiple-definition --dynamicbase --nxcompat -o $@ $^ $(NTLIB)
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
-$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC)): $(B)/sys/%.o: %.c
+# Banc d'essai : charge openxfs.sys dans un programme ordinaire
+FSD_TEST := $(B)/sys/tests/fsd/ntos.o $(B)/sys/tests/fsd/test.o $(B)/obj/tests/fsd/host.o
+$(B)/fsd_test.exe: $(FSD_TEST)
+	@echo "  LD $@"; $(CC) $(LDFLAGS) -Wl,--allow-multiple-definition -o $@ $^ -lbcrypt -lntdll
+$(B)/obj/tests/fsd/host.o: tests/fsd/host.c tests/fsd/host.h
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -c -o $@ $<
+$(B)/sys/tests/fsd/%.o: tests/fsd/ntos.h tests/fsd/host.h
+$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/fsd/ntos.c tests/fsd/test.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
 		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<

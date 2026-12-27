@@ -1,0 +1,104 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# Essaie openxfs.sys sans Windows : tests/fsd le charge dans un programme (sous
+# wine) et lui envoie les memes requetes que Windows. Ce qu'il montre est compare
+# au noyau Linux. En root.
+# PARTIE : arbre, regles ou abimes (defaut : tout) ; DEBUT et ABIMES : graines.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
+mkdir "$T/mnt" "$T/xdg"
+trap 'umount "$T/mnt" 2>/dev/null; rm -rf "${T:?}"' EXIT
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-openxfs}
+WINE=/usr/lib/wine/wine64
+[ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
+cp "$here/../build/fsd_test.exe" "$here/../build/openxfs.sys" "$T" || exit 1
+cd "$T" || exit 1
+pass=0 fail=0
+fsd()	# essai [secteurs de 4 Kio]
+{
+	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
+		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe openxfs.sys v.img "$@" >win.raw 2>err
+	code=$?
+	tr -d '\r' <win.raw >win.log
+	grep -a '^[VDFL] ' win.log | sort >win.txt
+}
+ok() { pass=$((pass + 1)); echo "OK     $*"; }
+ko() { fail=$((fail + 1)); echo "ECHEC  $*"; grep -av '^[VDFL] ' win.log | head -${LIGNES:-15}; }
+. "$here/fill.sh"
+volume()	# gros-dossier secteur options de mkfs
+{
+	local big=$1 sector=$2 s; shift 2
+	rm -f v.img; truncate -s 2G v.img
+	mkfs.xfs -q "$@" v.img && mount -o loop v.img mnt || { ko "$* : preparation"; return; }
+	(fill "$big"; cd mnt || exit; ln -s /dossier3 absolu; ln -s ../é\ à/../dossier3/. detour
+	 ln -s boucle boucle; ln -s absolu/0 par-un-lien; ln -s vide/x impossible)
+	python3 "$here/fsd_tree.py" mnt "$(blkid -p -o value -s LABEL "$(findmnt -no SOURCE mnt)")" | sort >lin.txt
+	umount mnt
+	s=$(sha256sum <v.img)
+	if [ "$sector" = 4096 ]; then fsd arbre 4096; else fsd arbre; fi
+	if [ $code = 0 ] && cmp -s lin.txt win.txt; then
+		ok "arbre, ${*:-defaut} : $(wc -l <win.txt) noms ;$(grep -a '^# pile' win.log | tr -d '#')"
+	else
+		ko "arbre, $* (code $code)"; diff lin.txt win.txt | cut -c1-300 | head -10
+	fi
+	[ "$s" = "$(sha256sum <v.img)" ] || ko "$* : image modifiee"
+}
+partie() { [ -z "${PARTIE:-}" ] || [ "$PARTIE" = "$1" ]; }
+if partie arbre; then
+volume 60000 512 -L Essai
+volume 6001 512 -b size=1024 -n size=16384
+volume 6001 4096 -s size=4096 -m rmapbt=1 -d agcount=16
+[ -n "${GARDE:-}" ] && cp --sparse=always v.img lin.txt win.txt win.log "$GARDE"
+
+fi
+if partie regles; then
+# disque debranche : le driver rejoue le journal en memoire
+rm -f v.img; truncate -s 2G v.img; mkfs.xfs -q -m rmapbt=1 v.img; mount -o loop v.img mnt
+for i in 1 2; do (cd / && exec python3 "$here/journal_workload.py" "$T/mnt" $i) & done
+sleep 2; xfs_io -x -c "shutdown -f" mnt; wait; umount mnt
+cp --sparse=always v.img lin.img; dev=$(losetup -f --show lin.img); mount -o ro "$dev" mnt
+python3 "$here/fsd_tree.py" mnt "" | sort >lin.txt; umount mnt; losetup -d "$dev"; s=$(sha256sum <v.img)
+fsd arbre
+if [ $code = 0 ] && cmp -s lin.txt win.txt && [ "$s" = "$(sha256sum <v.img)" ]; then
+	ok "disque debranche : $(wc -l <win.txt) noms"
+else
+	ko "disque debranche (code $code)"; diff lin.txt win.txt | cut -c1-300 | head
+fi
+
+rm -f v.img; truncate -s 300M v.img; mkfs.xfs -q -L Regles v.img; mount -o loop v.img mnt
+(cd mnt; echo grand >A; echo petit >a; mkdir dossier; seq 5000 >dossier/fichier; ln -s dossier lien); umount mnt
+fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
+fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"
+[ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/regles.img"
+
+fi
+if partie abimes; then
+# volumes abimes : des erreurs, jamais de plantage. Sans sommes de controle (v4),
+# rien ne protege le driver a part ses propres verifications.
+{
+	printf 'x\n0 0\nd--755 0 0\n'
+	for k in {1..700}; do echo "f$k ---644 0 0 $here/fsd.sh"; done
+	printf 'd d--755 0 0\n'
+	for k in {1..90}; do echo "g$k ---644 0 0 $here/fsd.sh"; done
+	printf 'l l--777 0 0 ../f1\n$\n$\n'
+} >proto
+for ((i = ${DEBUT:-0}; i < ${DEBUT:-0} + ${ABIMES:-60}; i++)); do
+	rm -f v.img; truncate -s 320M v.img
+	if [ $((i % 3)) = 0 ]; then
+		mkfs.xfs -q -L abime v.img; mount -o loop v.img mnt
+		cp -r "$here/../driver" "$here" mnt; mkdir mnt/d; (cd mnt/d; touch {1..900}; ln -s ../driver l); umount mnt
+	else
+		mkfs.xfs -q -m crc=0 -p proto v.img
+	fi
+	xfs_db -x -c "blockget" -c "blocktrash -s $i -n $((5 + i)) -x 1 -y $((1 + i * 5))" v.img >/dev/null 2>&1
+	fsd limite
+	case $code in 0|1|10) ;; *) ko "volume abime, graine $i (code $code)"; [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/abime$i.img";; esac
+	if grep -aq "GRAVE\|ERREUR fin" win.log; then ko "volume abime, graine $i"; fi
+	[ $code = 0 ] || abimes=$((${abimes:-0} + 1))
+done
+ok "volumes abimes, graines ${DEBUT:-0} a $((i - 1)) : dont ${abimes:-0} avec des erreurs signalees"
+fi
+
+echo; echo "$pass reussis, $fail echoues"
+[ $fail = 0 ]

@@ -47,7 +47,7 @@ decode(const UCHAR *s, ULONG left, ULONG *cp)
 	return n;
 }
 
-/* out : NAME_CHARS caracteres ; rend le nombre de caracteres. */
+/* out : len caracteres au plus ; rend le nombre de caracteres. */
 ULONG
 name_to_utf16(const char *name, ULONG len, WCHAR *out)
 {

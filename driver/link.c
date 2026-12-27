@@ -33,9 +33,8 @@ ULONG
 fill_reparse(const char *link, REPARSE_DATA_BUFFER *r)
 {
 	WCHAR		*out = r->SymbolicLinkReparseBuffer.PathBuffer;
-	WCHAR		name[NAME_CHARS];
 	const char	*end;
-	ULONG		n = 0, chars, size;
+	ULONG		n = 0, size;
 
 	if (*link == '/')
 		out[n++] = L'\\';
@@ -46,18 +45,9 @@ fill_reparse(const char *link, REPARSE_DATA_BUFFER *r)
 			;
 		if (end == link)
 			break;
-		if (end - link > XC_NAME_MAX) {		/* introuvable de toute facon */
-			end = link + XC_NAME_MAX;
-			while (*end && *end != '/')
-				end++;
-			chars = name_to_utf16(link, XC_NAME_MAX, name);
-		} else {
-			chars = name_to_utf16(link, (ULONG)(end - link), name);
-		}
 		if (n && out[n - 1] != L'\\')
 			out[n++] = L'\\';
-		RtlCopyMemory(out + n, name, chars * sizeof(WCHAR));
-		n += chars;
+		n += name_to_utf16(link, (ULONG)(end - link), out + n);
 		link = end;
 	}
 	size = n * sizeof(WCHAR);

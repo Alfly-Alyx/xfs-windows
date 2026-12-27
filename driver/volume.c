@@ -208,6 +208,14 @@ mount_volume(PIO_STACK_LOCATION sp)
 	if (NT_SUCCESS(status) && !vcb->spare_vpb)
 		status = STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status)) {
+		__try {			/* leve une exception faute de memoire */
+			FsRtlNotifyInitializeSync(&vcb->notify_sync);
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			vcb->notify_sync = NULL;
+			status = STATUS_INSUFFICIENT_RESOURCES;
+		}
+	}
+	if (NT_SUCCESS(status)) {
 		job.vcb = vcb;
 		job.error = 0;
 		status = core_run(do_mount, &job);
@@ -216,7 +224,6 @@ mount_volume(PIO_STACK_LOCATION sp)
 		free_vcb(vcb);
 		return status;
 	}
-	FsRtlNotifyInitializeSync(&vcb->notify_sync);
 	vcb->volume.header.AllocationSize.QuadPart =
 		vcb->volume.header.FileSize.QuadPart =
 		vcb->volume.header.ValidDataLength.QuadPart = vcb->size;

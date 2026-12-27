@@ -74,7 +74,9 @@ int __mingw_vfprintf(FILE *f, const char *fmt, va_list ap)
 	UNREFERENCED_PARAMETER(f);
 	_vsnprintf(line, sizeof(line) - 1, fmt, ap);
 	line[sizeof(line) - 1] = '\0';
-	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL, "openxfs: %s", line);
+	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
+		   strlen(line) && line[strlen(line) - 1] == '\n' ? "openxfs: %s" :
+		   "openxfs: %s\n", line);
 	return 0;
 }
 
@@ -120,17 +122,11 @@ static void *no_localtime(const long long *t) { UNREFERENCED_PARAMETER(t); retur
 void *(*__imp__localtime64)(const long long *) = no_localtime;
 char *asctime(const void *t) { UNREFERENCED_PARAMETER(t); return ""; }
 
-/* Date des inodes modifies par le rejeu en memoire. */
+/* Le rejeu ne date que des inodes qu'il libere, et seulement en memoire. */
 int mingw_gettimeofday(void *tv, void *tz)
 {
-	LARGE_INTEGER	now;
-	LONG		*out = tv;	/* struct timeval : deux long de 32 bits */
-
 	UNREFERENCED_PARAMETER(tz);
-	KeQuerySystemTime(&now);
-	now.QuadPart -= 116444736000000000LL;
-	out[0] = (LONG)(now.QuadPart / 10000000);
-	out[1] = (LONG)(now.QuadPart % 10000000 / 10);
+	RtlZeroMemory(tv, 2 * sizeof(LONG));	/* struct timeval de Windows */
 	return 0;
 }
 
