@@ -355,6 +355,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			s = flush(&o);
 			close(&o);
 		}
+	} else if (!strcmp(op, "have")) {		/* deja la */
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "hash")) {
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "remount")) {
@@ -384,12 +386,27 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 	return s;
 }
 
+static LONGLONG size_of(const char *path)
+{
+	FILE_STANDARD_INFORMATION	info = { .EndOfFile.QuadPart = -1 };
+	struct open	o;
+	ULONG		got;
+
+	if (!NT_SUCCESS(open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT)))
+		return -1;
+	query(&o, FileStandardInformation, &info, sizeof(info), &got);
+	close(&o);
+	return info.EndOfFile.QuadPart;
+}
+
 void write_test(const char *ops)
 {
 	static char	op[20], a[5000], b[5000];
 	char		*text;
 	NTSTATUS	s;
+	BOOLEAN		full = FALSE;		/* le disque a deja ete plein */
 
+	host_thread_run();
 	while ((text = host_line(ops))) {
 		line++;
 		*a = *b = 0;
@@ -397,7 +414,12 @@ void write_test(const char *ops)
 		busy_close = !rnd(5);
 		s = one(op, a, b, text);
 		busy_close = FALSE;
-		if (!NT_SUCCESS(s)) {
+		if (s == STATUS_DISK_FULL)
+			full = TRUE;
+		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
+			     s == STATUS_OBJECT_PATH_NOT_FOUND)) {
+			host_printf("F %u %lld\n", line, size_of(a));
+		} else if (!NT_SUCCESS(s)) {
 			host_printf("ERREUR ligne %u : %x : %.200s\n", line, s, text);
 			if (++errors > 5)
 				return;

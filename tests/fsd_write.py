@@ -3,8 +3,10 @@
 """Ecritures par openxfs.sys (tests/fsd/write.c), verifiees par Linux.
 
 fsd_write.py ops graine nombre secteur >operations
+fsd_write.py prepare operations dossier : fichiers deja la, dont des copies par
+    reflink (lignes « have ») ; laisse peu de place si PLEIN=octets
 fsd_write.py check image operations journal-de-fsd_test
-fsd_write.py cut base trace operations dossier graine essais
+fsd_write.py cut base trace operations journal-de-fsd_test dossier graine essais
 
 check : l'arbre lu par Linux est celui du modele, xfs_repair ne trouve rien.
 cut : le disque tel qu'une coupure l'aurait laisse. Ce qui a ete enregistre
@@ -30,9 +32,10 @@ def pattern(off, n, seed):
 
 
 class Model:
-    def __init__(self):
+    def __init__(self, failed={}):
+        self.failed = failed        # ligne : taille du fichier ensuite, ou -1
         self.t = {}         # chemin : DIR, ("lien", cible pour Linux, genre) ou numero
-        self.f = {}         # numero : [contenu, attributs, date]
+        self.f = {}         # numero : [contenu, attributs, date, contenu inconnu]
         self.n = 0
         self.line = 0
 
@@ -44,7 +47,7 @@ class Model:
     def new(self, p):
         self.n += 1
         self.t[p] = self.n
-        self.f[self.n] = [bytearray(), 0, None]
+        self.f[self.n] = [bytearray(), 0, None, False]
 
     def write(self, p, off, n, seed):
         f = self.f[self.t[p]]
@@ -58,16 +61,29 @@ class Model:
         self.line += 1
         op, *a = line.split()
         t = self.t
+        if self.line in self.failed:        # disque plein
+            size = self.failed[self.line]
+            if size >= 0 and op in ("write", "append", "truncate", "replace"):
+                if a[0] not in t:
+                    self.new(a[0])
+                f = self.f[t[a[0]]]
+                f[0], f[2], f[3] = bytearray(size), None, True
+            return a[:2]
         if op == "mkdir":
             t[a[0]] = DIR
         elif op == "create":
             self.new(a[0])
+        elif op == "have":
+            self.new(a[0])
+            self.write(a[0], 0, int(a[1]), int(a[2]))
         elif op == "write":
             if a[0] not in t:
                 self.new(a[0])
             self.write(a[0], int(a[1]), int(a[2]), int(a[3]))
-        elif op == "append":
-            self.write(a[0], int(a[1]), int(a[2]), int(a[3]))
+        elif op == "append":            # a la fin, ou que soit la position prevue
+            f = self.f[t[a[0]]]
+            f[0].extend(pattern(int(a[1]), int(a[2]), int(a[3])))
+            f[2] = None
         elif op == "truncate":
             f = self.f[t[a[0]]]
             size = int(a[1])
@@ -77,7 +93,7 @@ class Model:
             f[0].extend(bytes(size - len(f[0])))
         elif op == "replace":
             f = self.f[t[a[0]]]
-            f[0], f[1], f[2] = bytearray(), 0, None
+            f[:] = bytearray(), 0, None, False
             self.write(a[0], 0, int(a[1]), int(a[2]))
         elif op == "rm":
             self.drop(a[0])
@@ -132,6 +148,12 @@ def make_ops(seed, count, sector):
     def under(q, p):
         return q == p or q.startswith(p + "/")
 
+    if seed % 2:
+        for i in range(6):          # original, puis copies
+            size, s = r.choice((3000, 70000, 4000000)), r.randrange(256)
+            out("have", f"ref{i}", size, s, "-")
+            for j in range(r.randrange(4)):
+                out("have", f"ref{i}-{j}", size, s, f"ref{i}")
     for i in range(count):
         k = r.random()
         files = [p for p, v in m.t.items() if isinstance(v, int)]
@@ -260,8 +282,8 @@ def differences(m, tree, paths, links=True):
         elif w == DIR or w[0] == "lien":
             out.append(f"{p} : {w} au lieu d'un fichier")
         else:
-            data, dos, date = m.f[v]
-            if w[2] != len(data) or w[3] != sha(data):
+            data, dos, date, unknown = m.f[v]
+            if w[2] != len(data) or not unknown and w[3] != sha(data):
                 out.append(f"{p} : contenu ({w[2]} octets au lieu de {len(data)})")
             if w[4] != dos & 7:
                 out.append(f"{p} : attributs {w[4]} au lieu de {dos & 7}")
@@ -277,13 +299,14 @@ def repair(img):
     return [l for l in x.stdout.splitlines() if "Phase" not in l and " - " not in l][:8] if x.returncode else []
 
 
-def check(img, opsfile, log):
+def check(img, opsfile, logfile):
     ops = open(opsfile).read().splitlines()
-    seen = {int(f[1]): f[2:] for f in (l.split() for l in open(log)) if f and f[0] == "H"}
-    m, bad = Model(), []
+    log = [l.split() for l in open(logfile) if l[:2] == "H "]
+    seen = {int(f[1]): f[2:] for f in log}
+    m, bad = Model(refusals(logfile)), []
     for i, line in enumerate(ops, 1):
         m.apply(line)
-        if line.startswith("hash"):
+        if line.startswith("hash") and i not in m.failed and not m.f[m.t[line.split()[1]]][3]:
             v = m.t[line.split()[1]]
             want = [str(len(m.f[v][0])), str(sum(x == v for x in m.t.values())), sha(m.f[v][0])]
             if seen.get(i) != want:
@@ -297,25 +320,52 @@ def check(img, opsfile, log):
     else:
         tree = read_tree(mnt)
         run("umount", mnt)
-        bad += [f"{p} : en trop" for p in tree if p not in m.t]
+        bad += [f"{p} : en trop" for p in tree if p not in m.t and p != "bourrage"]
         bad += differences(m, tree, m.t)
-    print("\n".join(bad[:12]) or f"{len(ops)} operations, {len(m.t)} noms, {len(seen)} relectures")
+    print("\n".join(bad[:12]) or f"{len(ops)} operations, {len(m.t)} noms, {len(seen)} relectures, {len(m.failed)} refus")
     return bool(bad)
 
 
-def cut(base, trace, opsfile, work, seed, tries):
+def prepare(opsfile, mnt):
+    for line in open(opsfile):
+        op, *a = line.split()
+        if op != "have":
+            break
+        if a[3] != "-":
+            subprocess.check_call(["cp", "--reflink=auto", f"{mnt}/{a[3]}", f"{mnt}/{a[0]}"])
+        else:
+            with open(f"{mnt}/{a[0]}", "wb") as f:
+                f.write(pattern(0, int(a[1]), int(a[2])))
+    left = int(os.environ.get("PLEIN") or 0)
+    if left:
+        run("xfs_io", "-x", "-c", "resblks 0", mnt)     # reserve interne de Linux
+        os.sync()
+        with open(mnt + "/bourrage", "wb") as f:
+            for _ in range(4):
+                s = os.statvfs(mnt)
+                n = s.f_bavail * s.f_bsize - left
+                if n > 0:
+                    os.posix_fallocate(f.fileno(), f.seek(0, 2), n)
+                    os.sync()
+
+
+def refusals(log):
+    return {int(f[1]): int(f[2]) for f in (l.split() for l in open(log)) if f and f[0] == "F"}
+
+
+def cut(base, trace, opsfile, log, work, seed, tries):
     r = random.Random(seed)
     trace = read_trace(trace)
     ops = open(opsfile).read().splitlines()
-    log = run("xfs_db", "-r", "-c", "sb 0", "-c", "p sectsize", base).stdout
-    sector = int(log.split(" = ")[1])
+    out = run("xfs_db", "-r", "-c", "sb 0", "-c", "p sectsize", base).stdout
+    sector = int(out.split(" = ")[1])
     img, mnt = work + "/coupe.img", work + "/mnt"
     os.makedirs(mnt, exist_ok=True)
     places = [i for i, e in enumerate(trace) if e[0] in b"WF"]
     cuts = sorted(r.choice(places) + 1 for _ in range(tries))
     subprocess.check_call(["cp", "--sparse=always", base, work + "/cumul.img"])
     cumul, done = open(work + "/cumul.img", "r+b", 0), 0
-    m, kept, bad = Model(), 0, 0
+    m, kept, bad = Model(refusals(log)), 0, 0
     for c in cuts:
         last = max((i for i in range(c) if trace[i][0] == b"F"), default=-1) + 1
         for k, off, data in trace[done:last]:
@@ -334,7 +384,7 @@ def cut(base, trace, opsfile, work, seed, tries):
         while m.line < low:
             m.apply(ops[m.line])
         touched = set()
-        later = Model()
+        later = Model(m.failed)
         later.__dict__.update(t=dict(m.t), f={k: [bytearray(v[0]), *v[1:]] for k, v in m.f.items()}, n=m.n, line=m.line)
         for i in range(low, high):
             inodes = [later.t.get(p) for p in ops[i].split()[1:3]]
@@ -363,7 +413,9 @@ def cut(base, trace, opsfile, work, seed, tries):
 if __name__ == "__main__":
     if sys.argv[1] == "ops":
         make_ops(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
+    elif sys.argv[1] == "prepare":
+        prepare(*sys.argv[2:4])
     elif sys.argv[1] == "check":
         sys.exit(check(*sys.argv[2:5]))
     else:
-        sys.exit(1 if cut(*sys.argv[2:6], int(sys.argv[6]), int(sys.argv[7])) else 0)
+        sys.exit(1 if cut(*sys.argv[2:7], int(sys.argv[7]), int(sys.argv[8])) else 0)
