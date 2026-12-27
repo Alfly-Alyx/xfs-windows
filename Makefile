@@ -80,8 +80,9 @@ KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-pr
 DRV_SRC := $(wildcard driver/*.c)
 DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
 driver: $(B)/openxfs.sys $(B)/openxfs-debug.sys
+# --disable-tsaware : avec ce drapeau, Windows refuse de charger (0xc0000018)
 KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
-	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat
+	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat --disable-tsaware
 # Memes adresses dans les deux : openxfs-debug.sys sert a lire une pile
 $(B)/openxfs.sys: $(DRV_OBJ)
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
