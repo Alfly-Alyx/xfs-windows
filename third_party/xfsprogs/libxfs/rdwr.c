@@ -1196,7 +1196,13 @@ xfs_buf_delwri_submit(
 
 	list_for_each_entry_safe(bp, n, buffer_list, b_list) {
 		list_del_init(&bp->b_list);
+		bp->b_flags &= ~LIBXFS_B_DELWRI_Q;
 		error2 = libxfs_bwrite(bp);
+		/* Log recovery attaches a log item only to carry the LSN. */
+		if (bp->b_log_item && !bp->b_transp) {
+			kmem_cache_free(xfs_buf_item_cache, bp->b_log_item);
+			bp->b_log_item = NULL;
+		}
 		if (!error)
 			error = error2;
 		libxfs_buf_relse(bp);
@@ -1221,6 +1227,7 @@ xfs_buf_delwri_cancel(
 		bp = list_first_entry(list, struct xfs_buf, b_list);
 
 		list_del_init(&bp->b_list);
+		bp->b_flags &= ~LIBXFS_B_DELWRI_Q;
 		libxfs_buf_relse(bp);
 	}
 }

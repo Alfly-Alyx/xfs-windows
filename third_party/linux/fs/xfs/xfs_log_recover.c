@@ -1717,6 +1717,7 @@ xlog_clear_stale_blocks(
 	return 0;
 }
 
+#ifndef OPENXFS_USERSPACE
 /*
  * Release the recovered intent item in the AIL that matches the given intent
  * type and intent id.
@@ -1772,6 +1773,8 @@ xlog_recover_iget(
 
 	return 0;
 }
+
+#endif /* !OPENXFS_USERSPACE */
 
 /******************************************************************************
  *
@@ -2453,6 +2456,7 @@ xlog_recover_process_data(
 	return 0;
 }
 
+#ifndef OPENXFS_USERSPACE
 /* Take all the collected deferred ops and finish them in order. */
 static int
 xlog_finish_defer_ops(
@@ -2814,6 +2818,8 @@ xlog_recover_process_iunlinks(
 		xlog_recover_iunlink_ag(pag);
 }
 
+#endif /* !OPENXFS_USERSPACE */
+
 STATIC void
 xlog_unpack_data(
 	struct xlog_rec_header	*rhead,
@@ -3003,12 +3009,12 @@ xlog_do_recovery_pass(
 		 */
 		h_size = be32_to_cpu(rhead->h_size);
 		h_len = be32_to_cpu(rhead->h_len);
-		if (h_len > h_size && h_len <= log->l_mp->m_logbsize &&
+		if (h_len > h_size && h_len <= log->l_iclog_size &&
 		    rhead->h_num_logops == cpu_to_be32(1)) {
 			xfs_warn(log->l_mp,
 		"invalid iclog size (%d bytes), using lsunit (%d bytes)",
-				 h_size, log->l_mp->m_logbsize);
-			h_size = log->l_mp->m_logbsize;
+				 h_size, log->l_iclog_size);
+			h_size = log->l_iclog_size;
 		}
 
 		error = xlog_valid_rec_header(log, rhead, tail_blk, h_size);
@@ -3271,6 +3277,26 @@ out_cancel:
 	return error;
 }
 
+#ifdef OPENXFS_USERSPACE
+/* Point d'entree de openXFS : localise le journal, puis le rejoue. */
+int
+xlog_replay_locate(
+	struct xlog	*log,
+	xfs_daddr_t	*head_blk,
+	xfs_daddr_t	*tail_blk)
+{
+	return xlog_find_tail(log, head_blk, tail_blk);
+}
+
+int
+xlog_replay_items(
+	struct xlog	*log,
+	xfs_daddr_t	head_blk,
+	xfs_daddr_t	tail_blk)
+{
+	return xlog_do_log_recovery(log, head_blk, tail_blk);
+}
+#else
 /*
  * Do the actual recovery
  */
@@ -3513,4 +3539,4 @@ xlog_recover_cancel(
 	if (xlog_recovery_needed(log))
 		xlog_recover_cancel_intents(log);
 }
-
+#endif /* OPENXFS_USERSPACE */

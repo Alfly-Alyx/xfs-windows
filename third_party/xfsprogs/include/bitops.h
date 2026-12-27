@@ -55,7 +55,7 @@ static inline unsigned fls_long(unsigned long l)
  * ffz: find first zero bit.
  * Result is undefined if no zero bit exists.
  */
-#define ffz(x)	ffs(~(x))
+#define ffz(x)	(ffs(~(x)) - 1)
 
 /*
  * XFS bit manipulation routines.  Repeated here so that some programs

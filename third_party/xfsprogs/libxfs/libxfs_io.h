@@ -109,6 +109,7 @@ bool xfs_verify_magic16(struct xfs_buf *bp, __be16 dmagic);
 #define LIBXFS_B_UPTODATE	0x0008	/* buffer is sync'd to disk */
 #define LIBXFS_B_DISCONTIG	0x0010	/* discontiguous buffer */
 #define LIBXFS_B_UNCHECKED	0x0020	/* needs verification */
+#define LIBXFS_B_DELWRI_Q	0x0040	/* on a delwri queue */
 
 typedef unsigned int xfs_buf_flags_t;
 
@@ -239,6 +240,11 @@ int libxfs_buf_read_uncached(struct xfs_buftarg *targ, xfs_daddr_t daddr,
 static inline bool
 xfs_buf_delwri_queue(struct xfs_buf *bp, struct list_head *buffer_list)
 {
+	/* Log recovery can queue the same buffer several times. */
+	if (bp->b_flags & LIBXFS_B_DELWRI_Q)
+		return true;
+	/* Its content is valid: a later read must not fetch the disk copy. */
+	bp->b_flags |= LIBXFS_B_DELWRI_Q | LIBXFS_B_UPTODATE;
 	xfs_buf_hold(bp);
 	list_add_tail(&bp->b_list, buffer_list);
 	return true;

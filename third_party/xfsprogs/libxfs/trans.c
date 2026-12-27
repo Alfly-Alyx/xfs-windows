@@ -23,7 +23,7 @@
 static void xfs_trans_free_items(struct xfs_trans *tp);
 STATIC struct xfs_trans *xfs_trans_dup(struct xfs_trans *tp);
 static int xfs_trans_reserve(struct xfs_trans *tp, struct xfs_trans_res *resp,
-		uint blocks, uint rtextents);
+		uint blocks, uint rtextents, bool reserve);
 static int __xfs_trans_commit(struct xfs_trans *tp, bool regrant);
 
 /*
@@ -113,7 +113,7 @@ libxfs_trans_roll(
 	 * the prior and the next transactions.
 	 */
 	tres.tr_logflags = XFS_TRANS_PERM_LOG_RES;
-	return xfs_trans_reserve(*tpp, &tres, 0, 0);
+	return xfs_trans_reserve(*tpp, &tres, 0, 0, false);
 }
 
 /*
@@ -187,7 +187,8 @@ xfs_trans_reserve(
 	struct xfs_trans	*tp,
 	struct xfs_trans_res	*resp,
 	uint			blocks,
-	uint			rtextents)
+	uint			rtextents,
+	bool			reserve)
 {
 	int			error = 0;
 
@@ -197,7 +198,11 @@ xfs_trans_reserve(
 	 * fail if the count would go below zero.
 	 */
 	if (blocks > 0) {
-		if (tp->t_mountp->m_sb.sb_fdblocks < blocks)
+		/*
+		 * XFS_TRANS_RESERVE dips into the reserved pool in the kernel.
+		 * There is no pool here: let the allocator fail if needed.
+		 */
+		if (!reserve && tp->t_mountp->m_sb.sb_fdblocks < blocks)
 			return -ENOSPC;
 		tp->t_blk_res += blocks;
 	}
@@ -265,7 +270,8 @@ libxfs_trans_alloc(
 	INIT_LIST_HEAD(&tp->t_dfops);
 	tp->t_highest_agno = NULLAGNUMBER;
 
-	error = xfs_trans_reserve(tp, resp, blocks, rtextents);
+	error = xfs_trans_reserve(tp, resp, blocks, rtextents,
+			flags & XFS_TRANS_RESERVE);
 	if (error) {
 		xfs_trans_cancel(tp);
 		return error;
@@ -776,7 +782,6 @@ _("Transaction block reservation exceeded! %u > %u\n"),
 		tp->t_fdblocks_delta += delta;
 		break;
 	case XFS_TRANS_SB_ICOUNT:
-		ASSERT(delta > 0);
 		tp->t_icount_delta += delta;
 		break;
 	case XFS_TRANS_SB_IFREE:

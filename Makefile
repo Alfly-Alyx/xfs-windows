@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
-# Compile mkfs.xfs et xfs_repair en executables Windows x64.
+# Compile mkfs.xfs, xfs_repair et xfs_replay en executables Windows x64.
 #   Linux : make            (paquet gcc-mingw-w64-x86-64-posix)
 #   Windows : make CROSS=   (MSYS2, environnement MINGW64)
 CROSS	?= x86_64-w64-mingw32-
@@ -31,12 +31,19 @@ MKFS_SRC := $(X)/mkfs/proto.c $(X)/mkfs/xfs_mkfs.c
 REPAIR_SRC := $(addprefix $(X)/repair/,$(repair_mk))
 WIN_SRC := win/src/win_posix.c win/src/win_platform.c
 
+# Rejeu du journal : code de Linux 6.6 et couche qui le relie a libxfs
+L	:= third_party/linux/fs/xfs
+REPLAY_SRC := $(wildcard replay/*.c) $(wildcard $(L)/*.c)
+
 obj = $(patsubst %.c,$(B)/obj/%.o,$(1))
 
-all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/open_test.exe
+all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/xfs_replay.exe $(B)/open_test.exe
 
 $(B)/mkfs.xfs.exe: $(call obj,$(MKFS_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_repair.exe: $(call obj,$(REPAIR_SRC) $(WIN_SRC)) $(B)/libxfs.a
+$(B)/xfs_replay.exe: $(call obj,$(REPLAY_SRC) $(WIN_SRC)) $(B)/libxfs.a
+$(call obj,$(REPLAY_SRC)): CPPFLAGS := -Ireplay -Ireplay/include -I$(L)/libxfs \
+	$(CPPFLAGS) -include replay/include/kernel_shim.h
 $(B)/open_test.exe: $(call obj,tests/open_test.c $(WIN_SRC)) $(B)/libxfs.a
 %.exe:
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)

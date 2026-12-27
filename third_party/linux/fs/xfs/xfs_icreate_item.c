@@ -20,6 +20,7 @@
 #include "xfs_ialloc.h"
 #include "xfs_trace.h"
 
+#ifndef OPENXFS_USERSPACE
 struct kmem_cache	*xfs_icreate_cache;		/* inode create item */
 
 static inline struct xfs_icreate_item *ICR_ITEM(struct xfs_log_item *lip)
@@ -116,6 +117,7 @@ xfs_icreate_log(
 	tp->t_flags |= XFS_TRANS_DIRTY;
 	set_bit(XFS_LI_DIRTY, &icp->ic_item.li_flags);
 }
+#endif /* !OPENXFS_USERSPACE */
 
 static enum xlog_recover_reorder
 xlog_recover_icreate_reorder(
