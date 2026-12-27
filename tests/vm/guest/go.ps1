@@ -67,7 +67,7 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
 . C:\t\ecrire.ps1
 
 # USB key: read completely, then unplugged during a read, several times
-foreach ($tour in 1..$(if ($court) { 14 } else { 4 })) {
+foreach ($tour in 1..$(if ($court) { 40 } else { 10 })) {
   Note 'HOTE brancher'
   foreach ($i in 1..30) { Start-Sleep 1; $k = Get-Disk | ? BusType -eq 'USB'; if ($k) { break } }
   if (!$k) { Note 'ECHEC cle USB absente'; break }
@@ -76,7 +76,7 @@ foreach ($tour in 1..$(if ($court) { 14 } else { 4 })) {
   if ($k.IsReadOnly) { Set-Disk $k.Number -IsOffline $true -ErrorAction SilentlyContinue; Set-Disk $k.Number -IsReadOnly $false }
   if ((Get-Disk $k.Number).IsOffline) { Set-Disk $k.Number -IsOffline $false }
   $x = Lettre 'USB'; Verdict $x "cle USB montee toute seule, lettre $x (tour $tour)"; if (!$x) { Etat $k.Number; break }
-  if ($tour -eq 1 -and !$court) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
+  if ($tour -eq 1) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
   if ($tour -eq 1) { Verdict ((Defrag "${x}:", '/L') -eq 4) 'xfsdefrag : TRIM demande sur un disque qui n''en a pas : code 4' }
   $p = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\t\u.txt; $null = $p.Handle
   # what is saved (flushed) must survive being unplugged during other writes
