@@ -8,7 +8,7 @@ Unicode true
 !include "x64.nsh"
 
 !define NAME      "openXFS"
-!define VERSION   "0.1"
+!define VERSION   "0.1.1"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define FORMAT    "Software\VolFormat\FileSystems"
 
