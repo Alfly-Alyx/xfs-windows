@@ -23,7 +23,7 @@
 
 enum { NOT_XFS = 1, BAD_USAGE, NO_ACCESS, FAILED, STOPPED };
 
-static BOOL		french, verbose;
+static BOOL		french, verbose, scheduled;
 static volatile LONG	stop;
 
 #define T(en, fr)	(french ? L##fr : L##en)
@@ -415,18 +415,45 @@ static int property(HANDLE h, STORAGE_PROPERTY_ID id)
 	return out.value != 0;
 }
 
+/*
+ * La tache de Windows passe chaque semaine, mais ne refait le TRIM d'un SSD qu'une fois
+ * par mois : celui des fichiers supprimes est deja parti a leur suppression.
+ */
+#define TRIM_DATES	L"SOFTWARE\\openXFS\\Trim"
+#define TRIM_PERIOD	(30 * 24 * 3600 * 10000000ULL)
+
+static BOOL trimmed_lately(const WCHAR *serial)
+{
+	ULONGLONG	last, now;
+	DWORD		size = sizeof(last);
+
+	GetSystemTimeAsFileTime((FILETIME *)&now);
+	/* une date a venir vient d'une horloge remise a l'heure : elle ne compte pas */
+	return !RegGetValueW(HKEY_LOCAL_MACHINE, TRIM_DATES, serial, RRF_RT_REG_QWORD, NULL, &last,
+			     &size) && last <= now && now - last < TRIM_PERIOD;
+}
+
+static void remember_trim(const WCHAR *serial)
+{
+	ULONGLONG	now;
+
+	GetSystemTimeAsFileTime((FILETIME *)&now);
+	RegSetKeyValueW(HKEY_LOCAL_MACHINE, TRIM_DATES, serial, REG_QWORD, &now, sizeof(now));
+}
+
 static int one_volume(WCHAR letter, WCHAR action)
 {
 	struct volume	v = { .letter = letter };
 	WCHAR		root[] = { letter, L':', L'\\', 0 }, dev[] = { L'\\', L'\\', L'.', L'\\', letter, L':', 0 };
-	WCHAR		fs[32] = L"";
-	DWORD		spc = 0, bps = 0, a, b;
+	WCHAR		fs[32] = L"", serial[9];
+	DWORD		spc = 0, bps = 0, a, b, id = 0;
 	int		seek, trim, code = 0;
 
-	if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 32) || wcscmp(fs, L"XFS")) {
+	if (!GetVolumeInformationW(root, NULL, 0, &id, NULL, NULL, fs, 32) || wcscmp(fs, L"XFS")) {
 		fwprintf(stderr, T("%lc: is not an XFS volume.\n", "%lc: n'est pas un volume XFS.\n"), letter);
 		return NOT_XFS;
 	}
+	swprintf(serial, 9, L"%08lx", id);
 	GetDiskFreeSpaceW(root, &spc, &bps, &a, &b);
 	v.cluster = (LONGLONG)spc * bps;
 	v.h = CreateFileW(dev, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
@@ -440,10 +467,19 @@ static int one_volume(WCHAR letter, WCHAR action)
 	if (verbose)
 		wprintf(L"%lc: seek penalty %d, TRIM %d\n", letter, seek, trim);
 	if (action == L'O') {
-		/* sans temps de recherche, l'ordre des morceaux ne change rien */
-		if (trim == 1)
+		/*
+		 * Comme Windows : un disque dur est defragmente, meme s'il accepte TRIM. Sans
+		 * temps de recherche, l'ordre des morceaux ne change rien : TRIM seulement.
+		 */
+		if (seek != 1 && trim == 1 && scheduled && trimmed_lately(serial)) {
+			wprintf(T("%lc: already trimmed less than a month ago\n",
+				  "%lc: TRIM deja fait il y a moins d'un mois\n"), letter);
+		} else if (seek != 1 && trim == 1) {
 			code = trim_volume(&v);
-		if (seek == 1 && !stop) {
+			if (!code && !stop)
+				remember_trim(serial);
+		}
+		if (seek == 1) {
 			analyse(&v);
 			if (percent(&v) >= NEEDS_DEFRAG)
 				code = defrag_volume(&v);
@@ -480,6 +516,8 @@ int wmain(int argc, wchar_t **argv)
 				all = TRUE;
 			else if (c == L'V')
 				verbose = TRUE;
+			else if (c == L'S')
+				scheduled = TRUE;
 			else if (c == L'B')	/* tache planifiee : disque et processeur au plus bas */
 				SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
 			else
@@ -491,16 +529,16 @@ int wmain(int argc, wchar_t **argv)
 		}
 	}
 	if (bad || (!letter && !all)) {
-		fputws(T("xfsdefrag X: | /C  [/O | /A | /D | /L] [/B] [/V]\n"
+		fputws(T("xfsdefrag X: | /C  [/O | /A | /D | /L] [/B] [/S] [/V]\n"
 			 "  /C  every fixed XFS volume\n"
 			 "  /O  what suits the disk: TRIM (SSD), or defragmentation if needed (HDD); default\n"
 			 "  /A  analyse only    /D  defragment    /L  TRIM free space\n"
-			 "  /B  background priority    /V  details\n",
-			 "xfsdefrag X: | /C  [/O | /A | /D | /L] [/B] [/V]\n"
+			 "  /B  background priority    /S  scheduled: TRIM at most monthly    /V  details\n",
+			 "xfsdefrag X: | /C  [/O | /A | /D | /L] [/B] [/S] [/V]\n"
 			 "  /C  tous les volumes XFS fixes\n"
 			 "  /O  selon le disque : TRIM (SSD), ou defragmentation si besoin (HDD) ; par defaut\n"
 			 "  /A  analyser    /D  defragmenter    /L  TRIM de l'espace libre\n"
-			 "  /B  priorite d'arriere-plan    /V  details\n"), stderr);
+			 "  /B  priorite d'arriere-plan    /S  tache planifiee : TRIM une fois par mois    /V  details\n"), stderr);
 		return BAD_USAGE;
 	}
 	SetConsoleCtrlHandler(on_break, TRUE);
