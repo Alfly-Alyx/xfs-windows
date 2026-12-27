@@ -1,14 +1,102 @@
 [English](README.md)
 
-# openXFS : XFS pour Windows
+# XFS for Windows
 
-`mkfs.xfs.exe` (formatage) et `xfs_repair.exe` (vérification et réparation) sont
-compilés pour Windows x64 à partir de xfsprogs 6.6.0. `xfs_replay.exe` rejoue le
-journal d'un volume coupé sans démontage, avec le code du noyau Linux 6.6. Tout s'exécute en espace
-utilisateur : aucun driver n'est installé. Le driver noyau est en développement sur la
-branche `driver`. Il n'a jamais été chargé dans un vrai Windows : ne pas l'installer.
+Un driver qui permet à Windows 10 et 11 (x64) de lire et d'écrire des disques XFS, avec
+les outils qui l'accompagnent. Il s'appelait openXFS avant la version 0.2.
 
-## Limites
+**C'est une version d'essai.** Le driver a une signature d'essai : Windows ne le charge
+qu'en mode test. L'essayer d'abord dans une machine virtuelle, avec des disques dont le
+contenu peut être perdu.
+
+| | |
+|---|---|
+| `xfsfsd.sys` | le driver : monte, lit et écrit les volumes XFS |
+| `xfsfmt.dll` | ajoute XFS à [VolFormat](https://github.com/Alfly-Alyx/VolFormat), l'utilitaire de formatage |
+| `xfsdefrag.exe` | TRIM et défragmentation |
+| `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour un module chkdsk |
+| `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | les outils de Linux, pour des fichiers image seulement ; non installés |
+
+Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pas WinFsp.
+
+## Le driver
+
+- Les volumes XFS se montent tout seuls et reçoivent une lettre, sur les disques internes
+  et externes. Un disque interne garde sa lettre après un redémarrage, comme avec NTFS.
+- Les modifications passent par le journal XFS, au format de Linux. Quand un disque est
+  débranché sans être éjecté, le montage suivant, sous Windows ou sous Linux, rejoue le
+  journal : le système de fichiers reste cohérent. Comme avec NTFS, ce qu'un programme
+  n'avait pas encore enregistré est perdu.
+- Les liens symboliques, jonctions, liens physiques et raccourcis fonctionnent. Une
+  jonction, ou un lien vers un autre lecteur, est gardée comme lien symbolique, avec un
+  attribut étendu (`user.xfsfsd.reparse`) qui conserve sa forme exacte pour Windows.
+- Les fichiers supprimés sont signalés aux SSD par TRIM, sauf si Windows est réglé pour ne
+  pas le faire (`fsutil behavior set DisableDeleteNotify 1`).
+
+### Limites
+
+- Montés en lecture seule, ou refusés : quotas, section temps réel, journal externe et
+  fonctions plus récentes que Linux 6.6. L'ancien format v4 est en lecture seule.
+- Les droits d'accès ne sont pas traduits : tout utilisateur de Windows accède à tout le
+  volume. Un nouveau fichier reçoit le propriétaire et les droits de son dossier.
+- Pas d'attributs étendus, de flux nommés, de compression, de chiffrement ni de
+  `fsutil hardlink list`.
+- `xfsdefrag` ne déplace pas les fichiers qui partagent des blocs (`cp --reflink`).
+
+## Installation
+
+`XFS-for-Windows-setup.exe` installe tout, en anglais ou en français selon Windows ; `/S`
+installe sans fenêtre. Il retire d'abord openXFS s'il est présent. Le driver n'est installé
+que si Windows est en mode test :
+
+    bcdedit /set testsigning on       (administrateur, puis redémarrer ; Secure Boot désactivé)
+
+Si VolFormat manque, `get_volformat.exe` télécharge la version 1.0 depuis GitHub, vérifie
+son empreinte SHA-256 et l'installe sans fenêtre. Si ce n'est pas possible, le reste est
+quand même installé, sans entrée XFS dans VolFormat ; relancer l'installation plus tard.
+
+## Formatage
+
+Dans VolFormat, choisir XFS.
+
+- Volume de 300 Mio au minimum, étiquette de 12 octets au plus.
+- Blocs proposés : 1024, 2048 et 4096 octets (4096 par défaut). Linux ne monte les
+  blocs plus grands qu'à partir de la version 6.12.
+- Le superbloc est écrit en dernier : un formatage interrompu laisse un volume non
+  formaté, jamais un volume XFS incomplet.
+
+## Optimisation (TRIM et défragmentation)
+
+    xfsdefrag.exe X:        ce qui convient au disque : TRIM (SSD) ou défragmentation (disque dur)
+    xfsdefrag.exe /C /O /S  tous les volumes XFS fixes, comme la tâche planifiée
+
+L'installation crée la tâche `XFS for Windows\Optimisation`, avec les réglages de la tâche de
+Windows pour NTFS : chaque semaine, quand le PC est inactif et sur secteur. Elle ne refait
+le TRIM d'un SSD qu'une fois par mois au plus. Codes de retour : 0 réussi, 1 le volume n'est pas XFS, 2 arguments
+incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec, 5 interrompu,
+6 disque déjà en cours d'optimisation
+(avec `/S` : 0, la tâche repassera). Pendant une optimisation, le mutex
+`Global\VolFormatOptimize-Disk<numéro du disque>` est pris. Avec `/C`, c'est le dernier code non nul.
+
+## Vérification et réparation
+
+`uxfs.dll` exporte `ChkdskEx`, qui lance `xfs_repair` sur le volume dans un processus à
+part. L'interface est provisoire. Elle vérifie d'abord que le volume est en XFS et n'écrit
+jamais sur un autre. Le chkdsk de Windows voit un disque XFS comme RAW et charge
+`uraw.dll`, pas cette DLL ; XFS for Windows n'installe, ne modifie et ne retire pas
+`uraw.dll`.
+
+## Outils pour fichiers image
+
+    fsutil file createnew essai.img 1073741824
+    mkfs.xfs.exe essai.img
+    xfs_repair.exe -n essai.img
+
+    xfs_replay.exe -n copie.img     (indique si le journal doit être rejoué)
+    xfs_replay.exe copie.img
+
+`essai-windows.cmd` crée et vérifie une image dans `%TEMP%`, puis rejoue le journal
+de `journal-a-rejouer.img`, une image coupée en pleine écriture sous Linux.
 
 - Seuls des **fichiers image** sont acceptés. Tout disque, volume ou périphérique
   Windows est refusé (`win/src/win_image.c`).
@@ -23,53 +111,11 @@ branche `driver`. Il n'a jamais été chargé dans un vrai Windows : ne pas l'in
   réel, le journal externe et les attributs étendus journalisés.
 - `mkfs.xfs -p` n'accepte que des identifiants numériques d'utilisateur et de groupe.
 
-- `xfsfmt.dll` est la seule partie qui écrit sur un vrai volume : celui que
-  VolFormat lui désigne, après confirmation. Elle n'ouvre rien d'autre.
-
-## Formatage de disques avec VolFormat
-
-[VolFormat](https://github.com/Alfly-Alyx/VolFormat) est l'utilitaire de formatage.
-`openXFS-setup.exe` y ajoute XFS (`xfsfmt.dll` et une clé de registre). Si VolFormat
-manque, `get_volformat.exe` télécharge la version 1.0 depuis GitHub, vérifie son
-empreinte SHA-256 et l'installe sans fenêtre. L'entrée XFS n'est ajoutée qu'une
-fois VolFormat présent : s'il ne peut pas être installé (sans connexion par exemple),
-openXFS s'installe quand même, sans entrée XFS ; il suffit de relancer l'installation
-plus tard. `/S` installe openXFS sans fenêtre.
-
-- Volume de 300 Mio au minimum, étiquette de 12 octets au plus.
-- Blocs proposés : 1024, 2048 et 4096 octets (4096 par défaut). Linux ne monte les
-  blocs plus grands qu'à partir de la version 6.12.
-- Le superbloc est écrit en dernier : un formatage interrompu laisse un volume non
-  formaté, jamais un volume XFS incomplet.
-
-## Utilisation
-
-    fsutil file createnew essai.img 1073741824
-    mkfs.xfs.exe essai.img
-    xfs_repair.exe -n essai.img
-
-    xfs_replay.exe -n copie.img     (indique si le journal doit être rejoué)
-    xfs_replay.exe copie.img
-
-`essai-windows.cmd` crée et vérifie une image dans `%TEMP%`, puis rejoue le journal
-de `journal-a-rejouer.img`, une image coupée en pleine écriture sous Linux.
-
-## Optimisation (TRIM et défragmentation)
-
-    xfsdefrag.exe X:        ce qui convient au disque : TRIM (SSD) ou défragmentation (disque dur)
-    xfsdefrag.exe /C /O /S  tous les volumes XFS fixes, comme la tâche planifiée
-
-L'installation crée la tâche `openXFS\Optimisation`, avec les réglages de la tâche de
-Windows pour NTFS. Codes de retour : 0 réussi, 1 le volume n'est pas XFS, 2 arguments
-incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec, 5 interrompu,
-6 disque déjà en cours d'optimisation
-(avec `/S` : 0, la tâche repassera). Pendant une optimisation, le mutex
-`Global\VolFormatOptimize-Disk<numéro du disque>` est pris. Avec `/C`, c'est le dernier code non nul.
-
 ## Compilation
 
-    make            # Linux, paquet gcc-mingw-w64-x86-64-posix
-    make setup      # programme d'installation, paquet nsis
+    make            # Linux : gcc-mingw-w64-x86-64-posix
+    make driver     # clang, lld et llvm
+    make setup      # programme d'installation : nsis, osslsigncode et openssl
     make CROSS=     # Windows, MSYS2 MINGW64 (prévu, non essayé)
 
 ## Tests
@@ -87,8 +133,12 @@ charge.
 `tests/volformat.sh` appelle `xfsfmt.dll` comme VolFormat, sur des volumes simulés par
 des fichiers image : formatage, anciens contenus, refus, annulations et pannes.
 
-Wine n'est pas Windows : ces tests ne remplacent pas un essai
-sur Windows 10 ou 11.
+`tests/fsd.sh` et `tests/fsd_write.sh` chargent le driver dans un programme ordinaire qui
+tient le rôle du noyau Windows, et comparent ce qu'il lit et écrit à Linux, y compris après
+des coupures simulées. `tests/vm/run.sh` l'installe et l'essaie dans une machine virtuelle
+Windows Server 2022, sous Driver Verifier.
+
+Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 
 ## Contenu
 
@@ -97,6 +147,7 @@ sur Windows 10 ou 11.
 - `third_party/inih` : inih 55 (BSD 3 clauses).
 - `third_party/linux` : code de rejeu de Linux 6.6 ; même principe, les commits
   « Import » contiennent les fichiers d'origine.
+- `core/` : accès à un volume XFS, utilisé par le driver ; `driver/` : la partie Windows.
 - `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
 - `third_party/volformat` : interface de VolFormat (MIT), sans modification.
 - `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
