@@ -12,4 +12,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # Windows et ses disques demandent plus de 20 Gio : retirer les outils inutiles ici
+      - run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+          df -h /
       - run: sudo -E bash tests/vm/run.sh

@@ -116,6 +116,7 @@ size=0 last=$SECONDS begin=$SECONDS
 while [ $((SECONDS - begin)) -lt 1700 ]; do
 	n=$(stat -c %s "$out/serie.log" 2>/dev/null); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; break; }
+	[ "$(df --output=avail -m "$W" | tail -1)" -gt 1000 ] || { echo "ECHEC  disque de la machine d'essai plein"; break; }
 	sleep 3; kill -0 $Q 2>/dev/null || break
 	# le systeme invite demande de brancher ou d'arracher la cle USB
 	if [ "$(asked brancher)" -gt $plugged ]; then plugged=$((plugged + 1)); mon "device_add usb-storage,drive=d3,id=u3,serial=USB"; fi
