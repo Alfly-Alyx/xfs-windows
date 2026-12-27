@@ -15,7 +15,7 @@ apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode o
 df -h / /mnt; free -g | head -2; nproc
 
 # --- driver, signe avec un certificat d'essai cree pour l'occasion
-make -j"$(nproc)" driver build/win_tree.exe build/load.exe >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 30 -subj "/CN=openXFS essai" \
 	-addext extendedKeyUsage=codeSigning 2>/dev/null
@@ -23,7 +23,7 @@ openssl x509 -in "$W/c.pem" -outform DER -out "$W/t/essai.cer"
 sign() { osslsigncode sign -h sha256 -certs "$W/c.pem" -key "$W/k.pem" "$@" >/dev/null || exit 1; }
 sign -ph -in build/openxfs.sys -out "$W/t/openxfs.sys"
 rm "$W/k.pem"
-cp build/win_tree.exe build/load.exe "$here"/guest/* "$W/t"
+cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe "$here"/guest/* "$W/t"
 
 # --- disques XFS, chacun dans une partition MBR
 T=$W; . "$top/tests/fill.sh"
@@ -106,11 +106,11 @@ qemu-img create -q -f qcow2 -b "$W/USB.raw" -F raw "$W/USB.qcow2"
 # Les disques XFS ne sont jamais ouverts en ecriture : snapshot garde les ecritures a part
 qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw[@]}" \
 	-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
-	-drive if=none,id=d0,format=raw,file="$W/ARBRE.raw",snapshot=on -device ide-hd,bus=ahci.0,drive=d0,serial=ARBRE \
+	-drive if=none,id=d0,format=raw,file="$W/ARBRE.raw",snapshot=on,discard=unmap -device ide-hd,bus=ahci.0,drive=d0,serial=ARBRE,rotation_rate=1 \
 	-drive if=none,id=d1,format=raw,file="$W/DEBRANCHE.raw",snapshot=on -device ide-hd,bus=ahci.1,drive=d1,serial=DEBRANCHE \
 	-drive if=none,id=d2,format=raw,file="$W/SECTEUR4K.raw",snapshot=on \
 	-device nvme,drive=d2,serial=SECTEUR4K,logical_block_size=4096,physical_block_size=4096 \
-	-drive if=none,id=d4,format=raw,file="$W/ECRIRE.raw",cache=unsafe -device ide-hd,bus=ahci.2,drive=d4,serial=ECRIRE \
+	-drive if=none,id=d4,format=raw,file="$W/ECRIRE.raw",cache=unsafe,discard=unmap -device ide-hd,bus=ahci.2,drive=d4,serial=ECRIRE,rotation_rate=7200 \
 	-device qemu-xhci -blockdev driver=qcow2,node-name=d3,file.driver=file,file.filename="$W/USB.qcow2" \
 	-nic none -vga std -display none -serial "file:$out/serie.log" -monitor "unix:$W/mon,server,nowait" -rtc base=utc &
 Q=$!

@@ -59,6 +59,32 @@ Note "fsutil hardlink list : $((fsutil hardlink list "$v\cible\f" 2>&1) -join ' 
 Essai 'supprimer un lien physique garde l''autre' { Remove-Item "$v\cible\f"; (Get-Content "$v\cible\h").Count -eq 3 }
 Essai 'raccourci .lnk' { $s = New-Object -ComObject WScript.Shell; $c = $s.CreateShortcut("$v\r.lnk"); $c.TargetPath = "$v\cible\h"; $c.Save(); $s.CreateShortcut("$v\r.lnk").TargetPath -eq "$v\cible\h" }
 
+# defragmentation et TRIM. Modele : ce que Windows fait sur NTFS
+Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
+Note "defrag C: $((defrag C: /A | ? { $_ }) -join ' ; ')"
+Note "fsutil DisableDeleteNotify : $((fsutil behavior query DisableDeleteNotify) -join ' ; ')"
+function Defrag($a) { $o = & C:\t\xfsdefrag.exe @a 2>&1; $c = $LASTEXITCODE; Note "  xfsdefrag $a : $c, $($o -join ' ; ')"; return $c }
+$b = New-Object byte[] 262144; $g = New-Object Random 5; $f = 0..3 | % { [IO.File]::Create("$v\frag$_") }
+foreach ($i in 1..60) { foreach ($h in $f) { $g.NextBytes($b); $h.Write($b, 0, $b.Length); $h.Flush($true) } }
+$f | % { $_.Close() }; $avant = 0..3 | % { Sha "$v\frag$_" }
+Verdict ((Defrag $v, '/A') -eq 0) 'xfsdefrag : analyse'
+Verdict ((Defrag $v, '/D', '/V') -eq 0) 'xfsdefrag : defragmentation'
+$n = (fsutil file queryextents "$v\frag1" 2>&1) -join ' ; '; Note "  morceaux de frag1 : $n"
+Verdict (!(Compare-Object $avant (0..3 | % { Sha "$v\frag$_" }))) 'contenu intact apres la defragmentation'
+Verdict ((Defrag $v, '/L') -eq 0) 'xfsdefrag : TRIM'
+$p = Lettre 'ARBRE'; Verdict ((Defrag "${p}:", '/O', '/V') -eq 0) 'xfsdefrag : SSD'
+Verdict ((Defrag 'C:', '/O') -eq 1) 'xfsdefrag refuse NTFS'
+Defrag '/C', '/A' | Out-Null
+
+# module chkdsk
+function Verifie($a) { $o = & C:\t\uxfs_test.exe C:\t\uxfs.dll @a 2>&1; Note "  uxfs $a : $((@($o) | select -Last 8) -join ' ; ')"; return "$(@($o)[-1])" }
+Verdict ((Verifie $v) -like 'ChkdskEx 1 etat 0 *') 'chkdsk : lecture seule'
+Verdict ((Verifie $v, 'f') -match 'ChkdskEx 1 etat [01] ') 'chkdsk /f'
+Verdict ((Verifie 'C:', 'f') -eq 'ChkdskEx 0 etat 3 erreur 1005') 'chkdsk /f : NTFS refuse, rien n''est ecrit'
+$h = [IO.File]::OpenRead("$v\cible\h"); Verdict ((Verifie $v, 'f') -like 'ChkdskEx 0 etat 3 *') 'chkdsk /f : volume utilise'
+Verdict ((Verifie $v, 'f', 'x') -match 'ChkdskEx 1 etat [01] ') 'chkdsk /f /x'; try { $h.Close() } catch {}
+Verdict (Test-Path "$v\cible\h") 'le volume est de nouveau utilisable'
+
 # retrait logiciel et retour
 Essai 'mise hors ligne puis en ligne' { $a = Sha "$v\projection"; Vide; Set-Disk $k.Number -IsOffline $true; Set-Disk $k.Number -IsOffline $false; Start-Sleep 3; $y = Lettre 'ECRIRE'; Note "  lettre $y"; $y -eq $x -and (Sha "$v\projection") -eq $a }
 Essai 'verrou et demontage (fsutil)' { fsutil volume dismount $v | Out-Null; (Test-Path "$v\cible\h") }

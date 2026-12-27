@@ -95,6 +95,18 @@ $(B)/ntoskrnl.a: driver/ntoskrnl.def
 $(B)/load.exe: tests/vm/load.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lntdll
+$(B)/xfsdefrag.exe: win/defrag/xfsdefrag.c driver/openxfs_ioctl.h
+	@mkdir -p $(@D)
+	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
+# chkdsk : xfs_repair sur un volume, lance par la DLL (win/chkdsk/uxfs.h)
+$(B)/xfs_check.exe: $(call obj,$(REPAIR_SRC) $(filter-out %/win_image.c,$(WIN_SRC)) win/chkdsk/volume_file.c) $(B)/libxfs.a
+$(call obj,win/chkdsk/volume_file.c): $(B)/obj/%.o: %.c win/chkdsk/volume_name.h
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Iwin/include -c -o $@ $<
+$(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h win/chkdsk/volume_name.h
+	$(CC) -std=gnu11 -O2 -Wall -static -s -shared -D_WIN32_WINNT=0x0A00 -o $@ $< win/chkdsk/uxfs.def
+$(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
+	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description d'un volume par Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c

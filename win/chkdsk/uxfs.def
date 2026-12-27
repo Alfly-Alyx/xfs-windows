@@ -1,0 +1,4 @@
+LIBRARY uxfs.dll
+EXPORTS
+ChkdskEx
+XfsCheckVolume
