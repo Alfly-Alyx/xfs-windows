@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+ <settings pass="oobeSystem">
+  <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS"><InputLocale>en-US</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>en-US</UserLocale></component>
+  <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+   <OOBE><HideEULAPage>true</HideEULAPage><ProtectYourPC>3</ProtectYourPC></OOBE>
+   <UserAccounts><AdministratorPassword><Value>Temp-Vm-Only-1</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
+   <AutoLogon><Enabled>true</Enabled><Username>Administrator</Username><Password><Value>Temp-Vm-Only-1</Value><PlainText>true</PlainText></Password><LogonCount>5</LogonCount></AutoLogon>
+   <FirstLogonCommands><SynchronousCommand><Order>1</Order><CommandLine>powershell -ExecutionPolicy Bypass -File C:\t\first.ps1</CommandLine></SynchronousCommand></FirstLogonCommands>
+  </component>
+ </settings>
+</unattend>

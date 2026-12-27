@@ -1,0 +1,16 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push: { branches: [ 'ci/**' ] }
+permissions: { contents: read }
+jobs:
+  # openxfs.sys dans Windows Server 2022 (version d'evaluation), sous QEMU
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo -E bash tests/vm/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: resultat, path: out }

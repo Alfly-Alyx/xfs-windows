@@ -84,6 +84,11 @@ $(B)/openxfs.sys: $(DRV_OBJ)
 	@echo "  LD $@"; $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
 		--gc-sections --allow-multiple-definition --dynamicbase --nxcompat -o $@ $^ $(NTLIB)
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
+# Description d'un volume par Windows (tests/vm)
+$(B)/win_tree.exe: tests/vm/win_tree.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lbcrypt
+
 # Banc d'essai : charge openxfs.sys dans un programme ordinaire
 FSD_TEST := $(B)/sys/tests/fsd/ntos.o $(B)/sys/tests/fsd/test.o $(B)/obj/tests/fsd/host.o
 $(B)/fsd_test.exe: $(FSD_TEST)
