@@ -4,6 +4,7 @@
 #include "replay.h"
 #include "disk.h"
 #include "vol.h"
+#include "xfs_ag_resv.h"
 #include "xfs_refcount.h"
 
 static int
@@ -97,15 +98,20 @@ move_piece(
 		.oinfo		= XFS_RMAP_OINFO_SKIP_UPDATE,	/* done below */
 		.resv		= XFS_AG_RESV_NONE,
 	};
+	bool			full;
 	int			complete, error;
 
 	args.pag = libxfs_perag_get(mp, XFS_FSB_TO_AGNO(mp, target));
 	error = xfs_alloc_vextent_exact_bno(&args, target);
+	/* the rest of this group is kept for its trees */
+	full = args.pag->pagf_freeblks + args.pag->pagf_flcount <
+		count + xfs_ag_resv_needed(args.pag, XFS_AG_RESV_NONE) +
+		xfs_alloc_min_freelist(mp, args.pag);
 	libxfs_perag_put(args.pag);
 	if (error)
 		return error;
 	if (args.fsbno != target)
-		return -EEXIST;		/* taken in the meantime */
+		return full ? -ENOSPC : -EEXIST;	/* or taken in the meantime */
 	error = libxfs_bunmapi(tp, ip, first, count, 0, 1, &complete);
 	if (error)
 		return error;

@@ -204,6 +204,11 @@ xfs_trans_reserve(
 		 */
 		if (!reserve && tp->t_mountp->m_sb.sb_fdblocks < blocks)
 			return -ENOSPC;
+		if (!reserve && tp->t_mountp->m_withhold &&
+		    (int64_t)tp->t_mountp->m_sb.sb_fdblocks <
+		    tp->t_mountp->m_withheld +
+		    tp->t_mountp->m_alloc_set_aside + (int64_t)blocks)
+			return -ENOSPC;
 		tp->t_blk_res += blocks;
 	}
 
@@ -770,7 +775,11 @@ libxfs_trans_mod_sb(
 {
 	switch (field) {
 	case XFS_TRANS_SB_RES_FDBLOCKS:
-		return;
+		if (!tp->t_mountp->m_withhold)
+			return;
+		tp->t_mountp->m_withheld += delta;
+		tp->t_fdblocks_delta += delta;
+		break;
 	case XFS_TRANS_SB_FDBLOCKS:
 		if (delta < 0) {
 			tp->t_blk_res_used += (uint)-delta;

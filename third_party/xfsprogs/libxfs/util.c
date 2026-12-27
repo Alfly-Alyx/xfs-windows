@@ -409,6 +409,13 @@ libxfs_mod_incore_sb(
 
 	switch (field) {
 	case XFS_TRANS_SB_FDBLOCKS:
+		if (mp->m_withhold) {
+			if (mp->m_withheld - delta >
+			    (int64_t)mp->m_sb.sb_fdblocks)
+				return -ENOSPC;
+			mp->m_withheld -= delta;
+			return 0;
+		}
 		lcounter = (long long)mp->m_sb.sb_fdblocks;
 		lcounter += delta;
 		if (lcounter < 0)

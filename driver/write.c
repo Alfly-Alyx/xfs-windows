@@ -559,8 +559,9 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	set_sizes(fcb, size);
 	map_cut(fcb, ROUND_UP(size, fcb->vcb->info.block_size));
 	status = STATUS_SUCCESS;
-	if (size < fcb->disk_size || !fcb->trimmed)
-		status = run_size_job(do_resize, fcb, min(size, fcb->disk_size));
+	/* also when it grows on the disk: no write may be left to bring it to this size */
+	if (size != fcb->disk_size || !fcb->trimmed)
+		status = run_size_job(do_resize, fcb, size);
 	if (NT_SUCCESS(status))
 		fcb->trimmed = TRUE;
 	ExReleaseResourceLite(&fcb->map_lock);
