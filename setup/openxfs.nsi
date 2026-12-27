@@ -30,6 +30,7 @@ Function .onInit
         Quit
     ${EndIf}
     SetRegView 64
+    StrCpy $INSTDIR "$PROGRAMFILES64\${NAME}"     ; la tache planifiee le suppose
 FunctionEnd
 Function un.onInit
     SetRegView 64
@@ -94,6 +95,14 @@ Section
             nsExec::ExecToLog '"$SYSDIR\sc.exe" create openxfs type= filesys start= system group= "File System" binPath= System32\drivers\openxfs.sys DisplayName= "openXFS"'
             Pop $0
         ${EndIf}
+        ; TRIM et defragmentation sans action de l'utilisateur, comme pour NTFS
+        InitPluginsDir
+        File "/oname=$PLUGINSDIR\optimisation.xml" "optimisation.xml"
+        nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /create /f /tn "openXFS\Optimisation" /xml "$PLUGINSDIR\optimisation.xml"'
+        Pop $0
+        ${If} $0 <> 0
+            DetailPrint "La tache d'optimisation n'a pas ete creee (code $0)."
+        ${EndIf}
         nsExec::ExecToLog '"$SYSDIR\sc.exe" start openxfs'
         Pop $0
         ${If} $0 <> 0
@@ -125,6 +134,8 @@ SectionEnd
 ; VolFormat reste : d'autres drivers peuvent l'utiliser
 ; un systeme de fichiers ne peut pas etre retire d'un Windows en marche
 Section "Uninstall"
+    nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "openXFS\Optimisation"'
+    Pop $0
     ReadRegStr $2 HKLM "${DRIVER}" "ImagePath"
     ${If} $2 != ""
         nsExec::ExecToLog '"$SYSDIR\sc.exe" delete openxfs'

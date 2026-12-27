@@ -61,6 +61,12 @@ Essai 'raccourci .lnk' { $s = New-Object -ComObject WScript.Shell; $c = $s.Creat
 
 # defragmentation et TRIM. Modele : ce que Windows fait sur NTFS
 Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
+$x = [xml]((schtasks /query /tn openXFS\Optimisation /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
+Note "tache openXFS : $($x.Task.Settings.OuterXml)"
+Verdict ($x.Task.Settings.MaintenanceSettings.Period -eq $w.Task.Settings.MaintenanceSettings.Period -and $x.Task.Settings.MaintenanceSettings.Deadline -eq $w.Task.Settings.MaintenanceSettings.Deadline) 'tache openXFS : meme rythme que celle de Windows'
+schtasks /run /tn openXFS\Optimisation | Out-Null
+foreach ($i in 1..60) { Start-Sleep 2; $e = (Get-ScheduledTask -TaskPath '\openXFS\' -TaskName Optimisation).State; if ("$e" -ne 'Running') { break } }
+$e = (Get-ScheduledTaskInfo -TaskPath '\openXFS\' -TaskName Optimisation).LastTaskResult; Verdict ($e -eq 0) "tache openXFS lancee a la demande : code $e"
 Note "defrag C: $((defrag C: /A | ? { $_ }) -join ' ; ')"
 Note "fsutil DisableDeleteNotify : $((fsutil behavior query DisableDeleteNotify) -join ' ; ')"
 function Defrag($a) { $o = & C:\t\xfsdefrag.exe @a 2>&1; $c = $LASTEXITCODE; Note "  xfsdefrag $a : $c, $($o -join ' ; ')"; return $c }
