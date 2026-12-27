@@ -26,6 +26,8 @@ fsd()	# test [4 KiB sectors]
 ok() { pass=$((pass + 1)); echo "OK     $*"; }
 ko() { fail=$((fail + 1)); echo "ECHEC  $*"; grep -av '^[VDFL] ' win.log | head -${LIGNES:-15}; }
 . "$here/fill.sh"
+sain() { grep -aq '^# abime : 0, signale 0 fois' win.log; }
+abime() { grep -aq '^# abime : 1, signale 1 fois' win.log; }
 volume()	# large-directory sector mkfs options
 {
 	local big=$1 sector=$2 s; shift 2
@@ -37,7 +39,7 @@ volume()	# large-directory sector mkfs options
 	umount mnt
 	s=$(sha256sum <v.img)
 	if [ "$sector" = 4096 ]; then fsd arbre 4096; else fsd arbre; fi
-	if [ $code = 0 ] && cmp -s lin.txt win.txt; then
+	if [ $code = 0 ] && cmp -s lin.txt win.txt && sain; then
 		ok "arbre, ${*:-defaut} : $(wc -l <win.txt) noms ;$(grep -a '^# pile' win.log | tr -d '#')"
 	else
 		ko "arbre, $* (code $code)"; diff lin.txt win.txt | cut -c1-300 | head -10
@@ -60,7 +62,7 @@ sleep 2; xfs_io -x -c "shutdown -f" mnt; wait; umount mnt
 cp --sparse=always v.img lin.img; dev=$(losetup -f --show lin.img); mount -o ro "$dev" mnt
 python3 "$here/fsd_tree.py" mnt "" | sort >lin.txt; umount mnt; losetup -d "$dev"; s=$(sha256sum <v.img)
 fsd arbre
-if [ $code = 0 ] && cmp -s lin.txt win.txt && [ "$s" = "$(sha256sum <v.img)" ]; then
+if [ $code = 0 ] && cmp -s lin.txt win.txt && sain && [ "$s" = "$(sha256sum <v.img)" ]; then
 	ok "disque debranche : $(wc -l <win.txt) noms"
 else
 	ko "disque debranche (code $code)"; diff lin.txt win.txt | cut -c1-300 | head
@@ -68,6 +70,17 @@ fi
 
 rm -f v.img; truncate -s 300M v.img; mkfs.xfs -q -L Regles v.img; mount -o loop v.img mnt
 (cd mnt; echo grand >A; echo petit >a; mkdir dossier; seq 5000 >dossier/fichier; ln -s dossier lien); umount mnt
+# a repair is offered for a damaged volume, and only then
+cp v.img sain.img; fsd arbre; sain && ok "volume sain : rien a reparer" || ko "volume sain"
+ino=$(xfs_db -r -c 'sb 0' -c 'p rootino' v.img | sed 's/.*= //')
+xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd arbre
+abime && ok "racine illisible : reparation proposee" || ko "racine illisible (code $code)"
+cp sain.img v.img; ino=$(xfs_db -r -c 'path /dossier' -c 'inode' v.img | sed -n 's/.*inode number is \([0-9]*\).*/\1/p')
+xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd arbre
+abime && ok "dossier illisible : reparation proposee" || ko "dossier illisible (code $code)"
+cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x1b' v.img >/dev/null 2>&1; fsd arbre
+abime && ok "reparation interrompue : reparation proposee" || ko "reparation interrompue (code $code)"
+cp sain.img v.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"
 [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/regles.img"
@@ -95,9 +108,10 @@ for ((i = ${DEBUT:-0}; i < ${DEBUT:-0} + ${ABIMES:-60}; i++)); do
 	fsd limite
 	case $code in 0|1|10) ;; *) ko "volume abime, graine $i (code $code)"; [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/abime$i.img";; esac
 	if grep -aq "GRAVE\|ERREUR fin" win.log; then ko "volume abime, graine $i"; fi
+	! abime || signales=$((${signales:-0} + 1))
 	[ $code = 0 ] || abimes=$((${abimes:-0} + 1))
 done
-ok "volumes abimes, graines ${DEBUT:-0} a $((i - 1)) : dont ${abimes:-0} avec des erreurs signalees"
+ok "volumes abimes, graines ${DEBUT:-0} a $((i - 1)) : dont ${abimes:-0} avec des erreurs signalees, ${signales:-0} avec une reparation proposee"
 fi
 
 echo; echo "$pass reussis, $fail echoues"

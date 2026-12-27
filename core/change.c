@@ -43,6 +43,7 @@ xc_op_cancel(
 {
 	bool			dirty = tp->t_flags & XFS_TRANS_DIRTY;
 
+	xc_checked(vol, error);		/* a dirty transaction does not come back */
 	libxfs_trans_cancel(tp);
 	return xc_op_done(vol, dirty, error);
 }

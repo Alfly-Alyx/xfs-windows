@@ -134,6 +134,8 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		writable;
 	BOOLEAN		has_trim, trim_on_delete;
 	BOOLEAN		dirty;			/* changes to be journaled */
+	BOOLEAN		damaged;		/* needs a repair; until the next mount */
+	LONG		told;			/* Windows knows that it is damaged */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
 	PVOID		super;			/* first sector, for verification */
 	struct dirindex	*indexes;		/* under the core lock */

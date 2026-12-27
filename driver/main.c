@@ -84,6 +84,36 @@ filter(NTSTATUS code)
 			EXCEPTION_CONTINUE_SEARCH;
 }
 
+/*
+ * Once per mount, tell Windows that the volume needs chkdsk, as NTFS does. The event needs an
+ * open file, and no lock held: it is sent at the end of an ordinary request.
+ */
+static void
+tell_damaged(PDEVICE_OBJECT dev, PIRP irp)
+{
+	PIO_STACK_LOCATION	sp = SP(irp);
+	struct vcb		*vcb = dev->DeviceExtension;
+
+	if (dev == global.device)
+		return;
+	switch (sp->MajorFunction) {
+	case IRP_MJ_READ:
+	case IRP_MJ_WRITE:
+	case IRP_MJ_DIRECTORY_CONTROL:
+	case IRP_MJ_QUERY_INFORMATION:
+	case IRP_MJ_SET_INFORMATION:
+	case IRP_MJ_QUERY_VOLUME_INFORMATION:
+		break;
+	default:
+		return;
+	}
+	if (!vcb->damaged || vcb->told || (vcb->flags & (VCB_DISMOUNTED | VCB_LOST)) ||
+	    (irp->Flags & IRP_PAGING_IO) || !sp->FileObject || !FCB(sp->FileObject))
+		return;
+	if (!InterlockedExchange(&vcb->told, 1))
+		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_NEEDS_CHKDSK);
+}
+
 static NTSTATUS NTAPI
 dispatch(PDEVICE_OBJECT dev, PIRP irp)
 {
@@ -99,6 +129,7 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		irp->IoStatus.Information = 0;
 	}
 	if (!sent) {
+		tell_damaged(dev, irp);
 		irp->IoStatus.Status = status;
 		IoCompleteRequest(irp, NT_SUCCESS(status) ? IO_DISK_INCREMENT :
 				  IO_NO_INCREMENT);

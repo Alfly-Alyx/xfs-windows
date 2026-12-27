@@ -973,7 +973,8 @@ VOID NTAPI my_FsRtlNotifyCleanup(PNOTIFY_SYNC s, PLIST_ENTRY l, PVOID ctx)
 		notify.irp = NULL;
 	}
 }
-NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; (void)e; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
+LONG chkdsk_events;
+NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
 
 BOOLEAN NTAPI my_FsRtlDoesNameContainWildCards(PUNICODE_STRING n)
 {

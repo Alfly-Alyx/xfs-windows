@@ -80,6 +80,8 @@ struct xc_disk {
 	/* Writable volume; NULL: read-only. 0: success. */
 	int		(*write)(void *ctx, const void *buf, uint32_t len, uint64_t off);
 	int		(*flush)(void *ctx);	/* flush the disk cache */
+	/* The volume is damaged: xfs_repair is needed. Can be NULL, can be called again. */
+	void		(*damaged)(void *ctx);
 };
 
 /*

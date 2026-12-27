@@ -63,6 +63,17 @@ disk USB 1024 512
 disk ECRIRE 2048 512 -m rmapbt=1
 (cd "$W/mnt" && mkdir linux && head -c 5M /dev/urandom >linux/a && cp --reflink=always linux/a linux/b && ln linux/a linux/a2 && ln -s ../linux/a linux/lien)
 umount "$W/mnt"; expected ECRIRE
+# two damaged disks: unreadable from the mount (nobody may write to it), and one bad folder
+damaged()	# name path: this folder becomes unreadable
+{
+	local ino
+	(cd "$W/mnt" && mkdir casse && touch casse/{1..50} && echo bon >bon); ino=$(stat -c %i "$W/mnt$2"); umount "$W/mnt"
+	xfs_db -x -c "inode $ino" -c 'write -c core.format 7' "$W/fs.img"
+	dd if="$W/fs.img" of="$W/$1.raw" bs=1M seek=1 conv=notrunc,sparse status=none; rm "$W/fs.img"
+	sha256sum <"$W/$1.raw" >"$W/$1.sha"
+}
+disk ABIME 512 512; damaged ABIME /
+disk BLESSE 512 512; damaged BLESSE /casse
 
 # --- Windows: the VHD stays intact, the writes go to a separate file
 if [ -z "${VHD:-}" ]; then
@@ -107,6 +118,8 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 	-drive if=none,id=d2,format=raw,file="$W/SECTEUR4K.raw",snapshot=on \
 	-device nvme,drive=d2,serial=SECTEUR4K,logical_block_size=4096,physical_block_size=4096 \
 	-drive if=none,id=d4,format=raw,file="$W/ECRIRE.raw",cache=unsafe,discard=unmap -device ide-hd,bus=ahci.2,drive=d4,serial=ECRIRE,rotation_rate=7200 \
+	-drive if=none,id=d5,format=raw,file="$W/ABIME.raw",cache=unsafe -device ide-hd,bus=ahci.3,drive=d5,serial=ABIME \
+	-drive if=none,id=d6,format=raw,file="$W/BLESSE.raw",cache=unsafe -device ide-hd,bus=ahci.4,drive=d6,serial=BLESSE \
 	-device qemu-xhci -blockdev driver=qcow2,node-name=d3,file.driver=file,file.filename="$W/USB.qcow2" \
 	-nic none -vga std -display none -serial "file:$out/serie.log" -monitor "unix:$W/mon,server,nowait" -rtc base=utc \
 	-debugcon "file:$out/trace.log" &
@@ -150,6 +163,10 @@ for n in ECRIRE USB; do
 	xfs_repair -n "$dev" >"$out/repair" 2>&1 && echo "OK     $n : xfs_repair" || { echo "ECHEC  $n : xfs_repair"; grep -v "^ *- \|^Phase" "$out/repair" | head -20; fail=1; }
 	losetup -d "$dev"
 done
+[ "$(sha256sum <"$W/ABIME.raw")" = "$(cat "$W/ABIME.sha")" ] && echo "OK     ABIME : disque abime laisse intact, redemarrage compris" || { echo "ECHEC  ABIME : disque modifie"; fail=1; }
+dev=$(losetup -f --show -o 1M "$W/BLESSE.raw")
+xfs_repair -n "$dev" >"$out/repair" 2>&1 && echo "OK     BLESSE : repare a la demande" || { echo "ECHEC  BLESSE : xfs_repair"; tail -20 "$out/repair"; fail=1; }
+losetup -d "$dev"
 for n in ARBRE DEBRANCHE SECTEUR4K USB ECRIRE; do
 	f=$out/$n.txt
 	[ -z "${COURT:-}" ] || [ $n = ECRIRE ] || continue

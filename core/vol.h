@@ -24,9 +24,12 @@ int xc_kill_vol(struct xc_vol *vol);
 #define NOINLINE	__attribute__((noinline))
 #define VOL(xip)	container_of(XI(xip)->i_mount, struct xc_vol, mp)
 
+/* Reports a damaged volume, and returns the error. */
+int xc_checked(struct xc_vol *vol, int error);
+
 #define GUARD(vol, call) \
 	((vol)->dead ? -EIO : \
-	 xc_setjmp(xc_panic_buf) ? xc_kill_vol(vol) : (call))
+	 xc_setjmp(xc_panic_buf) ? xc_kill_vol(vol) : xc_checked(vol, call))
 
 /* change.c: exact counters in the superblock, before a clean end */
 int xc_log_counters(struct xc_vol *vol);

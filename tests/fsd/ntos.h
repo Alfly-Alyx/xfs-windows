@@ -38,6 +38,7 @@ extern int errors;
 
 /* A complete IRP to dev; returns IoStatus.Status. */
 extern BOOLEAN		busy_close;		/* IRP_MJ_CLOSE can't take a lock */
+extern LONG		chkdsk_events;		/* FSRTL_VOLUME_NEEDS_CHKDSK */
 extern ULONG		reports;		/* reported changes */
 extern WCHAR		last_report[600];
 /* What the cache still holds: write it (one page out of n), give the files back. */

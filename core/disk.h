@@ -9,6 +9,7 @@
  * them into account; only the journal (journal.c) sends them to the disk, when it is allowed
  * to.
  */
+void xc_disk_damaged(int fd);	/* tells the caller of xc_mount() */
 int xc_disk_open(const struct xc_disk *disk);	/* negative: too many volumes */
 void xc_disk_close(int fd);
 

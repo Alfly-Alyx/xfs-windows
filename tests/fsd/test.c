@@ -513,6 +513,25 @@ static void tree(void)
 	close(&root);
 }
 
+/* What Windows learns about a damaged volume: tests/fsd.sh knows what to expect. */
+static void damage(void)
+{
+	struct open	v;
+	ULONG		dirty = 9, got = 0, bits[70];
+	NTSTATUS	s;
+
+	if (open_path(&v, L"", FILE_READ_DATA, 0) != STATUS_SUCCESS) {
+		check(FALSE, "ouverture du volume");
+		return;
+	}
+	query(&v, FileStandardInformation, bits, sizeof(bits), &got);
+	s = fsctl(&v, FSCTL_IS_VOLUME_DIRTY, &dirty, sizeof(dirty), &got);
+	check(s == STATUS_SUCCESS && got == sizeof(dirty) && dirty <= VOLUME_IS_DIRTY, "FSCTL_IS_VOLUME_DIRTY");
+	check(chkdsk_events <= 1, "un seul signalement");
+	host_printf("# abime : %u, signale %d fois\n", dirty, chkdsk_events);
+	close(&v);
+}
+
 /* --- Rules: volume that contains A, a, dossier\fichier and lien -> dossier --- */
 
 static void expect(NTSTATUS got, NTSTATUS want, const char *what)
@@ -840,6 +859,7 @@ int test_main(int argc, char **argv)
 		/* fall through */
 	case 'a':
 		tree();
+		damage();
 		s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
 		expect(s, STATUS_SUCCESS, "ejection a la fin");
 		check_clean("fin");

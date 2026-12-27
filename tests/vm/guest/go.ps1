@@ -66,6 +66,8 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
 
 . C:\t\ecrire.ps1
 
+. C:\t\abime.ps1
+
 # USB key: read completely, then unplugged during a read, several times
 foreach ($tour in 1..$(if ($court) { 40 } else { 10 })) {
   Note 'HOTE brancher'

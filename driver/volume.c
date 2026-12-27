@@ -79,6 +79,21 @@ struct mount_job {
 	int		error, replayed;
 };
 
+/*
+ * Not saved on the disk: like Linux, the next mount finds the damage again. A volume that was
+ * only unplugged is not damaged: its journal is replayed.
+ */
+static void
+set_damaged(void *ctx)
+{
+	struct vcb	*vcb = ctx;
+
+	if (!vcb->damaged)
+		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+			   "xfsfsd: damaged XFS volume, to be repaired\n");
+	vcb->damaged = TRUE;
+}
+
 static void
 do_mount(void *arg)
 {
@@ -89,6 +104,7 @@ do_mount(void *arg)
 		.size	= job->vcb->size,
 		.write	= job->vcb->writable ? write_for_core : NULL,
 		.flush	= job->vcb->writable ? flush_for_core : NULL,
+		.damaged = set_damaged,
 	};
 
 	job->error = xc_mount(&disk, &job->vcb->vol, &job->replayed);
@@ -732,7 +748,10 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_IS_VOLUME_DIRTY:
 		if (max < sizeof(ULONG) || !irp->AssociatedIrp.SystemBuffer)
 			return STATUS_INVALID_PARAMETER;
-		*(PULONG)irp->AssociatedIrp.SystemBuffer = 0;
+		if (vcb->flags & (VCB_DISMOUNTED | VCB_LOST))
+			return STATUS_VOLUME_DISMOUNTED;
+		*(PULONG)irp->AssociatedIrp.SystemBuffer =
+				vcb->damaged ? VOLUME_IS_DIRTY : 0;
 		irp->IoStatus.Information = sizeof(ULONG);
 		return STATUS_SUCCESS;
 	case FSCTL_SET_REPARSE_POINT:

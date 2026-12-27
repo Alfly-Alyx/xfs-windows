@@ -106,6 +106,16 @@ xc_disk_kill(
 	}
 }
 
+void
+xc_disk_damaged(
+	int			fd)
+{
+	struct slot		*s = get_slot(fd);
+
+	if (s && s->disk.damaged)
+		s->disk.damaged(s->disk.ctx);
+}
+
 static struct chunk *
 find_chunk(
 	struct slot		*s,

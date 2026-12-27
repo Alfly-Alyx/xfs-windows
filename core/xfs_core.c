@@ -4,6 +4,7 @@
 #include "dir_shim.h"
 #include "disk.h"
 #include "vol.h"
+#include "xfs_ag_resv.h"
 
 #define SB_BYTES	XFS_MAX_SECTORSIZE
 #define CACHE_BUCKETS	256		/* 8 buffers per bucket on average */
@@ -90,6 +91,9 @@ xc_panic(void)
 	xc_longjmp(xc_panic_buf);
 }
 
+/* The journal contradicts itself, or the metadata. */
+static bool		assert_failed;
+
 void
 replay_assert_failed(
 	const char		*expr,
@@ -98,6 +102,7 @@ replay_assert_failed(
 {
 	fprintf(stderr, "%s: %s:%d: condition fausse : %s\n", progname, file,
 			line, expr);
+	assert_failed = true;
 	xc_panic();
 }
 
@@ -105,9 +110,22 @@ int
 xc_kill_vol(
 	struct xc_vol		*vol)
 {
+	if (assert_failed)
+		xc_disk_damaged(vol->xi.data.fd);
+	assert_failed = false;
 	vol->dead = true;
 	xc_disk_kill(vol->xi.data.fd);
 	return -EIO;
+}
+
+int
+xc_checked(
+	struct xc_vol		*vol,
+	int			error)
+{
+	if (xc_error(error) == XC_CORRUPT)
+		xc_disk_damaged(vol->xi.data.fd);
+	return error;
 }
 
 enum xc_error
@@ -176,9 +194,12 @@ check_super(
 	    !(sb->sb_versionnum & XFS_SB_VERSION_DIRV2BIT))
 		return -EOPNOTSUPP;
 	if (xfs_sb_is_v5(sb) &&
-	    (xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_UNKNOWN) ||
-	     xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_NEEDSREPAIR)))
+	    xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_UNKNOWN))
 		return -EOPNOTSUPP;
+	/* a repair was started and not finished */
+	if (xfs_sb_is_v5(sb) &&
+	    xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_NEEDSREPAIR))
+		return -EFSCORRUPTED;
 	/* external journal, realtime section */
 	if (sb->sb_logstart == 0 || sb->sb_rblocks || sb->sb_rextents)
 		return -EOPNOTSUPP;
@@ -254,6 +275,31 @@ mount_super(
 }
 
 /*
+ * Like xfs_fs_reserve_ag_blocks() of Linux: each allocation group keeps the room that its
+ * trees may need. Without it, freeing a file can fail on a nearly full disk, too late to go
+ * back.
+ */
+static int
+reserve_blocks(
+	struct xc_vol		*vol)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct xfs_perag	*pag;
+	xfs_agnumber_t		agno;
+	int			error;
+
+	mp->m_withhold = true;
+	for_each_perag(mp, agno, pag) {
+		error = libxfs_ag_resv_init(pag, NULL);
+		if (error && error != -ENOSPC) {
+			xfs_perag_rele(pag);
+			return error;
+		}
+	}
+	return 0;
+}
+
+/*
  * Replay the journal as Linux does when mounting, in memory. If the volume is writable, the
  * result is the first batch of the journal: a power cut while it is written leaves no
  * half-replayed block. If the journal has no room for it (direct), it is written to its
@@ -319,6 +365,11 @@ replay_in_memory(
 		if (error)
 			return error;
 	}
+	if (vol->writable) {
+		error = reserve_blocks(vol);
+		if (error)
+			return error;
+	}
 	error = replay_finish(mp, &intents, &nr, &nr_unlinked, &what);
 	return error ? error : journal_commit(&vol->journal);
 }
@@ -342,7 +393,9 @@ start_clean(
 		error = xc_disk_sync(fd);
 	if (!error)
 		error = xc_disk_flush(fd);
-	return error ? error : journal_start(&vol->journal, log, fd, 0);
+	if (!error)
+		error = journal_start(&vol->journal, log, fd, 0);
+	return error ? error : reserve_blocks(vol);
 }
 
 struct journal *
@@ -511,7 +564,10 @@ xc_get_info(
 	struct xc_info		*info)
 {
 	const struct xfs_sb	*sb = &vol->mp.m_sb;
+	int64_t			hidden = 0;
 
+	if (vol->mp.m_withhold)
+		hidden = vol->mp.m_withheld + vol->mp.m_alloc_set_aside;
 	memset(info, 0, sizeof(*info));
 	memcpy(info->uuid, &sb->sb_uuid, sizeof(info->uuid));
 	memcpy(info->label, sb->sb_fname, sizeof(sb->sb_fname));
@@ -520,6 +576,8 @@ xc_get_info(
 	info->total_blocks = sb->sb_dblocks - sb->sb_logblocks;
 	info->free_blocks = sb->sb_fdblocks < info->total_blocks ?
 			sb->sb_fdblocks : info->total_blocks;
+	info->free_blocks -= hidden < (int64_t)info->free_blocks ?
+			hidden : (int64_t)info->free_blocks;
 	info->root_ino = sb->sb_rootino;
 }
 

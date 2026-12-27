@@ -88,7 +88,8 @@ trim_freed(struct vcb *vcb)
 		return;
 	b = (struct trim_batch *)(list + XC_MAX_FREED);
 	nr = xc_freed(vcb->vol, list);
-	if (vcb->trim_on_delete && !(vcb->flags & VCB_LOST)) {
+	/* on a damaged volume, a block in use can be listed as free */
+	if (vcb->trim_on_delete && !vcb->damaged && !(vcb->flags & VCB_LOST)) {
 		for (i = 0; i < nr; i++) {
 			end = list[i].off + list[i].len;
 			for (off = list[i].off; off < end; off += len) {
@@ -498,6 +499,8 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_ACCESS_DENIED;
 	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;
+	if (code != FSCTL_GET_VOLUME_BITMAP && vcb->damaged)
+		return STATUS_DISK_CORRUPT_ERROR;
 	/* prevents a dismount during the work, nothing else */
 	ExAcquireResourceSharedLite(&vcb->lock, TRUE);
 	if (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED | VCB_LOST))
