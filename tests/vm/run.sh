@@ -9,21 +9,15 @@ rm -rf out; mkdir out; out=$PWD/out
 W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/x"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update >/dev/null
-apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
+apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick python3 attr >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
 df -h / /mnt; free -g | head -2; nproc
 
-# --- driver, signe avec un certificat d'essai cree pour l'occasion
-make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+# --- driver et programme d'installation, avec une signature d'essai
+make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 30 -subj "/CN=openXFS essai" \
-	-addext extendedKeyUsage=codeSigning 2>/dev/null
-openssl x509 -in "$W/c.pem" -outform DER -out "$W/t/essai.cer"
-sign() { osslsigncode sign -h sha256 -certs "$W/c.pem" -key "$W/k.pem" "$@" >/dev/null || exit 1; }
-sign -ph -in build/openxfs.sys -out "$W/t/openxfs.sys"
-rm "$W/k.pem"
-cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe "$here"/guest/* "$W/t"
+cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe build/openXFS-setup.exe "$here"/guest/* "$W/t"
 
 # --- disques XFS, chacun dans une partition MBR
 T=$W; . "$top/tests/fill.sh"

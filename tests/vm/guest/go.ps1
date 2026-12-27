@@ -23,10 +23,13 @@ function Etat($n) {       # pourquoi un volume n'est pas monte
 
 if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Note 'FIN'; Stop-Computer -Force; exit }
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
-Import-Certificate -FilePath C:\t\essai.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+$uraw = Test-Path C:\Windows\System32\uraw.dll
+$r = Run 'installation' 300 C:\t\openXFS-setup.exe /S; Verdict ($r -eq 0) "programme d'installation : code $r"
+Verdict ((Test-Path C:\Windows\System32\uraw.dll) -eq $uraw) 'uraw.dll : ni ajoute, ni retire'
+Note "installe : $((Get-ChildItem 'C:\Program Files\openXFS').Name -join ' ')"
 $r = & C:\t\load.exe openxfs
-Verdict ($r -eq '0x00000000') "openxfs.sys demarre : $r"
-if ($r -ne '0x00000000') { Note 'FIN'; Stop-Computer -Force; exit }
+Verdict ($r -eq '0xc000010e') "openxfs.sys deja demarre par l'installation : $r"
+if ($r -ne '0xc000010e') { Note 'FIN'; Stop-Computer -Force; exit }
 Note "$(verifier /query | Select-String -Pattern 'openxfs' -Context 0, 4)"
 Get-Disk | % { Note "disque $($_.Number) [$($_.SerialNumber)] $($_.Size) secteur $($_.LogicalSectorSize)" }
 
@@ -85,5 +88,4 @@ Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujou
 Note "$((verifier /query | Select-String 'openxfs|Alloc|Fault') -join ' ; ')"
 # disque interne : meme lettre apres un redemarrage, sans rien faire
 Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
-sc.exe config openxfs start= system | Out-Null
 Restart-Computer -Force

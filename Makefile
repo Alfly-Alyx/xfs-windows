@@ -170,10 +170,15 @@ $(B)/gen/crc32table.h: $(X)/libfrog/gen_crc32table.c
 	@mkdir -p $(@D)
 	$(HOSTCC) -o $(B)/gen/gen_crc32table $< && $(B)/gen/gen_crc32table > $@
 
-# Programme d'installation (demande NSIS)
+# Programme d'installation (demande NSIS, osslsigncode et openssl)
 $(B)/get_volformat.exe: setup/get_volformat.c
 	$(CC) $(CFLAGS) $(LDFLAGS) $(GETFLAGS) -o $@ $< -lwinhttp -lbcrypt -ladvapi32
-setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe
+$(B)/signed/openxfs.sys: $(B)/openxfs.sys setup/sign.sh
+	@mkdir -p $(@D)
+	bash setup/sign.sh $< $@
+setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/openxfs.sys $(B)/xfsdefrag.exe \
+		$(B)/uxfs.dll $(B)/xfs_check.exe
+	$(CROSS)strip -o $(B)/signed/xfs_check.exe $(B)/xfs_check.exe
 	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
 	makensis -V2 setup/openxfs.nsi
 
