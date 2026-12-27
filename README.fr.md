@@ -171,11 +171,15 @@ profite.
 
 ## Licence et auteurs
 
-GPL-2.0 (voir `LICENSE`). Copyright (c) 2026 XFS for Windows contributors, pour le code écrit
-pour ce projet.
+XFS for Windows n'a pas d'auteur unique.
 
-Le reste vient des auteurs de XFS pour Linux (noyau et xfsprogs), qui gardent leurs droits :
-Silicon Graphics, Inc. ; Red Hat, Inc. ; Oracle ; Christoph Hellwig ; Dave Chinner ; Christoph
-Lameter ; Barry Naujok ; Momchil Velikov ; Jie Liu ; Deepa Dinamani ; NetApp, Inc. ; Intel
-Corporation ; Google LLC. `inih` est de Ben Hoyt. La mention de chaque fichier source fait
-foi.
+- **Le code XFS** vient de Linux (noyau et xfsprogs). Silicon Graphics, Inc. a créé XFS ;
+  Red Hat, Inc., Oracle, Christoph Hellwig, Dave Chinner, Christoph Lameter, Barry Naujok,
+  Momchil Velikov, Jie Liu, Deepa Dinamani, NetApp, Inc., Intel Corporation, Google LLC et
+  d'autres y ont ensuite travaillé. Ils gardent leurs droits ; la mention de chaque fichier
+  source fait foi.
+- **`inih`**, une petite bibliothèque, est de Ben Hoyt (BSD 3 clauses).
+- **Le code écrit pour ce projet**, surtout la partie Windows :
+  Copyright (c) 2026 XFS for Windows contributors.
+
+L'ensemble est sous GPL-2.0 (voir `LICENSE`).

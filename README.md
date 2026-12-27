@@ -166,11 +166,15 @@ your changes here, with an issue or a pull request, so that everyone benefits fr
 
 ## License and authors
 
-GPL-2.0 (see `LICENSE`). Copyright (c) 2026 XFS for Windows contributors, for the code written
-for this project.
+XFS for Windows has no single author.
 
-The rest comes from the authors of XFS for Linux (kernel and xfsprogs), who keep their
-copyright: Silicon Graphics, Inc.; Red Hat, Inc.; Oracle; Christoph Hellwig; Dave Chinner;
-Christoph Lameter; Barry Naujok; Momchil Velikov; Jie Liu; Deepa Dinamani; NetApp, Inc.; Intel
-Corporation; Google LLC. `inih` is by Ben Hoyt. The notice in each source file is
-authoritative.
+- **The XFS code** comes from Linux (kernel and xfsprogs). Silicon Graphics, Inc. created XFS;
+  Red Hat, Inc., Oracle, Christoph Hellwig, Dave Chinner, Christoph Lameter, Barry Naujok,
+  Momchil Velikov, Jie Liu, Deepa Dinamani, NetApp, Inc., Intel Corporation, Google LLC and
+  others then worked on it. They keep their copyright; the notice in each source file is
+  authoritative.
+- **`inih`**, a small library, is by Ben Hoyt (3-clause BSD).
+- **The code written for this project**, mostly the Windows part:
+  Copyright (c) 2026 XFS for Windows contributors.
+
+The whole is under GPL-2.0 (see `LICENSE`).
