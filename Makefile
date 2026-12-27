@@ -64,11 +64,35 @@ $(call coreobj,$(CORE_SRC)): $(B)/core/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC (coeur) $<"; $(CC) $(CFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
 		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
-$(call coreobj,$(filter replay/% $(L)/% core/xfs_core.c,$(CORE_SRC))): CORE_INC := \
+SHIMMED := $(filter replay/% $(L)/% core/xfs_core.c,$(CORE_SRC))
+$(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_INC := \
 	-Ireplay -Ireplay/include -I$(L)/libxfs
-$(call coreobj,$(filter replay/% $(L)/% core/xfs_core.c,$(CORE_SRC))): CORE_SHIM := \
+$(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_SHIM := \
 	-include replay/include/kernel_shim.h
-$(call coreobj,core/readdir.c): CORE_INC := -Ireplay -Ireplay/include
+$(call coreobj,core/readdir.c) $(B)/sys/core/readdir.o: CORE_INC := -Ireplay -Ireplay/include
+# Driver : le coeur et la partie Windows, compiles par clang pour le noyau
+KCC	?= clang
+KLD	?= ld.lld
+MINGW_INC ?= /usr/share/mingw-w64/include
+KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-protector \
+	-mno-avx -mno-80387 -ffunction-sections -fdata-sections -Wframe-larger-than=2048 \
+	-Wno-unused-but-set-variable -Wno-unused-function -Wno-unknown-warning-option
+DRV_SRC := $(wildcard driver/*.c)
+DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
+driver: $(B)/openxfs.sys
+$(B)/openxfs.sys: $(DRV_OBJ)
+	@echo "  LD $@"; $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
+		--gc-sections --dynamicbase --nxcompat -o $@ $^ $(NTLIB)
+NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
+$(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC)): $(B)/sys/%.o: %.c
+	@mkdir -p $(@D)
+	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
+		-I$(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
+$(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32table.h
+	@mkdir -p $(@D)
+	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
+		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
+
 $(B)/obj/tests/core_dump.o: tests/core_dump.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Icore -Iwin/include -c -o $@ $<
@@ -118,5 +142,5 @@ setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe
 
 clean:
 	rm -rf $(B)
-.PHONY: all setup clean
--include $(shell find $(B)/obj $(B)/dll $(B)/core -name '*.d' 2>/dev/null)
+.PHONY: driver all setup clean
+-include $(shell find $(B)/obj $(B)/dll $(B)/core $(B)/sys -name '*.d' 2>/dev/null)

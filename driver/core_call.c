@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "fsd.h"
+
+struct call {
+	void	(*fn)(void *);
+	void	*arg;
+};
+
+static VOID NTAPI
+on_big_stack(PVOID arg)
+{
+	struct call	*c = arg;
+
+	c->fn(c->arg);
+}
+
+/* fn ne doit pas lever d'exception : elle rend ses erreurs par arg. */
+NTSTATUS
+core_run(void (*fn)(void *), void *arg)
+{
+	struct call	c = { fn, arg };
+	NTSTATUS	status;
+
+	KeEnterCriticalRegion();
+	ExAcquireResourceExclusiveLite(&global.core, TRUE);
+	/* libxfs est prevu pour des piles plus grandes que celle de Windows */
+	status = KeExpandKernelStackAndCallout(on_big_stack, &c, MAXIMUM_EXPANSION_SIZE);
+	ExReleaseResourceLite(&global.core);
+	KeLeaveCriticalRegion();
+	return status;
+}
+
+NTSTATUS
+core_status(int error)
+{
+	switch (xc_error(error)) {
+	case XC_OK:		return STATUS_SUCCESS;
+	case XC_NOT_XFS:	return STATUS_UNRECOGNIZED_VOLUME;
+	case XC_DIRTY:
+	case XC_UNSUPPORTED:	return STATUS_NOT_SUPPORTED;
+	case XC_CORRUPT:	return STATUS_DISK_CORRUPT_ERROR;
+	case XC_NO_MEMORY:	return STATUS_INSUFFICIENT_RESOURCES;
+	case XC_NOT_FOUND:	return STATUS_OBJECT_NAME_NOT_FOUND;
+	case XC_INVALID:	return STATUS_INVALID_PARAMETER;
+	default:		return STATUS_IO_DEVICE_ERROR;
+	}
+}
