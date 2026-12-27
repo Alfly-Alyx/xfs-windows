@@ -29,7 +29,14 @@ LIB_SRC := $(addprefix $(X)/libxfs/,$(libxfs_mk)) $(addprefix $(X)/libfrog/,$(ad
 	$(wildcard $(X)/libxlog/*.c) third_party/inih/ini.c tests/ondisk_check.c
 MKFS_SRC := $(X)/mkfs/proto.c $(X)/mkfs/xfs_mkfs.c
 REPAIR_SRC := $(addprefix $(X)/repair/,$(repair_mk))
-WIN_SRC := win/src/win_posix.c win/src/win_platform.c
+WIN_SRC := win/src/win_posix.c win/src/win_platform.c win/src/win_image.c
+
+# Bibliotheque de VolFormat : meme code, mais un seul volume accessible et
+# aucun exit(). Ses objets sont donc compiles a part.
+V	:= third_party/volformat
+DLL_SRC := $(MKFS_SRC) $(filter-out $(X)/libxlog/%,$(LIB_SRC))
+DLL_WIN_SRC := win/src/win_posix.c win/src/win_platform.c \
+	win/volformat/volume_io.c win/volformat/xfsfmt.c
 
 # Rejeu du journal : code de Linux 6.6 et couche qui le relie a libxfs
 L	:= third_party/linux/fs/xfs
@@ -37,7 +44,8 @@ REPLAY_SRC := $(wildcard replay/*.c) $(wildcard $(L)/*.c)
 
 obj = $(patsubst %.c,$(B)/obj/%.o,$(1))
 
-all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/xfs_replay.exe $(B)/open_test.exe
+all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/xfs_replay.exe $(B)/open_test.exe \
+	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe
 
 $(B)/mkfs.xfs.exe: $(call obj,$(MKFS_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_repair.exe: $(call obj,$(REPAIR_SRC) $(WIN_SRC)) $(B)/libxfs.a
@@ -47,6 +55,14 @@ $(call obj,$(REPLAY_SRC)): CPPFLAGS := -Ireplay -Ireplay/include -I$(L)/libxfs \
 $(B)/open_test.exe: $(call obj,tests/open_test.c $(WIN_SRC)) $(B)/libxfs.a
 %.exe:
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+dllobj = $(patsubst %.c,$(B)/dll/%.o,$(1))
+$(B)/xfsfmt.dll: $(call dllobj,$(DLL_SRC) $(DLL_WIN_SRC) $(V)/volume.c)
+$(B)/xfsfmt_test.dll: $(call dllobj,$(DLL_SRC) $(DLL_WIN_SRC) tests/volume_mock.c)
+%.dll: win/volformat/xfsfmt.def
+	@echo "  LD $@"; $(CC) $(LDFLAGS) -shared -o $@ $(filter %.o,$^) $< $(LDLIBS) -lntdll
+$(B)/volfmt_test.exe: tests/volfmt_test.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -municode -I$(V) -o $@ $<
 
 $(B)/libxfs.a: $(call obj,$(LIB_SRC))
 	rm -f $@; $(AR) rcs $@ $^
@@ -59,11 +75,28 @@ $(B)/obj/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC $<"; $(CC) $(CFLAGS) $(CPPFLAGS) -MMD -c -o $@ $<
 
+$(call dllobj,$(DLL_WIN_SRC) $(V)/volume.c tests/volume_mock.c): $(B)/dll/%.o: %.c
+	@mkdir -p $(@D)
+	@echo "  CC (dll) $<"; $(CC) $(CFLAGS) -Iwin/include -I$(V) -MMD -c -o $@ $<
+$(call dllobj,win/src/win_posix.c win/src/win_platform.c): \
+	CFLAGS += -include win/volformat/dll_compat.h
+$(call dllobj,$(DLL_SRC)): $(B)/dll/%.o: %.c | $(B)/gen/crc32table.h
+	@mkdir -p $(@D)
+	@echo "  CC (dll) $<"; $(CC) $(CFLAGS) $(CPPFLAGS) -include win/volformat/dll_compat.h \
+		-Dmain=mkfs_main -MMD -c -o $@ $<
+
 $(B)/gen/crc32table.h: $(X)/libfrog/gen_crc32table.c
 	@mkdir -p $(@D)
 	$(HOSTCC) -o $(B)/gen/gen_crc32table $< && $(B)/gen/gen_crc32table > $@
 
+# Programme d'installation (demande NSIS)
+$(B)/get_volformat.exe: setup/get_volformat.c
+	$(CC) $(CFLAGS) $(LDFLAGS) $(GETFLAGS) -o $@ $< -lwinhttp -lbcrypt -ladvapi32
+setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe
+	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
+	makensis -V2 setup/openxfs.nsi
+
 clean:
 	rm -rf $(B)
-.PHONY: all clean
--include $(shell find $(B)/obj -name '*.d' 2>/dev/null)
+.PHONY: all setup clean
+-include $(shell find $(B)/obj $(B)/dll -name '*.d' 2>/dev/null)

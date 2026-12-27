@@ -8,7 +8,7 @@ utilisateur : aucun driver n'est installé.
 ## Limites
 
 - Seuls des **fichiers image** sont acceptés. Tout disque, volume ou périphérique
-  Windows est refusé (`win/src/win_posix.c`).
+  Windows est refusé (`win/src/win_image.c`).
 - `xfs_repair` refuse une image dont le journal n'est pas vide : lancer d'abord
   `xfs_replay`. L'option `-L` de `xfs_repair` **efface** le journal, donc les
   dernières opérations qu'il contient.

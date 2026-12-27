@@ -49,7 +49,7 @@ typedef unsigned int	nlink_t;
 #define __BYTE_ORDER	__LITTLE_ENDIAN
 #endif
 
-/* E/S : implementations dans win/src/win_posix.c */
+/* E/S : implementations dans win/src/win_image.c et win_posix.c */
 int	win_open(const char *path, int flags, ...);
 int	win_stat(const char *path, struct _stat64 *st);
 int	win_fstat(int fd, struct _stat64 *st);
