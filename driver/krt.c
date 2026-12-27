@@ -91,6 +91,49 @@ int __mingw_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 
 int fputc(int c, FILE *f) { UNREFERENCED_PARAMETER(f); return c; }
 
+/*
+ * Cites par des fonctions de libxfs que le coeur n'appelle pas (outils en ligne
+ * de commande, journal vide) : l'editeur de liens les demande quand meme.
+ */
+int	__mingw_initcharmax;
+size_t fwrite(const void *p, size_t size, size_t n, FILE *f)
+{
+	UNREFERENCED_PARAMETER(p); UNREFERENCED_PARAMETER(size); UNREFERENCED_PARAMETER(f);
+	return n;
+}
+int fputs(const char *s, FILE *f) { UNREFERENCED_PARAMETER(s); UNREFERENCED_PARAMETER(f); return 0; }
+void perror(const char *s) { UNREFERENCED_PARAMETER(s); }
+int close(int fd) { UNREFERENCED_PARAMETER(fd); return 0; }
+int write(int fd, const void *p, unsigned int n)
+{
+	UNREFERENCED_PARAMETER(fd); UNREFERENCED_PARAMETER(p); UNREFERENCED_PARAMETER(n);
+	return -1;
+}
+long long lseek64(int fd, long long off, int whence)
+{
+	UNREFERENCED_PARAMETER(fd); UNREFERENCED_PARAMETER(off); UNREFERENCED_PARAMETER(whence);
+	return -1;
+}
+static long long no_time(long long *t) { if (t) *t = 0; return 0; }
+long long (*__imp__time64)(long long *) = no_time;
+static void *no_localtime(const long long *t) { UNREFERENCED_PARAMETER(t); return NULL; }
+void *(*__imp__localtime64)(const long long *) = no_localtime;
+char *asctime(const void *t) { UNREFERENCED_PARAMETER(t); return ""; }
+
+/* Date des inodes modifies par le rejeu en memoire. */
+int mingw_gettimeofday(void *tv, void *tz)
+{
+	LARGE_INTEGER	now;
+	LONG		*out = tv;	/* struct timeval : deux long de 32 bits */
+
+	UNREFERENCED_PARAMETER(tz);
+	KeQuerySystemTime(&now);
+	now.QuadPart -= 116444736000000000LL;
+	out[0] = (LONG)(now.QuadPart / 10000000);
+	out[1] = (LONG)(now.QuadPart % 10000000 / 10);
+	return 0;
+}
+
 char *strerror(int e) { UNREFERENCED_PARAMETER(e); return "erreur"; }
 
 /* Sonde de pile des grandes fonctions ; la pile du noyau est toujours presente. */

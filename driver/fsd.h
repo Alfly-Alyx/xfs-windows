@@ -20,10 +20,14 @@
 #include "xfs_core.h"
 
 /* Les en-tetes ne sont pas ceux de Microsoft : verifier ce qui compte. */
+#ifndef MdlMappingNoExecute
+#define MdlMappingNoExecute	0x40000000
+#endif
+
 C_ASSERT(sizeof(FILE_OBJECT) == 0xd8);
 C_ASSERT(sizeof(IRP) == 0xd0);
 C_ASSERT(sizeof(IO_STACK_LOCATION) == 0x48);
-C_ASSERT(sizeof(DEVICE_OBJECT) == 0x150);
+C_ASSERT(FIELD_OFFSET(DEVICE_OBJECT, DeviceObjectExtension) == 0x138);
 C_ASSERT(sizeof(DRIVER_OBJECT) == 0x150);
 C_ASSERT(sizeof(VPB) == 0x60);
 C_ASSERT(sizeof(ERESOURCE) == 0x68);
@@ -51,7 +55,7 @@ struct fcb {
 	SECTION_OBJECT_POINTERS	section;
 	ERESOURCE		resource, paging;
 	FAST_MUTEX		mutex;
-	FILE_LOCK		lock;
+	PFILE_LOCK		lock;		/* alloue par Windows : sa taille varie */
 	SHARE_ACCESS		share;
 	enum fcb_kind		kind;
 	ULONG			attributes;
@@ -151,13 +155,19 @@ ULONG	attributes_of(struct vcb *vcb, struct xc_inode *ip, const struct xc_stat *
 		uint64_t parent);		/* dans core_run */
 LARGE_INTEGER nt_time(const struct xc_time *t);
 ULONGLONG file_size(const struct xc_stat *st);
+ULONGLONG file_allocated(const struct xc_stat *st);
 void	fill_basic(const struct xc_stat *st, ULONG attributes, FILE_BASIC_INFORMATION *b);
 
-/* volume.c */
-struct fcb *new_fcb(struct vcb *vcb, enum fcb_kind kind);
-void	init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
-void	uninit_fcb(struct fcb *fcb);
-NTSTATUS check_volume(struct vcb *vcb, PIRP irp);
+NTSTATUS read_link(struct xc_inode *ip, char *link);	/* XC_LINK_MAX + 1 octets */
+#define REPARSE_MAX	(FIELD_OFFSET(REPARSE_DATA_BUFFER, \
+			SymbolicLinkReparseBuffer.PathBuffer) + 4 * XC_LINK_MAX)
+ULONG	fill_reparse(const char *link, REPARSE_DATA_BUFFER *r);	/* taille */
+
+/* volume.c : dans les trois premieres, vcb->lock est exclusif */
+NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
+void	put_fcb(struct fcb *fcb);		/* rend un fcb->opens */
+struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
+NTSTATUS check_volume(struct vcb *vcb);
 void	dismount(struct vcb *vcb);		/* vcb->lock exclusif */
 BOOLEAN	try_delete_vcb(struct vcb *vcb, LONG busy);
 void	unlock_volume(struct vcb *vcb);
@@ -165,18 +175,13 @@ void	unlock_volume(struct vcb *vcb);
 /* automount.c */
 void	automount_start(void);
 
-/* Une fonction par IRP ; STATUS_PENDING : l'IRP est deja transmis ou termine. */
-NTSTATUS fsd_create(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_close(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_read(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_write(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_directory(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_query_info(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_set_info(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp);
-NTSTATUS fsd_fsctl(PDEVICE_OBJECT dev, PIRP irp);
-#define FSD_FORWARDED	((NTSTATUS)0x2F585346)	/* ne plus toucher a l'IRP */
+/*
+ * Une fonction par IRP. Si *sent est mis a TRUE, l'IRP est en attente ou deja
+ * parti ailleurs : ne plus y toucher, rendre seulement le resultat.
+ */
+typedef NTSTATUS handler_t(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent);
+handler_t fsd_create, fsd_cleanup, fsd_close, fsd_read, fsd_write, fsd_directory,
+	fsd_query_info, fsd_set_info, fsd_query_volume, fsd_fsctl, fsd_lock, fsd_pnp;
 
 BOOLEAN NTAPI fast_check(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, BOOLEAN wait,
 		ULONG key, BOOLEAN reading, PIO_STATUS_BLOCK ios, PDEVICE_OBJECT dev);

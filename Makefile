@@ -82,12 +82,12 @@ DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
 driver: $(B)/openxfs.sys
 $(B)/openxfs.sys: $(DRV_OBJ)
 	@echo "  LD $@"; $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
-		--gc-sections --dynamicbase --nxcompat -o $@ $^ $(NTLIB)
+		--gc-sections --allow-multiple-definition --dynamicbase --nxcompat -o $@ $^ $(NTLIB)
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 $(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC)): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
-		-I$(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
+		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
 $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
