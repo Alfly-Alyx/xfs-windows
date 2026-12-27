@@ -14,7 +14,7 @@ on_big_stack(PVOID arg)
 	c->fn(c->arg);
 }
 
-/* fn ne doit pas lever d'exception : elle rend ses erreurs par arg. */
+/* fn must not raise an exception: it returns its errors through arg. */
 NTSTATUS
 core_run(void (*fn)(void *), void *arg)
 {
@@ -23,7 +23,7 @@ core_run(void (*fn)(void *), void *arg)
 
 	KeEnterCriticalRegion();
 	ExAcquireResourceExclusiveLite(&global.core, TRUE);
-	/* libxfs est prevu pour des piles plus grandes que celle de Windows */
+	/* libxfs is made for larger stacks than the one of Windows */
 	status = KeExpandKernelStackAndCallout(on_big_stack, &c, MAXIMUM_EXPANSION_SIZE);
 	ExReleaseResourceLite(&global.core);
 	KeLeaveCriticalRegion();

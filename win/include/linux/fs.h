@@ -1,1 +1,1 @@
-/* fourni par win_compat.h */
+/* provided by win_compat.h */

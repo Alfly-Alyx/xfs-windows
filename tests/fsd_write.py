@@ -33,9 +33,9 @@ def pattern(off, n, seed):
 
 class Model:
     def __init__(self, failed={}):
-        self.failed = failed        # ligne : taille du fichier ensuite, ou -1
-        self.t = {}         # chemin : DIR, ("lien", cible pour Linux, genre) ou numero
-        self.f = {}         # numero : [contenu, attributs, date, contenu inconnu]
+        self.failed = failed        # line: size of the file afterwards, or -1
+        self.t = {}         # path: DIR, ("lien", target for Linux, kind) or number
+        self.f = {}         # number: [content, attributes, date, content unknown]
         self.n = 0
         self.line = 0
         self.label = None
@@ -58,11 +58,11 @@ class Model:
         f[2] = None
 
     def apply(self, line):
-        """Rend les chemins touches."""
+        """Returns the paths involved."""
         self.line += 1
         op, *a = line.split()
         t = self.t
-        if self.line in self.failed:        # disque plein
+        if self.line in self.failed:        # disk full
             size = self.failed[self.line]
             if size >= 0 and op in ("write", "append", "truncate", "replace"):
                 if a[0] not in t:
@@ -81,7 +81,7 @@ class Model:
             if a[0] not in t:
                 self.new(a[0])
             self.write(a[0], int(a[1]), int(a[2]), int(a[3]))
-        elif op == "append":            # a la fin, ou que soit la position prevue
+        elif op == "append":            # at the end, whatever the expected position
             f = self.f[t[a[0]]]
             f[0].extend(pattern(int(a[1]), int(a[2]), int(a[3])))
             f[2] = None
@@ -153,7 +153,7 @@ def make_ops(seed, count, sector):
         return q == p or q.startswith(p + "/")
 
     if seed % 2:
-        for i in range(6):          # original, puis copies
+        for i in range(6):          # original, then copies
             size, s = r.choice((3000, 70000, 4000000)), r.randrange(256)
             out("have", f"ref{i}", size, s, "-")
             for j in range(r.randrange(4)):
@@ -185,7 +185,7 @@ def make_ops(seed, count, sector):
             size = len(m.f[m.t[p]][0])
             out("truncate", p, r.choice((0, r.randrange(size + 1), size + r.randrange(100000), size + 10_000_000 if size < 100 else size)))
         elif k < .59:
-            # Windows refuse de remplacer un fichier cache ou systeme sans le dire
+            # Windows refuses to replace a hidden or system file without saying so
             p = r.choice(rw)
             if m.f[m.t[p]][1] & 6:
                 continue
@@ -240,7 +240,7 @@ def make_ops(seed, count, sector):
         if r.random() < .08:
             big = sorted((p for p in m.t if isinstance(m.t[p], int)), key=lambda p: -len(m.f[m.t[p]][0]))
             out("move", r.choice(big[:12]))
-        if r.random() < .01:        # rafale dans un seul dossier, puis nettoyage
+        if r.random() < .01:        # burst in a single directory, then cleanup
             d = r.choice([""] + [d for d in dirs if m.t.get(d) == DIR])
             made = []
             for j in range(r.choice((30, 300))):
@@ -354,7 +354,7 @@ def prepare(opsfile, mnt):
                 f.write(pattern(0, int(a[1]), int(a[2])))
     left = int(os.environ.get("PLEIN") or 0)
     if left:
-        run("xfs_io", "-x", "-c", "resblks 0", mnt)     # reserve interne de Linux
+        run("xfs_io", "-x", "-c", "resblks 0", mnt)     # internal reserve of Linux
         os.sync()
         with open(mnt + "/bourrage", "wb") as f:
             for _ in range(4):

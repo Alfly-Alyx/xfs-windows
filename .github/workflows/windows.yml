@@ -1,18 +1,18 @@
 name: Windows
 on:
   workflow_dispatch:
-  # Minutes gratuites : seulement a la demande, jamais a chaque envoi. Le resultat est
-  # dans le journal, sans artefact.
+  # Free minutes: only on request, never on every push. The result is in the log,
+  # without artifacts.
   push: { branches: [ 'ci/**' ] }
 permissions: { contents: read }
 jobs:
-  # openxfs.sys dans Windows Server 2022 (version d'evaluation), sous QEMU
+  # openxfs.sys in Windows Server 2022 (evaluation version), under QEMU
   vm:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      # Windows et ses disques demandent plus de 20 Gio : retirer les outils inutiles ici
+      # Windows and its disks need more than 20 GiB: remove the tools that are useless here
       - run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
           df -h /

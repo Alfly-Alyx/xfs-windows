@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Noms : octets (UTF-8 en general) sur XFS, UTF-16 pour Windows.
+ * Names: bytes (usually UTF-8) on XFS, UTF-16 for Windows.
  *
- * Un octet que Windows refuse dans un nom ( " * : < > ? | \ et 1 a 31, point ou
- * espace final) ou qui n'est pas de l'UTF-8 valide devient U+F000 + octet, comme
- * le font WSL et Cygwin. Ces caracteres U+F0xx redeviennent des octets.
+ * A byte that Windows refuses in a name ( " * : < > ? | \ and 1 to 31, final dot or space)
+ * or that is not valid UTF-8 becomes U+F000 + byte, as WSL and Cygwin do. These U+F0xx
+ * characters become bytes again.
  */
 #include "fsd.h"
 
@@ -15,7 +15,7 @@ forbidden(UCHAR c)
 	       c == '?' || c == '|' || c == '\\';
 }
 
-/* Un caractere UTF-8 valide : sa longueur, sinon 0. */
+/* A valid UTF-8 character: its length, otherwise 0. */
 static ULONG
 decode(const UCHAR *s, ULONG left, ULONG *cp)
 {
@@ -47,7 +47,7 @@ decode(const UCHAR *s, ULONG left, ULONG *cp)
 	return n;
 }
 
-/* out : len caracteres au plus ; rend le nombre de caracteres. */
+/* out: at most len characters; returns the number of characters. */
 ULONG
 name_to_utf16(const char *name, ULONG len, WCHAR *out)
 {
@@ -58,7 +58,7 @@ name_to_utf16(const char *name, ULONG len, WCHAR *out)
 
 	while (i < len) {
 		n = decode(s + i, len - i, &cp);
-		/* un vrai U+F0xx serait pris pour un octet : le proteger aussi */
+		/* a real U+F0xx would be taken for a byte: protect it too */
 		if (!n || (cp >= 0xf000 && cp <= 0xf0ff)) {
 			out[o++] = 0xf000 + s[i++];
 			continue;
@@ -78,7 +78,7 @@ name_to_utf16(const char *name, ULONG len, WCHAR *out)
 	return o;
 }
 
-/* out : XC_LINK_MAX octets au plus sont ecrits si chars <= XC_LINK_MAX / 3. */
+/* out: at most XC_LINK_MAX bytes are written if chars <= XC_LINK_MAX / 3. */
 LONG
 name_to_utf8(const WCHAR *name, ULONG chars, char *out)
 {
@@ -117,15 +117,14 @@ name_to_utf8(const WCHAR *name, ULONG chars, char *out)
 }
 
 /*
- * Recherche sans distinguer les majuscules. XFS ne sait chercher qu'un nom
- * exact : le dossier est lu une fois et ses noms gardes en memoire. Cette copie
- * suit les creations et les suppressions.
+ * Case insensitive lookup. XFS can only look up an exact name: the directory is read once
+ * and its names are kept in memory. This copy follows the creations and the deletions.
  */
 struct index_entry {
 	uint64_t	ino;
 	ULONG		hash;
-	ULONG		next;		/* indice + 1, meme case */
-	ULONG		name;		/* dans names : longueur, puis octets */
+	ULONG		next;		/* index + 1, same bucket */
+	ULONG		name;		/* in names: length, then bytes */
 };
 
 struct dirindex {
@@ -241,7 +240,7 @@ build_index(struct lookup *l, struct dirindex **out)
 		free_index(x);
 		return error ? error : -ENOMEM;
 	}
-	/* a l'envers : la premiere entree du dossier est trouvee d'abord */
+	/* backwards: the first entry of the directory is found first */
 	for (i = x->nr; i-- > 0; ) {
 		b = x->entries[i].hash & (x->nr_buckets - 1);
 		x->entries[i].next = x->buckets[b];
@@ -261,7 +260,7 @@ get_index(struct lookup *l, struct dirindex **out)
 	for (p = &l->vcb->indexes; (x = *p); p = &x->next, n++) {
 		if (x->ino != l->dir_ino)
 			continue;
-		*p = x->next;			/* le dernier utilise en tete */
+		*p = x->next;			/* the last one used comes first */
 		goto front;
 	}
 	if (n >= MAX_INDEXES) {
@@ -290,7 +289,7 @@ known_index(struct vcb *vcb, uint64_t dir)
 	return x;
 }
 
-/* Dans le doute : le dossier sera relu. */
+/* When in doubt: the directory will be read again. */
 static void
 drop_index(struct vcb *vcb, struct dirindex *bad)
 {
@@ -311,7 +310,7 @@ index_add(struct vcb *vcb, uint64_t dir, const char *name, ULONG len, uint64_t i
 
 	if (!x)
 		return;
-	/* trop de noms par case, ou plus de memoire */
+	/* too many names per bucket, or out of memory */
 	if (x->nr >= x->nr_buckets * 4 || !add_name(x, name, len, ino, 0)) {
 		drop_index(vcb, x);
 		return;

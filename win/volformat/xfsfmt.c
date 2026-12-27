@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * xfsfmt.dll : ajoute XFS a VolFormat (https://github.com/Alfly-Alyx/VolFormat).
- * Le systeme de fichiers est cree par le code de mkfs.xfs, sans changement de
- * ses valeurs par defaut.
+ * xfsfmt.dll: adds XFS to VolFormat (https://github.com/Alfly-Alyx/VolFormat). The
+ * filesystem is created by the code of mkfs.xfs, without changing its default values.
  */
 #include <stdio.h>
 #include <windows.h>
 #include <winioctl.h>
 #include "volume_io.h"
 
-#define MIN_SIZE	(300ull << 20)	/* limite de mkfs.xfs */
+#define MIN_SIZE	(300ull << 20)	/* limit of mkfs.xfs */
 #define MAX_SECTOR	32768
 #define LABEL_BYTES	12
 
@@ -18,7 +17,7 @@ static BOOL power_of_2(ULONG n)
 	return n && !(n & (n - 1));
 }
 
-/* Secteur physique du disque s'il est utilisable, comme mkfs.xfs sous Linux */
+/* Physical sector of the disk if it can be used, as mkfs.xfs does on Linux */
 static ULONG best_sector(const VOLUME *vol, ULONG block)
 {
 	STORAGE_PROPERTY_QUERY q = { StorageAccessAlignmentProperty,
@@ -57,7 +56,7 @@ static DWORD get_label(PCWSTR text, char *label)
 static DWORD format(const VOLFMT_REQUEST *req, VOLUME *vol, ULONG block,
 		    char *label, BOOL *wrote)
 {
-	char	prog[] = "mkfs.xfs", b[32], s[32];	/* basename() ecrit dedans */
+	char	prog[] = "mkfs.xfs", b[32], s[32];	/* basename() writes into it */
 	char	*argv[] = { prog, "-q", "-f", "-K", "-b", b, "-s", s,
 			    VOL_NAME, NULL, NULL, NULL };
 	int	argc = 9;
@@ -103,8 +102,8 @@ DWORD WINAPI FormatVolume(const VOLFMT_REQUEST *req)
 	if (rc)
 		return rc;
 	/*
-	 * mkfs.xfs est prevu pour servir une fois par processus. VolFormat
-	 * recharge la DLL a chaque formatage, ce qui remet ses variables a zero.
+	 * mkfs.xfs is meant to be used once per process. VolFormat reloads the DLL for each
+	 * format, which resets its variables to zero.
 	 */
 	if (InterlockedExchange(&used, 1))
 		rc = ERROR_ALREADY_INITIALIZED;
@@ -112,11 +111,11 @@ DWORD WINAPI FormatVolume(const VOLFMT_REQUEST *req)
 		rc = format(req, &vol, block, label, &wrote);
 	VolumeRelease(req, &vol);
 
-	/* ERROR_ACCESS_DENIED veut dire que rien n'a ete ecrit */
+	/* ERROR_ACCESS_DENIED means that nothing was written */
 	if (rc == ERROR_ACCESS_DENIED && wrote)
 		rc = ERROR_WRITE_FAULT;
 	if (rc == ERROR_SUCCESS) {
-		/* Windows ne donne pas de lettre a une partition de type Linux */
+		/* Windows gives no letter to a partition of a Linux type */
 		VolumeSetType(req->Volume, 0x07);
 		req->Progress(req->Context, 100);
 	}

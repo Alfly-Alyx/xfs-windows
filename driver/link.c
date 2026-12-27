@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Liens symboliques, presentes comme ceux de NTFS. */
+/* Symbolic links, presented like those of NTFS. */
 #include "fsd.h"
 
 /*
- * Ce qu'un lien XFS ne sait pas dire (jonction, lettre de lecteur, lien vers un
- * dossier absent) est garde a cote, pour Windows, dans un attribut etendu : cette
- * structure, puis le nom et le nom affiche, en UTF-8, chacun fini par un zero.
+ * What an XFS link can't express (junction, drive letter, link to a missing directory) is
+ * kept next to it, for Windows, in an extended attribute: this structure, then the name and
+ * the display name, in UTF-8, each one ended by a zero.
  */
 #define LINK_XATTR	"openxfs.reparse"
 #define EXTRA_MAX	1536
@@ -22,7 +22,7 @@ static struct extra *
 read_extra(struct xc_inode *ip)
 {
 	unsigned int	len = EXTRA_MAX;
-	struct extra	*x = fsd_alloc(EXTRA_MAX + 2);	/* deux zeros a la fin */
+	struct extra	*x = fsd_alloc(EXTRA_MAX + 2);	/* two zeros at the end */
 
 	if (!x)
 		return NULL;
@@ -35,16 +35,16 @@ read_extra(struct xc_inode *ip)
 	return x;
 }
 
-/* Nom, puis nom affiche, a partir de out. Rend la taille totale. */
+/* Name, then display name, starting at out. Returns the total size. */
 static ULONG
 set_names(REPARSE_DATA_BUFFER *r, WCHAR *out, ULONG first, ULONG second)
 {
-	/* les deux structures commencent par les memes quatre champs */
+	/* both structures start with the same four fields */
 	r->SymbolicLinkReparseBuffer.SubstituteNameOffset = 0;
 	r->SymbolicLinkReparseBuffer.SubstituteNameLength = (USHORT)first;
 	r->SymbolicLinkReparseBuffer.PrintNameLength = (USHORT)second;
 	if (r->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
-		/* ici, chaque nom finit par un zero */
+		/* here, each name ends with a zero */
 		r->SymbolicLinkReparseBuffer.PrintNameOffset = (USHORT)(first + 2);
 		first += 2;
 		second += 2;
@@ -75,8 +75,8 @@ fill_extra(const struct extra *x, REPARSE_DATA_BUFFER *r)
 }
 
 /*
- * r : REPARSE_MAX octets a zero. Une cible absolue de Linux part de la racine
- * du volume : pour Windows c'est encore un lien relatif.
+ * r: REPARSE_MAX zeroed bytes. An absolute target of Linux starts at the root of the volume:
+ * for Windows this is still a relative link.
  */
 static ULONG
 fill_reparse(const char *link, REPARSE_DATA_BUFFER *r)
@@ -100,7 +100,7 @@ fill_reparse(const char *link, REPARSE_DATA_BUFFER *r)
 		link = end;
 	}
 	size = n * sizeof(WCHAR);
-	RtlCopyMemory(out + n, out, size);		/* nom affiche */
+	RtlCopyMemory(out + n, out, size);		/* display name */
 	r->ReparseTag = IO_REPARSE_TAG_SYMLINK;
 	r->SymbolicLinkReparseBuffer.Flags = 1;		/* SYMLINK_FLAG_RELATIVE */
 	return set_names(r, out, size, size);
@@ -129,8 +129,8 @@ read_reparse(struct xc_inode *ip, REPARSE_DATA_BUFFER *r, ULONG *size)
 }
 
 /*
- * Windows distingue les liens vers un dossier. Suivre le lien ip du dossier
- * parent, dans core_run ; en cas d'echec, ce n'est pas un dossier.
+ * Windows tells links to a directory apart. Follow the link ip of the directory parent, in
+ * core_run; on failure, it is not a directory.
  */
 static BOOLEAN
 leads_to_dir(struct vcb *vcb, struct xc_inode *ip, uint64_t parent)
@@ -171,7 +171,7 @@ leads_to_dir(struct vcb *vcb, struct xc_inode *ip, uint64_t parent)
 			goto out;
 		xc_getattr(next, &st);
 		if ((st.mode & XC_IFMT) == XC_IFLNK) {
-			/* remplacer le nom du lien par sa cible */
+			/* replace the name of the link by its target */
 			rest = strlen(end) + 1;
 			if (++links > 40 || xc_readlink(next, b->link) ||
 			    strlen(b->link) + rest > sizeof(b->path)) {
@@ -193,7 +193,7 @@ leads_to_dir(struct vcb *vcb, struct xc_inode *ip, uint64_t parent)
 		xc_iput(dir);
 		dir = next;
 		p = end;
-		if (p == b->path)	/* nom vide : impossible ici */
+		if (p == b->path)	/* empty name: impossible here */
 			goto out;
 	}
 out:
@@ -213,7 +213,7 @@ attributes_of(struct vcb *vcb, struct xc_inode *ip, const struct xc_stat *st,
 	*tag = 0;
 	switch (st->mode & XC_IFMT) {
 	case XC_IFDIR:
-		/* sur un dossier, « lecture seule » a un autre sens pour Windows */
+		/* on a directory, "read-only" has another meaning for Windows */
 		return FILE_ATTRIBUTE_DIRECTORY | dos_attributes(ip);
 	case XC_IFREG:
 		a |= dos_attributes(ip);
@@ -228,26 +228,26 @@ attributes_of(struct vcb *vcb, struct xc_inode *ip, const struct xc_stat *st,
 			a |= FILE_ATTRIBUTE_DIRECTORY;
 		fsd_free(x);
 		break;
-	default:		/* tube, socket, peripherique */
+	default:		/* pipe, socket, device */
 		a |= FILE_ATTRIBUTE_SYSTEM;
 	}
 	return a ? a : FILE_ATTRIBUTE_NORMAL;
 }
 
-/* --- Creer un lien : Windows cree d'abord un fichier ou un dossier vide --- */
+/* --- Create a link: Windows first creates an empty file or directory --- */
 
 struct swap_job {
 	struct vcb	*vcb;
 	struct fcb	*fcb;
 	struct name	*name;
 	struct make	make;
-	struct extra	*extra;		/* a garder si XFS ne suffit pas ; ou NULL */
+	struct extra	*extra;		/* to be kept if XFS is not enough; or NULL */
 	ULONG		extra_len;
-	REPARSE_DATA_BUFFER *check;	/* REPARSE_MAX octets a zero */
+	REPARSE_DATA_BUFFER *check;	/* REPARSE_MAX zeroed bytes */
 	int		error;
 };
 
-/* Mettre un autre inode sous le meme nom, et dans le meme FCB. */
+/* Put another inode under the same name, and in the same FCB. */
 static void
 do_swap(void *arg)
 {
@@ -264,7 +264,7 @@ do_swap(void *arg)
 	if (job->error)
 		return;
 	vcb->dirty = TRUE;
-	/* un dossier qui n'est pas vide est refuse ici, sans changement */
+	/* a directory that is not empty is refused here, unchanged */
 	job->error = xc_remove(dir, job->name->utf8, job->name->len);
 	if (!job->error)
 		index_remove(vcb, job->name->parent, job->name->utf8, job->name->len);
@@ -280,7 +280,7 @@ do_swap(void *arg)
 	xc_getattr(fcb->ip, &st);
 
 	if (x) {
-		/* le lien XFS, relu, dit-il deja tout ? */
+		/* does the XFS link, read back, already say everything? */
 		size = fill_reparse(job->make.target, r);
 		need = x->tag != IO_REPARSE_TAG_SYMLINK || !x->flags ||
 		       x->is_dir != leads_to_dir(vcb, fcb->ip, job->name->parent);
@@ -333,7 +333,7 @@ swap_inode(struct swap_job *job, PFILE_OBJECT file)
 			status = core_status(job->error);
 		fcb->header.IsFastIoPossible = fcb->kind == FCB_FILE ?
 				FastIoIsPossible : FastIoIsNotPossible;
-		if (!fcb->ip) {			/* l'ancien n'existe plus */
+		if (!fcb->ip) {			/* the old one no longer exists */
 			fcb->deleted = TRUE;
 			RemoveEntryList(&fcb->link);
 			InitializeListHead(&fcb->link);
@@ -347,8 +347,8 @@ swap_inode(struct swap_job *job, PFILE_OBJECT file)
 }
 
 /*
- * Cible pour Linux. Un chemin de Windows sur ce volume devient un chemin depuis sa
- * racine ; sur un autre, « D:/dossier », qui ne mene nulle part sous Linux.
+ * Target for Linux. A Windows path on this volume becomes a path from its root; on another
+ * one, "D:/directory", which leads nowhere on Linux.
  */
 static NTSTATUS
 to_unix(const WCHAR *path, ULONG chars, BOOLEAN relative, const UNICODE_STRING *own,
@@ -413,12 +413,12 @@ set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r, UL
 	if (!CCB(file) || !CCB(file)->name)
 		return STATUS_INVALID_PARAMETER;
 	if (!junction && r->ReparseTag != IO_REPARSE_TAG_SYMLINK)
-		return STATUS_NOT_SUPPORTED;	/* rien d'equivalent dans XFS */
+		return STATUS_NOT_SUPPORTED;	/* no equivalent in XFS */
 	head = junction ? FIELD_OFFSET(REPARSE_DATA_BUFFER, MountPointReparseBuffer.PathBuffer) :
 			FIELD_OFFSET(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer);
 	if (len < head)
 		return STATUS_IO_REPARSE_DATA_INVALID;
-	/* memes champs dans les deux structures */
+	/* same fields in both structures */
 	first = r->SymbolicLinkReparseBuffer.SubstituteNameOffset;
 	first_len = r->SymbolicLinkReparseBuffer.SubstituteNameLength;
 	second = r->SymbolicLinkReparseBuffer.PrintNameOffset;
@@ -439,7 +439,7 @@ set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r, UL
 		job.extra->tag = r->ReparseTag;
 		job.extra->flags = junction ? 0 :
 				(USHORT)(r->SymbolicLinkReparseBuffer.Flags & 1);
-		/* la lettre de ce volume ; sans verrou : interroge le mount manager */
+		/* the letter of this volume; without locks: asks the mount manager */
 		if (!job.extra->flags &&
 		    !NT_SUCCESS(IoVolumeDeviceToDosName(vcb->vpb->RealDevice, &own)))
 			RtlZeroMemory(&own, sizeof(own));
@@ -458,7 +458,7 @@ set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r, UL
 		}
 		if (status != STATUS_SUCCESS)
 			status = STATUS_NAME_TOO_LONG;
-		/* l'attribut doit tenir dans un bloc avec d'autres */
+		/* the attribute must fit in a block with others */
 		else if (job.extra_len > vcb->info.block_size / 2)
 			status = STATUS_NAME_TOO_LONG;
 	}

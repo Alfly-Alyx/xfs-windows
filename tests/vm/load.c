@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* load.exe service : charge un driver et affiche le code exact du noyau. */
+/* load.exe service: loads a driver and prints the exact code of the kernel. */
 #include <windows.h>
 #include <winternl.h>
 #include <stdio.h>

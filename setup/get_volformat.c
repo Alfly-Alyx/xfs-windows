@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Installe VolFormat s'il manque. Lance par le programme d'installation
- * d'openXFS, en administrateur, depuis son propre dossier : seul un
- * administrateur peut donc remplacer le fichier telecharge.
+ * Installs VolFormat if it is missing. Started by the openXFS installer, as administrator,
+ * from its own directory: only an administrator can thus replace the downloaded file.
  *
- * L'empreinte SHA-256 attendue est ecrite dans ce programme. Un fichier qui n'a
- * pas cette empreinte n'est jamais execute.
+ * The expected SHA-256 hash is written in this program. A file that does not have this hash
+ * is never run.
  */
 #include <stdio.h>
 #include <windows.h>
@@ -31,7 +30,7 @@
 #define MAX_SIZE	(64u << 20)
 #define TIMEOUT_INSTALL	(5 * 60 * 1000)
 
-/* codes de sortie, 0 : VolFormat est installe */
+/* exit codes, 0: VolFormat is installed */
 enum { NO_HASH = 10, NO_DOWNLOAD, BAD_HASH, NOT_INSTALLED };
 
 static BOOL installed(void)
@@ -44,7 +43,7 @@ static BOOL installed(void)
 			    version, &size) == ERROR_SUCCESS;
 }
 
-/* Ecrit la reponse dans file et calcule son empreinte */
+/* Writes the reply to file and computes its hash */
 static BOOL receive(HINTERNET req, HANDLE file, BCRYPT_HASH_HANDLE hash)
 {
 	static UCHAR	buf[65536];
@@ -53,7 +52,7 @@ static BOOL receive(HINTERNET req, HANDLE file, BCRYPT_HASH_HANDLE hash)
 	if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE |
 				 WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &len,
 				 NULL) || status != 200) {
-		printf("reponse HTTP %lu\n", status);
+		printf("HTTP reply %lu\n", status);
 		return FALSE;
 	}
 	for (;;) {
@@ -97,7 +96,7 @@ static BOOL download(HANDLE file, BCRYPT_HASH_HANDLE hash)
 	    WinHttpReceiveResponse(req, NULL))
 		ok = receive(req, file, hash);
 	else
-		printf("connexion impossible, erreur %lu\n", GetLastError());
+		printf("can't connect, error %lu\n", GetLastError());
 	WinHttpCloseHandle(req);
 	WinHttpCloseHandle(server);
 	WinHttpCloseHandle(session);
@@ -131,7 +130,7 @@ static BOOL run_silently(const WCHAR *path)
 		GetExitCodeProcess(pi.hProcess, &code);
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
-	printf("code de VolFormat-setup.exe : %lu\n", code);
+	printf("exit code of VolFormat-setup.exe: %lu\n", code);
 	return code == 0;
 }
 
@@ -158,7 +157,7 @@ static int install(const WCHAR *path)
 	CloseHandle(file);
 
 	if (!rc) {
-		/* personne ne peut modifier le fichier pendant l'installation */
+		/* nobody can change the file during the installation */
 		held = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
 				   OPEN_EXISTING, 0, NULL);
 		if (held == INVALID_HANDLE_VALUE || !run_silently(path) ||
@@ -178,11 +177,11 @@ int main(void)
 	int	rc;
 
 	if (installed()) {
-		printf("VolFormat est deja installe.\n");
+		printf("VolFormat is already installed.\n");
 		return 0;
 	}
 	if (strlen(VOLFORMAT_SHA256) != 64) {
-		printf("Aucune version de VolFormat n'est encore definie.\n");
+		printf("No version of VolFormat is defined yet.\n");
 		return NO_HASH;
 	}
 	len = GetModuleFileNameW(NULL, path, MAX_PATH);
@@ -193,10 +192,10 @@ int main(void)
 
 	rc = install(path);
 	switch (rc) {
-	case 0:			printf("VolFormat est installe.\n"); break;
-	case NO_DOWNLOAD:	printf("VolFormat n'a pas pu etre telecharge.\n"); break;
-	case BAD_HASH:		printf("Empreinte SHA-256 incorrecte, fichier supprime sans etre execute.\n"); break;
-	default:		printf("L'installation de VolFormat a echoue.\n");
+	case 0:			printf("VolFormat is installed.\n"); break;
+	case NO_DOWNLOAD:	printf("VolFormat could not be downloaded.\n"); break;
+	case BAD_HASH:		printf("Wrong SHA-256 hash, file deleted without being run.\n"); break;
+	default:		printf("The installation of VolFormat failed.\n");
 	}
 	return rc;
 }

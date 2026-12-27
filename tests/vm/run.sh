@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Essaie openxfs.sys dans une machine virtuelle Windows Server 2022, jetable :
-#   lecture comparee a Linux, volume debranche, secteurs de 4 Kio, arrachage USB,
-#   Driver Verifier. En root, avec KVM. VHD=fichier : ne pas telecharger Windows.
+# Tests openxfs.sys in a disposable Windows Server 2022 virtual machine:
+#   reading compared with Linux, disk cut off, 4 KiB sectors, unplugged USB,
+#   Driver Verifier. As root, with KVM. VHD=file: do not download Windows.
 set -ux
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
 rm -rf out; mkdir out; out=$PWD/out
@@ -14,14 +14,14 @@ apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode o
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
 df -h / /mnt; free -g | head -2; nproc
 
-# --- driver et programme d'installation, avec une signature d'essai
+# --- driver and installer, with a test signature
 make -j"$(nproc)" driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
 cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe build/openXFS-setup.exe "$here"/guest/* "$W/t"
 
-# --- disques XFS, chacun dans une partition MBR
+# --- XFS disks, each one in an MBR partition
 T=$W; . "$top/tests/fill.sh"
-disk()	# nom Mio secteur options de mkfs
+disk()	# name MiB sector mkfs options
 {
 	local n=$1 mb=$2 sector=$3; shift 3
 	truncate -s $((mb + 2))M "$W/$n.raw"
@@ -37,7 +37,7 @@ disk()	# nom Mio secteur options de mkfs
 	truncate -s "${mb}M" "$W/fs.img"
 	mkfs.xfs -q -L "$n" "$@" "$W/fs.img" && mount -o loop "$W/fs.img" "$W/mnt"
 }
-expected()	# nom : ce que Windows doit montrer, puis copie dans la partition
+expected()	# name: what Windows must show, then copy into the partition
 {
 	local dev; cp --sparse=always "$W/fs.img" "$W/lin.img"
 	dev=$(losetup -f --show "$W/lin.img"); mount -o ro "$dev" "$W/mnt"
@@ -57,12 +57,12 @@ disk SECTEUR4K 1024 4096 -s size=4096
 (cd "$W/mnt" && cp -r "$top/driver" "$top/core" . && head -c 30000001 /dev/urandom >gros); umount "$W/mnt"; expected SECTEUR4K
 disk USB 1024 512
 (cd "$W/mnt" && head -c 400M /dev/urandom >gros && mkdir d && touch d/{1..500}); umount "$W/mnt"; expected USB
-# celui-ci garde ce que Windows y ecrit
+# this one keeps what Windows writes to it
 disk ECRIRE 2048 512 -m rmapbt=1
 (cd "$W/mnt" && mkdir linux && head -c 5M /dev/urandom >linux/a && cp --reflink=always linux/a linux/b && ln linux/a linux/a2 && ln -s ../linux/a linux/lien)
 umount "$W/mnt"; expected ECRIRE
 
-# --- Windows : le VHD reste intact, les ecritures vont dans un fichier a part
+# --- Windows: the VHD stays intact, the writes go to a separate file
 if [ -z "${VHD:-}" ]; then
 	VHD=$W/win.vhd
 	curl -sL --retry 3 -o "$VHD" 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'
@@ -70,7 +70,7 @@ fi
 ls -lh "$VHD"; df -h "$W"
 F=$(qemu-img info "$VHD" | sed -n 's/^file format: //p'); [ "$F" = raw ] && F=vpc
 qemu-img create -q -f qcow2 -b "$VHD" -F "$F" "$W/win.qcow2" || exit 1
-windows()	# monter|demonter la partition de Windows sur $W/m, par FUSE et une boucle
+windows()	# mount (monter) or unmount (demonter) the Windows partition on $W/m, with FUSE and a loop
 {
 	if [ "$1" = monter ]; then
 		touch "$W/win.raw"
@@ -95,9 +95,9 @@ if [ "$GPT" = gpt ]; then
 	fw=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$W/v.fd")
 fi
 mon() { echo "$*" | socat - "unix-connect:$W/mon" >/dev/null; }
-# -blockdev pour la cle : une option -drive disparait avec le premier arrachage.
+# -blockdev for the key: a -drive option disappears when it is first unplugged.
 qemu-img create -q -f qcow2 -b "$W/USB.raw" -F raw "$W/USB.qcow2"
-# Les disques XFS ne sont jamais ouverts en ecriture : snapshot garde les ecritures a part
+# The XFS disks are never opened for writing: snapshot keeps the writes apart
 qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw[@]}" \
 	-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 	-drive if=none,id=d0,format=raw,file="$W/ARBRE.raw",snapshot=on,discard=unmap -device ide-hd,bus=ahci.0,drive=d0,serial=ARBRE,rotation_rate=1 \
@@ -110,7 +110,7 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 Q=$!
 asked() { grep -c "HOTE $1" "$out/serie.log" 2>/dev/null; }
 plugged=0 unplugged=0
-# Le journal de Windows s'affiche au fil de l'eau : il reste si le travail est coupe.
+# The Windows log is shown as it comes: it remains if the job is cut off.
 tail --pid=$Q -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' &
 size=0 last=$SECONDS begin=$SECONDS
 while [ $((SECONDS - begin)) -lt 1700 ]; do
@@ -118,7 +118,7 @@ while [ $((SECONDS - begin)) -lt 1700 ]; do
 	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; break; }
 	[ "$(df --output=avail -m "$W" | tail -1)" -gt 1000 ] || { echo "ECHEC  disque de la machine d'essai plein"; break; }
 	sleep 3; kill -0 $Q 2>/dev/null || break
-	# le systeme invite demande de brancher ou d'arracher la cle USB
+	# the guest asks for the USB key to be plugged in or unplugged
 	if [ "$(asked brancher)" -gt $plugged ]; then plugged=$((plugged + 1)); mon "device_add usb-storage,drive=d3,id=u3,serial=USB"; fi
 	if [ "$(asked arracher)" -gt $unplugged ]; then unplugged=$((unplugged + 1)); mon "device_del u3"; fi
 done
@@ -128,10 +128,10 @@ fi
 set +x
 echo "==== fin de Windows, $((SECONDS - begin)) s"
 
-# --- resultats laisses sur le disque de Windows
+# --- results left on the Windows disk
 windows monter && { cp -r "$W/m/t/out/." "$out/"; cp "$W"/m/Windows/Minidump/*.dmp "$out/" 2>/dev/null; windows demonter; }
 fail=0
-# ce que Windows a ecrit, vu par Linux
+# what Windows wrote, seen by Linux
 for n in ECRIRE USB; do
 	[ $n = USB ] && qemu-img convert -O raw "$W/USB.qcow2" "$W/USB-fin.raw" && img=$W/USB-fin.raw || img=$W/$n.raw
 	dev=$(losetup -f --show -o 1M "$img")
@@ -150,7 +150,7 @@ for n in ARBRE DEBRANCHE SECTEUR4K USB ECRIRE; do
 	f=$out/$n.txt
 	if [ ! -f "$f" ]; then echo "ECHEC  $n : pas de resultat"; fail=1; continue; fi
 	LC_ALL=C sort "$f" >"$f.trie"
-	# les liens absolus et les jonctions n'ont pas le meme texte des deux cotes
+	# absolute links and junctions do not have the same text on both sides
 	[ $n = ECRIRE ] && sed -i /liens/d "$f.trie" "$W/$n.lin"
 	if cmp -s "$W/$n.lin" "$f.trie"; then echo "OK     $n : $(wc -l <"$f") noms identiques a Linux"
 	else echo "ECHEC  $n"; diff "$W/$n.lin" "$f.trie" | cut -c1-200 | head -20; fail=1; fi

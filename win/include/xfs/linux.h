@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1
 /*
- * Equivalent Windows de include/linux.h de xfsprogs 6.6.0.
- * Les fonctions UUID et les constantes FS_XFLAG viennent de ce fichier.
+ * Windows equivalent of include/linux.h of xfsprogs 6.6.0. The UUID functions and the
+ * FS_XFLAG constants come from that file.
  */
 #ifndef __XFS_LINUX_H__
 #define __XFS_LINUX_H__
@@ -19,7 +19,7 @@
 #include <unistd.h>
 #include <assert.h>
 
-/* Les ioctl XFS n'existent pas sous Windows */
+/* The XFS ioctls do not exist on Windows */
 #define _IOC(d,t,n,s)	(((unsigned)(d) << 30) | ((unsigned)(s) << 16) | ((t) << 8) | (n))
 #define _IO(t,n)	_IOC(0,t,n,0)
 #define _IOR(t,n,s)	_IOC(2,t,n,sizeof(s))

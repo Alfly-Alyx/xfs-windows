@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compare une image mkfs Windows a des images mkfs Linux de meme UUID.
+"""Compares a Windows mkfs image with Linux mkfs images of the same UUID.
 
-Deux mkfs identiques different toujours par l'heure, des numeros de generation
-aleatoires et les CRC qui en dependent. Ces mots de 4 octets sont reperes en
-comparant les images Linux entre elles ; tout autre ecart est une erreur.
-Usage : compare.py windows.img linux1.img linux2.img [...]
+Two identical mkfs always differ by the time, random generation numbers and the
+CRCs that depend on them. These 4-byte words are found by comparing the Linux
+images with each other; any other difference is an error.
+Usage: compare.py windows.img linux1.img linux2.img [...]
 """
 import os
 import sys

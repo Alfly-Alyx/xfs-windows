@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* xfs_readdir() de Linux 6.6, relie a libxfs. */
+/* xfs_readdir() of Linux 6.6, connected to libxfs. */
 #include "kernel_shim.h"
 #include "dir_shim.h"
 

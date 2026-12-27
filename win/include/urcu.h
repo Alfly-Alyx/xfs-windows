@@ -1,5 +1,5 @@
 #pragma once
-/* xfsprogs n'utilise de liburcu que l'initialisation et les atomiques */
+/* xfsprogs only uses the initialization and the atomics of liburcu */
 #define rcu_init()			do { } while (0)
 #define rcu_register_thread()		do { } while (0)
 #define rcu_unregister_thread()		do { } while (0)

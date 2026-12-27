@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Fichiers des executables (mkfs.xfs, xfs_repair, xfs_replay).
+ * Files of the executables (mkfs.xfs, xfs_repair, xfs_replay).
  *
- * SECURITE : cette version n'ouvre que des fichiers image ordinaires. Tout
- * disque, volume ou peripherique Windows est refuse, en lecture comme en
- * ecriture. xfsfmt.dll utilise win/volformat/volume_io.c a la place.
+ * SAFETY: this version only opens ordinary image files. Any Windows disk, volume or device
+ * is refused, for reading as for writing. xfsfmt.dll uses win/volformat/volume_io.c instead.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -25,7 +24,7 @@ static int is_sep(char c)
 	return c == '\\' || c == '/';
 }
 
-/* \\.\..., \\?\..., \??\... : espaces de noms de peripheriques */
+/* \\.\..., \\?\..., \??\...: device namespaces */
 static int is_device_path(const char *p)
 {
 	if (is_sep(p[0]) && is_sep(p[1]) && (p[2] == '.' || p[2] == '?') &&
@@ -39,7 +38,7 @@ static int is_device_path(const char *p)
 static int refuse_device(const char *path)
 {
 	fprintf(stderr,
-"%s: %s: les disques et volumes Windows sont refuses, seuls les fichiers image sont acceptes\n",
+"%s: %s: Windows disks and volumes are refused, only image files are accepted\n",
 		progname, path);
 	errno = EACCES;
 	return -1;
@@ -73,8 +72,8 @@ int win_open(const char *path, int flags, ...)
 		return refuse_device(path);
 
 	/*
-	 * O_TRUNC est differe : on verifie d'abord que c'est un fichier.
-	 * O_EXCL sans O_CREAT n'a de sens que pour un peripherique Linux.
+	 * O_TRUNC is deferred: first check that this is a file. O_EXCL without O_CREAT only
+	 * makes sense for a Linux device.
 	 */
 	flags &= ~O_TRUNC;
 	if (!(flags & O_CREAT))
@@ -95,7 +94,7 @@ int win_open(const char *path, int flags, ...)
 		errno = e;
 		return -1;
 	}
-	/* Une image de grande taille ne doit pas occuper sa taille reelle. */
+	/* A large image must not take up its real size. */
 	if (flags & O_CREAT)
 		DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &n, NULL);
 	return fd;
@@ -108,7 +107,7 @@ int win_stat(const char *path, struct _stat64 *st)
 	if (is_device_path(path))
 		return refuse_device(path);
 	ret = _stat64(path, st);
-	/* MinGW y met le numero du lecteur ; POSIX veut 0 pour un fichier. */
+	/* MinGW puts the drive number there; POSIX wants 0 for a file. */
 	if (!ret)
 		st->st_rdev = 0;
 	return ret;
@@ -189,14 +188,14 @@ ssize_t win_pwrite(int fd, const void *buf, size_t len, int64_t off)
 	return do_io(fd, (void *)buf, len, off, 1);
 }
 
-/* FlushFileBuffers vide le cache Windows et demande au disque de vider le sien. */
+/* FlushFileBuffers flushes the Windows cache and asks the disk to flush its own. */
 int win_fsync(int fd)
 {
 	HANDLE h = (HANDLE)_get_osfhandle(fd);
 
 	if (FlushFileBuffers(h))
 		return 0;
-	if (GetLastError() == ERROR_ACCESS_DENIED)	/* ouvert en lecture seule */
+	if (GetLastError() == ERROR_ACCESS_DENIED)	/* opened read-only */
 		return 0;
 	errno = map_error(GetLastError());
 	return -1;

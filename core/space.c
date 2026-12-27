@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Espace libre et deplacement de blocs, pour TRIM et la defragmentation. */
+/* Free space and moving of blocks, for TRIM and defragmentation. */
 #include "xfs_log_recover.h"
 #include "replay.h"
 #include "disk.h"
@@ -23,7 +23,7 @@ next_in_ag(
 	if (error)
 		return error;
 	cur = xfs_allocbt_init_cursor(mp, NULL, agbp, pag, XFS_BTNUM_BNO);
-	/* la partie qui contient from, sinon la suivante */
+	/* the part that contains from, otherwise the next one */
 	error = xfs_alloc_lookup_le(cur, from, 0, &found);
 	if (!error && !found)
 		error = xfs_alloc_lookup_ge(cur, 0, 0, &found);
@@ -77,7 +77,7 @@ do_next_free(
 	return 0;
 }
 
-/* Donner exactement ces blocs a une partie du fichier, a la place des siens. */
+/* Give exactly these blocks to a part of the file, in place of its own. */
 static int
 move_piece(
 	struct xfs_trans	*tp,
@@ -94,7 +94,7 @@ move_piece(
 		.maxlen		= count,
 		.prod		= 1,
 		.alignment	= 1,
-		.oinfo		= XFS_RMAP_OINFO_SKIP_UPDATE,	/* fait plus bas */
+		.oinfo		= XFS_RMAP_OINFO_SKIP_UPDATE,	/* done below */
 		.resv		= XFS_AG_RESV_NONE,
 	};
 	int			complete, error;
@@ -105,7 +105,7 @@ move_piece(
 	if (error)
 		return error;
 	if (args.fsbno != target)
-		return -EEXIST;		/* pris entre-temps */
+		return -EEXIST;		/* taken in the meantime */
 	error = libxfs_bunmapi(tp, ip, first, count, 0, 1, &complete);
 	if (error)
 		return error;

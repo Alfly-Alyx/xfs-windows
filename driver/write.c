@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Ecriture du contenu des fichiers.
+ * Writing the content of files.
  *
- * Les blocs d'une partie nouvelle ne sont choisis que lorsque son contenu sort du
- * cache : emplacement et contenu entrent ainsi dans le meme lot du journal. Une
- * coupure laisse donc un fichier plus court ou un trou, jamais d'anciennes donnees
- * d'un autre fichier. La place est comptee des l'ecriture dans le cache.
+ * The blocks of a new part are only chosen when its content leaves the cache: location and
+ * content thus go into the same journal batch. A power cut therefore leaves a shorter file
+ * or a hole, never old data of another file. The space is counted as soon as the cache is
+ * written.
  */
 #include "fsd.h"
 
 #define CHUNK		(1U << 20)
 
-/* --- Ce que le coeur demande au disque --- */
+/* --- What the core asks from the disk --- */
 
 int
 read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off)
@@ -45,7 +45,7 @@ flush_for_core(void *ctx)
 	return (vcb->flags & VCB_LOST) || !NT_SUCCESS(disk_flush(vcb->target));
 }
 
-/* --- Tenue a jour des FCB --- */
+/* --- Keeping the FCBs up to date --- */
 
 void
 set_sizes(struct fcb *fcb, ULONGLONG size)
@@ -56,7 +56,7 @@ set_sizes(struct fcb *fcb, ULONGLONG size)
 	fcb->header.ValidDataLength.QuadPart = size;
 }
 
-/* Relire ce que le coeur sait, sans perdre ce qui est encore dans le cache. */
+/* Read again what the core knows, without losing what is still in the cache. */
 void
 refresh_stat(struct fcb *fcb)
 {
@@ -120,7 +120,7 @@ save_times(struct fcb *fcb)
 		core_run(do_save_times, fcb);
 }
 
-/* --- Contenu vers le disque --- */
+/* --- Content to the disk --- */
 
 static NTSTATUS
 read_old(struct fcb *fcb, PUCHAR to, ULONGLONG off, ULONG len)
@@ -131,7 +131,7 @@ read_old(struct fcb *fcb, PUCHAR to, ULONGLONG off, ULONG len)
 	ULONG		run;
 
 	RtlZeroMemory(to, len);
-	/* apres la fin, le disque peut contenir n'importe quoi */
+	/* after the end, the disk can contain anything */
 	if (off >= fcb->disk_size)
 		return STATUS_SUCCESS;
 	len = (ULONG)min(len, fcb->disk_size - off);
@@ -161,7 +161,7 @@ count_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG end, LONGLONG kind)
 
 	while (off < end) {
 		e = find_extent(fcb, off);
-		if (!e) {			/* apres la derniere partie */
+		if (!e) {			/* after the last part */
 			if (kind == XC_HOLE)
 				bytes += end - off;
 			break;
@@ -176,15 +176,15 @@ count_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG end, LONGLONG kind)
 
 struct store_job {
 	struct fcb	*fcb;
-	PUCHAR		data;		/* len octets */
+	PUCHAR		data;		/* len bytes */
 	ULONGLONG	off;
 	ULONG		len;
-	ULONGLONG	valid;		/* fin de ce qui appartient au fichier */
-	PUCHAR		blocks;		/* place pour tous les blocs touches */
+	ULONGLONG	valid;		/* end of what belongs to the file */
+	PUCHAR		blocks;		/* room for all the blocks involved */
 	NTSTATUS	status;
 };
 
-/* Donner des blocs a une partie du fichier, et les remplir. */
+/* Give blocks to a part of the file, and fill them. */
 static void
 do_store(void *arg)
 {
@@ -204,7 +204,7 @@ do_store(void *arg)
 	job->status = STATUS_VOLUME_DISMOUNTED;
 	if (!fcb->ip || !vcb->vol)
 		return;
-	/* les blocs entiers sont ecrits : garder ce que l'appelant ne change pas */
+	/* whole blocks are written: keep what the caller does not change */
 	job->status = read_old(fcb, job->blocks, first, before);
 	if (NT_SUCCESS(job->status) && after)
 		job->status = read_old(fcb, job->blocks + (end - after - first),
@@ -219,10 +219,10 @@ do_store(void *arg)
 	job->status = core_status(error);
 	if (error && !xc_writable(vcb->vol))
 		return;
-	/* meme apres un echec, une partie peut avoir recu des blocs : les remplir */
+	/* even after a failure, a part may have received blocks: fill them */
 	status = map_load(fcb, fcb->ip, first, ROUND_UP(job->valid, bs));
 	if (!NT_SUCCESS(status)) {
-		fcb->mapped = FALSE;		/* mieux vaut une erreur que du faux */
+		fcb->mapped = FALSE;		/* an error is better than wrong data */
 		job->status = status;
 	}
 	InterlockedAdd64(&vcb->reserved, count_blocks(fcb, first, end, DELAYED) - promised);
@@ -240,7 +240,7 @@ do_store(void *arg)
 	update_free(vcb);
 }
 
-/* Par morceaux : le tampon doit rester raisonnable. */
+/* In pieces: the buffer must stay reasonable. */
 static NTSTATUS
 store(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len, ULONGLONG valid)
 {
@@ -255,7 +255,7 @@ store(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len, ULONGLONG valid)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	len = (ULONG)min(len, ROUND_UP(valid, fcb->vcb->sector) - off);
 	chunk = (ULONG)min(chunk, ROUND_UP(len, bs) + bs);
-	/* peu de memoire libre : une ecriture de page doit reussir quand meme */
+	/* little free memory: a paging write must succeed all the same */
 	while (!(job.blocks = ExAllocatePoolWithTag(NonPagedPoolNx, chunk + bs, TAG_FSD))) {
 		if (chunk <= bs)
 			return STATUS_INSUFFICIENT_RESOURCES;
@@ -275,7 +275,7 @@ store(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len, ULONGLONG valid)
 	return status;
 }
 
-/* Tout est-il deja a sa place, sur des blocs a nous seuls ? */
+/* Is everything already in its place, on blocks that are ours alone? */
 static BOOLEAN
 in_place(struct fcb *fcb, ULONGLONG off, ULONGLONG end)
 {
@@ -329,7 +329,7 @@ overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 	return status;
 }
 
-/* off et len : multiples du secteur. Ce qui suit la fin du fichier est ignore. */
+/* off and len: multiples of the sector. What follows the end of the file is ignored. */
 NTSTATUS
 write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 {
@@ -361,9 +361,9 @@ write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 	return status;
 }
 
-/* --- Place --- */
+/* --- Space --- */
 
-/* Compter la place des blocs qui manquent, avant de remplir le cache. */
+/* Count the space of the missing blocks, before filling the cache. */
 static NTSTATUS
 reserve(struct fcb *fcb, ULONGLONG off, ULONG len)
 {
@@ -379,7 +379,7 @@ reserve(struct fcb *fcb, ULONGLONG off, ULONG len)
 	need = count_blocks(fcb, pos, end, XC_HOLE);
 	if (!need)
 		goto out;
-	/* de quoi agrandir les arbres du volume */
+	/* enough to grow the trees of the volume */
 	keep = min(vcb->info.total_blocks / 100, 2048);
 	if (!fcb->mapped)
 		status = STATUS_VOLUME_DISMOUNTED;
@@ -398,7 +398,7 @@ reserve(struct fcb *fcb, ULONGLONG off, ULONG len)
 		stop = e ? min(e->off + e->len, end) : end;
 		if (!e || e->disk == XC_HOLE) {
 			status = map_set(fcb, pos, stop - pos, DELAYED);
-			if (!NT_SUCCESS(status))	/* le reste ne sera pas marque */
+			if (!NT_SUCCESS(status))	/* the rest will not be marked */
 				InterlockedAdd64(&vcb->reserved,
 					-count_blocks(fcb, pos, end, XC_HOLE));
 		}
@@ -409,7 +409,7 @@ out:
 	return status;
 }
 
-/* --- Taille --- */
+/* --- Size --- */
 
 struct size_job {
 	struct fcb	*fcb;
@@ -417,7 +417,7 @@ struct size_job {
 	int		error;
 };
 
-/* Linux peut avoir laisse des blocs, au contenu quelconque, apres la fin. */
+/* Linux may have left blocks, with any content, after the end. */
 static void
 do_trim(void *arg)
 {
@@ -434,7 +434,7 @@ do_trim(void *arg)
 	if (!job->error && (disk != XC_HOLE || len < want)) {
 		fcb->vcb->dirty = TRUE;
 		job->error = xc_truncate(fcb->ip, fcb->disk_size);
-		fcb->new_times = TRUE;		/* ce n'est pas une modification */
+		fcb->new_times = TRUE;		/* this is not a change */
 		update_free(fcb->vcb);
 	}
 }
@@ -469,7 +469,7 @@ expected(NTSTATUS code)
 			EXCEPTION_CONTINUE_SEARCH;
 }
 
-/* La fin du fichier recule sur le meme contenu : retour en arriere d'extend(). */
+/* The end of the file moves back over the same content: undo extend(). */
 static void
 shrink_back(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 {
@@ -478,13 +478,13 @@ shrink_back(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 		if (CcIsFileCached(file))
 			CcSetFileSizes(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		;	/* le cache garde des pages en trop, sans effet */
+		;	/* the cache keeps extra pages, without effect */
 	}
 }
 
 /*
- * Agrandir, dans le cache seulement. La nouvelle partie doit se lire comme des
- * zeros : seule la fin du dernier bloc peut contenir autre chose.
+ * Grow, in the cache only. The new part must read as zeros: only the end of the last block
+ * can contain something else.
  */
 static NTSTATUS
 extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
@@ -553,7 +553,7 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 
 	if (!MmCanFileBeTruncated(&fcb->section, &now))
 		return STATUS_USER_MAPPED_FILE;
-	/* attendre les ecritures de pages en cours avant de rendre leurs blocs */
+	/* wait for the current paging writes before giving their blocks back */
 	ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
 	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
 	set_sizes(fcb, size);
@@ -598,7 +598,7 @@ write_cached(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	return STATUS_SUCCESS;
 }
 
-/* Le cache ne doit garder ni donnees plus recentes, ni donnees perimees. */
+/* The cache must keep neither newer data nor stale data. */
 static NTSTATUS
 drop_cache(struct fcb *fcb, LARGE_INTEGER off, ULONG len)
 {
@@ -684,7 +684,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 		if (!NT_SUCCESS(status))
 			return status;
 	} else {
-		/* attendre que le cache ait ecrit une partie de ce qu'il garde */
+		/* wait until the cache has written a part of what it holds */
 		CcCanIWrite(file, len, TRUE, FALSE);
 	}
 
@@ -721,8 +721,8 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 }
 
 /*
- * Un outil de formatage ecrit sur le volume lui-meme, verrouille ou demonte. Ce
- * que le coeur a lu devient alors perime.
+ * A format tool writes to the volume itself, locked or dismounted. What the core has read is
+ * then stale.
  */
 static NTSTATUS
 write_volume(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
@@ -775,9 +775,9 @@ fsd_write(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	}
 }
 
-/* --- Tout mettre sur le disque --- */
+/* --- Put everything on the disk --- */
 
-/* fcb->resource exclusif */
+/* fcb->resource exclusive */
 NTSTATUS
 flush_file(struct fcb *fcb)
 {
@@ -833,7 +833,7 @@ do_commit(void *arg)
 		trim_freed(job->vcb);
 }
 
-/* Journaliser ce que le coeur a modifie ; to_disk : et que le disque l'ait garde. */
+/* Journal what the core changed; to_disk: and that the disk has kept it. */
 NTSTATUS
 commit(struct vcb *vcb, BOOLEAN to_disk)
 {
@@ -859,7 +859,7 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (dev == global.device || !(fcb = FCB(sp->FileObject)))
 		return STATUS_SUCCESS;
 	if (fcb->kind == FCB_VOLUME && (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)))
-		return disk_flush(vcb->target);		/* apres un formatage */
+		return disk_flush(vcb->target);		/* after a format */
 	if (!vcb->writable)
 		return STATUS_SUCCESS;
 	status = check_volume(vcb);
@@ -878,7 +878,7 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	return NT_SUCCESS(status) ? last : status;
 }
 
-/* Windows s'arrete : derniere occasion. */
+/* Windows is shutting down: last chance. */
 NTSTATUS
 fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 {
@@ -902,7 +902,7 @@ fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	return STATUS_SUCCESS;
 }
 
-/* --- Tache de fond : fermetures remises a plus tard, journal chaque seconde --- */
+/* --- Background task: closes put off for later, journal every second --- */
 
 static struct ccb *
 next_close(void)

@@ -1,5 +1,5 @@
-# Remplit $T/mnt ; commun a core.sh et fsd.sh
-fill()	# remplit mnt avec toutes les formes de dossiers et de fichiers
+# Fills $T/mnt; shared by core.sh and fsd.sh
+fill()	# fills mnt with all kinds of directories and files
 {
 	cd "$T/mnt" || exit 1
 	local n i

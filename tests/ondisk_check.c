@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Taille et disposition des structures sur disque, verifiees a la compilation.
- * Valeurs tirees de fs/xfs/libxfs/xfs_ondisk.h du noyau Linux
- * (Copyright (c) 2016 Oracle), limitees aux structures de xfsprogs 6.6.
+ * Size and layout of the on-disk structures, checked at compile time. Values taken from
+ * fs/xfs/libxfs/xfs_ondisk.h of the Linux kernel (Copyright (c) 2016 Oracle), limited to the
+ * structures of xfsprogs 6.6.
  */
 #include "libxfs.h"
 #include "libxlog.h"

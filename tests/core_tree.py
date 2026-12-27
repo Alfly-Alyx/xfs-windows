@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Decrit un volume monte par Linux, au meme format que tests/core_dump.c."""
+"""Describes a volume mounted by Linux, in the same format as tests/core_dump.c."""
 import hashlib
 import os
 import stat

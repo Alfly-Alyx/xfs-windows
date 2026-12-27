@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Informations sur les fichiers et sur le volume. */
+/* Information about files and about the volume. */
 #include "fsd.h"
 
 LARGE_INTEGER
 nt_time(const struct xc_time *t)
 {
 	LARGE_INTEGER	r;
-	LONGLONG	sec = t->sec + 11644473600LL;	/* depuis 1601 */
+	LONGLONG	sec = t->sec + 11644473600LL;	/* since 1601 */
 
-	/* 0 et les valeurs negatives ont un autre sens pour Windows */
+	/* 0 and negative values have another meaning for Windows */
 	if (sec < 0)
 		r.QuadPart = 1;
 	else if (sec > MAXLONGLONG / 10000000 - 1)
@@ -50,7 +50,7 @@ void
 fill_basic(const struct xc_stat *st, ULONG attributes, FILE_BASIC_INFORMATION *b)
 {
 	RtlZeroMemory(b, sizeof(*b));
-	/* le format v4 ne garde pas la date de creation */
+	/* the v4 format does not keep the creation date */
 	b->CreationTime = nt_time(st->crtime.sec || st->crtime.nsec ? &st->crtime :
 				  &st->mtime);
 	b->LastAccessTime = nt_time(&st->atime);
@@ -92,7 +92,7 @@ fill_network(const struct fcb *fcb, FILE_NETWORK_OPEN_INFORMATION *n)
 	n->FileAttributes = fcb->attributes;
 }
 
-/* Nom complet : longueur entiere, puis ce qui tient. */
+/* Full name: the whole length, then what fits. */
 static NTSTATUS
 put_path(const UNICODE_STRING *path, FILE_NAME_INFORMATION *n, ULONG max, ULONG_PTR *used)
 {
@@ -108,7 +108,7 @@ put_path(const UNICODE_STRING *path, FILE_NAME_INFORMATION *n, ULONG max, ULONG_
 	return fits < path->Length ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
 }
 
-/* Un renommage change le chemin sous vcb->lock. */
+/* A rename changes the path under vcb->lock. */
 static NTSTATUS
 put_name_of(PFILE_OBJECT file, FILE_NAME_INFORMATION *n, ULONG max, ULONG_PTR *used)
 {
@@ -128,7 +128,7 @@ put_stream(const struct fcb *fcb, FILE_STREAM_INFORMATION *s, ULONG max, ULONG_P
 	ULONG			len = sizeof(name) - sizeof(WCHAR);
 
 	if (fcb->kind == FCB_DIR)
-		return STATUS_SUCCESS;		/* aucun flux */
+		return STATUS_SUCCESS;		/* no streams */
 	if (max < FIELD_OFFSET(FILE_STREAM_INFORMATION, StreamName) + len)
 		return STATUS_BUFFER_OVERFLOW;
 	s->NextEntryOffset = 0;
@@ -204,7 +204,7 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case FileStreamInformation:
 		return put_stream(fcb, buf, max, used);
 	case FileAllInformation:
-		/* Windows remplit l'acces, le mode et l'alignement */
+		/* Windows fills in the access, the mode and the alignment */
 		if (max < sizeof(FILE_ALL_INFORMATION))
 			return STATUS_INFO_LENGTH_MISMATCH;
 		fill_basic(&fcb->st, fcb->attributes, &all->BasicInformation);
@@ -235,7 +235,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !buf)
 		return STATUS_INVALID_PARAMETER;
-	/* blocs plus petits que les secteurs du disque : compter en secteurs */
+	/* blocks smaller than the sectors of the disk: count in sectors */
 	free = vcb->info.free_blocks;
 	free -= min(free, (ULONGLONG)vcb->reserved);
 	unit = max(vcb->info.block_size, vcb->sector);
@@ -313,7 +313,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	}
 }
 
-/* --- FastIo : ces valeurs ne changent pas --- */
+/* --- FastIo: these values do not change --- */
 
 static struct fcb *
 fast_fcb(PFILE_OBJECT file)

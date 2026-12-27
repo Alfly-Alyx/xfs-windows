@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Verifie que win_open() refuse disques et volumes. N'ouvre qu'en lecture. */
+/* Checks that win_open() refuses disks and volumes. Only opens for reading. */
 #include <stdio.h>
 #include <fcntl.h>
 #include <unistd.h>

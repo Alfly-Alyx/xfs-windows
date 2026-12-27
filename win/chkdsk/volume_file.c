@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Remplace win_image.c dans xfs_check.exe : xfs_repair y travaille sur un volume,
- * et rien d'autre. uxfs.dll ouvre, verifie et verrouille ce volume, puis transmet
- * sa poignee ; ce programme ne sait rien ouvrir lui-meme.
+ * Replaces win_image.c in xfs_check.exe: xfs_repair works on a volume there, and nothing
+ * else. uxfs.dll opens, checks and locks this volume, then passes its handle; this program
+ * can't open anything itself.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -20,7 +20,7 @@
 #define CHUNK	(1U << 20)
 
 static struct {
-	int		fd;		/* 0 : pas encore ouvert */
+	int		fd;		/* 0: not opened yet */
 	HANDLE		h;
 	uint64_t	size;
 	uint32_t	sector;
@@ -56,7 +56,7 @@ int win_open(const char *path, int flags, ...)
 	}
 	if (!volume.fd)
 		volume.fd = _open_osfhandle((intptr_t)volume.h, _O_BINARY | (volume.read_only ? _O_RDONLY : 0));
-	/* xfs_repair ouvre parfois le meme volume deux fois */
+	/* xfs_repair sometimes opens the same volume twice */
 	return volume.fd < 0 ? -1 : _dup(volume.fd);
 }
 
@@ -83,7 +83,7 @@ int win_fstat(int fd, struct _stat64 *st)
 	return volume.h ? fill_stat(st) : _fstat64(fd, st);
 }
 
-/* off, len et buf conviennent au disque */
+/* off, len and buf suit the disk */
 static int transfer(void *buf, DWORD len, uint64_t off, int write)
 {
 	OVERLAPPED	ov = { .Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32) };
@@ -169,6 +169,6 @@ int win_fsync(int fd)
 int win_ftruncate(int fd, int64_t len)
 {
 	(void)fd; (void)len;
-	errno = EINVAL;		/* un volume ne change pas de taille */
+	errno = EINVAL;		/* a volume does not change its size */
 	return -1;
 }

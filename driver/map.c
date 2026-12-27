@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Emplacement des blocs d'un fichier ouvert : un tableau trie, sans trou, qui
- * commence au debut du fichier. Au-dela de sa fin, rien n'est alloue.
+ * Location of the blocks of an open file: a sorted array, without gaps, that starts at the
+ * start of the file. Beyond its end, nothing is allocated.
  */
 #include "fsd.h"
 
@@ -19,7 +19,7 @@ follows(const struct extent *a, LONGLONG disk)
 	return a->disk + (LONGLONG)a->len == disk;
 }
 
-/* Indice de la partie qui contient pos ; nr_map s'il n'y en a pas. */
+/* Index of the part that contains pos; nr_map if there is none. */
 static ULONG
 find_index(struct fcb *fcb, ULONGLONG pos)
 {
@@ -77,7 +77,7 @@ map_set(struct fcb *fcb, ULONGLONG off, ULONGLONG len, LONGLONG disk)
 
 	if (!len)
 		return STATUS_SUCCESS;
-	/* au plus : un trou avant, et une partie coupee en trois */
+	/* at most: a hole before, and a part split in three */
 	if (!make_room(fcb, fcb->nr_map + 3))
 		return STATUS_INSUFFICIENT_RESOURCES;
 	map = fcb->map;
@@ -98,7 +98,7 @@ map_set(struct fcb *fcb, ULONGLONG off, ULONGLONG len, LONGLONG disk)
 		piece[n] = map[low];
 		piece[n++].len = off - map[low].off;
 	} else if (low && follows(&map[low - 1], disk)) {
-		piece[n++] = map[--low];		/* a prolonger */
+		piece[n++] = map[--low];		/* to be extended */
 	}
 	if (n && follows(&piece[n - 1], disk)) {
 		piece[n - 1].len += len;

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Liberation des fichiers supprimes mais encore ouverts lors de l'arret.
+ * Freeing the files that were deleted but still open at the time of the shutdown.
  *
- * Linux les chaine depuis l'AGI (« unlinked lists ») et les libere au montage
- * suivant. Repris de Linux 6.6 : xfs_inode.c et xfs_log_recover.c.
+ * Linux chains them from the AGI ("unlinked lists") and frees them at the next mount. Taken
+ * from Linux 6.6: xfs_inode.c and xfs_log_recover.c.
  * Copyright (c) 2000-2006 Silicon Graphics, Inc.
  */
 #include "replay.h"
 
 #define XFS_ITRUNC_MAX_EXTENTS	2
 
-/* Rendre tous les blocs d'une partie du fichier (xfs_itruncate_extents). */
+/* Free all the blocks of a part of the file (xfs_itruncate_extents). */
 int
 replay_itruncate(
 	struct xfs_trans	**tpp,
@@ -66,10 +66,10 @@ replay_inactive_truncate(
 }
 
 /*
- * Rendre tous les blocs d'attributs etendus. Linux parcourt d'abord leur arbre
- * pour invalider ses tampons ; ici le cache n'en contient aucun. Ne pas lire
- * l'arbre permet aussi de liberer un inode que l'arret a surpris pendant cette
- * etape, cas ou Linux 6.18 renonce et laisse l'inode a xfs_repair.
+ * Free all the blocks of extended attributes. Linux first walks their tree to invalidate its
+ * buffers; here the cache holds none. Not reading the tree also allows freeing an inode that
+ * the shutdown caught during this step, a case where Linux 6.18 gives up and leaves the
+ * inode to xfs_repair.
  */
 static int
 replay_inactive_attr(
@@ -94,7 +94,7 @@ replay_inactive_attr(
 	return libxfs_trans_commit(tp);
 }
 
-/* Le groupe d'inodes est rendu a l'espace libre : ne plus jamais l'ecrire. */
+/* The inode chunk is returned to the free space: never write it again. */
 static int
 replay_ifree_cluster(
 	struct xfs_trans	*tp,
@@ -124,7 +124,7 @@ replay_ifree_cluster(
 	return 0;
 }
 
-/* Liberer l'inode, qui est en tete de sa liste dans l'AGI. */
+/* Free the inode, which is first in its list in the AGI. */
 static int
 replay_ifree(
 	struct xfs_perag	*pag,
@@ -166,7 +166,7 @@ replay_ifree(
 	ip->i_next_unlinked = NULLAGINO;
 
 	if (xic.deleted) {
-		/* L'inode disparait avec son groupe : ne pas l'ecrire. */
+		/* The inode disappears with its chunk: do not write it. */
 		error = replay_ifree_cluster(tp, mp, &xic);
 		if (error)
 			goto out_cancel;
@@ -203,7 +203,7 @@ replay_inactive(
 	if (mode == 0 || VFS_I(ip)->i_nlink != 0)
 		return -EFSCORRUPTED;
 
-	/* Un lien symbolique long occupe des blocs, comme un fichier. */
+	/* A long symbolic link uses blocks, like a file. */
 	if ((S_ISREG(mode) || S_ISLNK(mode)) &&
 	    ip->i_df.if_format != XFS_DINODE_FMT_LOCAL &&
 	    (ip->i_disk_size != 0 || ip->i_df.if_nextents > 0)) {

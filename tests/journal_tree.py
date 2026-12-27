@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Decrit tout ce qu'un volume monte contient, pour comparer deux rejeux."""
+"""Describes everything a mounted volume contains, to compare two replays."""
 import hashlib
 import os
 import stat

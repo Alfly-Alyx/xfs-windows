@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Requete propre a openxfs.sys, pour xfsdefrag.exe et d'autres outils. */
+/* Request specific to openxfs.sys, for xfsdefrag.exe and other tools. */
 #ifndef OPENXFS_IOCTL_H
 #define OPENXFS_IOCTL_H
 
 /*
- * Envoyer TRIM pour l'espace libre. Sur une poignee du volume (\\.\X:) ouverte en
- * lecture et ecriture ; entree et sortie : OPENXFS_TRIM. Chaque appel ne fait
- * qu'une partie du travail et avance Offset : rappeler tant que Length n'est pas
- * nul. ERROR_NOT_SUPPORTED : le disque n'accepte pas TRIM.
+ * Send TRIM for the free space. On a handle of the volume (\\.\X:) opened for reading and
+ * writing; input and output: OPENXFS_TRIM. Each call only does a part of the work and
+ * advances Offset: call again as long as Length is not zero. ERROR_NOT_SUPPORTED: the disk
+ * does not accept TRIM.
  */
 #define FSCTL_OPENXFS_TRIM	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF58, METHOD_BUFFERED, \
 					 FILE_READ_DATA | FILE_WRITE_DATA)
 
 typedef struct {
-	ULONGLONG	Offset;		/* octets, depuis le debut du volume */
-	ULONGLONG	Length;		/* ~0 : jusqu'a la fin ; puis ce qui reste */
-	ULONGLONG	Minimum;	/* ignorer les parties libres plus petites */
-	ULONGLONG	Trimmed;	/* sortie : octets signales au disque */
+	ULONGLONG	Offset;		/* bytes, from the start of the volume */
+	ULONGLONG	Length;		/* ~0: to the end; then what is left */
+	ULONGLONG	Minimum;	/* ignore smaller free parts */
+	ULONGLONG	Trimmed;	/* output: bytes reported to the disk */
 } OPENXFS_TRIM;
 
 #endif

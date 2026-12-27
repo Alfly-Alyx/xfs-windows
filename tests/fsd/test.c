@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Essais de openxfs.sys sur une image disque.
- *   fsd_test.exe openxfs.sys image arbre    decrit tout le volume (voir fsd_tree.py)
- *   fsd_test.exe openxfs.sys image limite  pareil, debut et fin des grands fichiers seulement
- *   fsd_test.exe openxfs.sys image regles   ouvertures refusees, demontage, retrait...
- *   fsd_test.exe openxfs.sys image ecrire operations trace [secteur [externe]]
- *   fsd_test.exe openxfs.sys image memoire  refuse chaque allocation, l'une apres l'autre
+ * Tests of openxfs.sys on a disk image.
+ *   fsd_test.exe openxfs.sys image arbre    describes the whole volume (see fsd_tree.py)
+ *   fsd_test.exe openxfs.sys image limite   same, only start and end of large files
+ *   fsd_test.exe openxfs.sys image regles   refused opens, dismount, removal...
+ *   fsd_test.exe openxfs.sys image ecrire operations trace [sector [externe]]
+ *   fsd_test.exe openxfs.sys image memoire  refuses each allocation, one after the other
  */
 #include "test.h"
 
 static char	*sys_path, *image_path;
 static LONG	base_pools;
-static BOOLEAN	skip_middle;	/* une taille abimee peut depasser 2^60 */
+static BOOLEAN	skip_middle;	/* a damaged size can exceed 2^60 */
 
 static PDEVICE_OBJECT vdev(void) { return disk.dev.Vpb->DeviceObject; }
 
@@ -30,7 +30,7 @@ NTSTATUS mount(void)
 	return s;
 }
 
-/* --- Ouvrir comme le gestionnaire d'E/S --- */
+/* --- Open like the I/O manager --- */
 
 
 static PVOID pool(SIZE_T n)
@@ -45,7 +45,7 @@ static PVOID pool(SIZE_T n)
 }
 static void unpool(PVOID p) { if (p) ((void (NTAPI *)(PVOID))mock_symbol("ExFreePool"))(p); }
 
-/* Chemin apres un lien relatif, comme le calcule Windows. */
+/* Path after a relative link, as Windows computes it. */
 static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
 {
 	WCHAR	*name = f->FileName.Buffer, *out = pool(70000);
@@ -58,7 +58,7 @@ static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
 	check(r->ReparseTag == IO_REPARSE_TAG_SYMLINK && r->SymbolicLinkReparseBuffer.Flags == 1 &&
 	      r->ReparseDataLength == 12 + 4 * tl, "tampon de lien");
 	check(name[0] == L'\\' && unparsed <= total && (!unparsed || name[at] == L'\\'), "partie restante du chemin");
-	if (!tl || t[0] != L'\\') {			/* depuis le dossier du lien */
+	if (!tl || t[0] != L'\\') {			/* from the directory of the link */
 		while (at && name[at - 1] != L'\\')
 			at--;
 		memcpy(out, name, at * 2);
@@ -68,7 +68,7 @@ static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
 	n += tl;
 	memcpy(out + n, name + total - unparsed, unparsed * 2);
 	n += unparsed;
-	/* resoudre "." et ".." */
+	/* resolve "." and ".." */
 	for (i = k = 0; i < n; ) {
 		ULONG	e = i + 1;
 
@@ -157,7 +157,7 @@ void close(struct open *o)
 	drop_vpb(o->vpb);
 }
 
-/* --- Autres requetes --- */
+/* --- Other requests --- */
 
 NTSTATUS read_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOOLEAN direct, ULONG *got)
 {
@@ -224,7 +224,7 @@ NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *got)
 	sp->Parameters.FileSystemControl.FsControlCode = code;
 	sp->Parameters.FileSystemControl.OutputBufferLength = len;
 	sp->Parameters.FileSystemControl.InputBufferLength = len;
-	if ((code & 3) == METHOD_NEITHER) {		/* un seul tampon pour les deux */
+	if ((code & 3) == METHOD_NEITHER) {		/* a single buffer for both */
 		sp->Parameters.FileSystemControl.Type3InputBuffer = buf;
 		irp->UserBuffer = buf;
 	}
@@ -246,7 +246,7 @@ NTSTATUS pnp(UCHAR minor)
 	return s;
 }
 
-/* --- Description du volume --- */
+/* --- Description of the volume --- */
 
 static void put_utf8(const WCHAR *s, ULONG n)
 {
@@ -297,7 +297,7 @@ static void hash_file(struct open *o, LONGLONG size)
 
 	host_sha1(0, NULL, 0, NULL);
 	while (off < size) {
-		/* sans cache : multiples de secteurs ; avec : tailles quelconques */
+		/* without cache: multiples of sectors; with it: any sizes */
 		len = direct ? sizeof(data) >> (off & 1) : 777777;
 		memset(data, 0xAA, sizeof(data));
 		s = read_at(o, data, len, off, direct, &got);
@@ -398,7 +398,7 @@ static void walk(struct open *dir, const WCHAR *path, ULONG chars)
 		n += c->chars;
 		is_link = !!(c->attributes & FILE_ATTRIBUTE_REPARSE_POINT);
 
-		/* depuis la racine, puis depuis le dossier */
+		/* from the root, then from the directory */
 		s = open_at(&o, NULL, sub, n, FILE_GENERIC_READ, 7, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0);
 		if (s != STATUS_SUCCESS) {
 			host_printf("ERREUR ouverture %x ", s);
@@ -420,7 +420,7 @@ static void walk(struct open *dir, const WCHAR *path, ULONG chars)
 		if (s == STATUS_SUCCESS)
 			close(&o2);
 
-		/* casse inversee : un fichier de meme nom, sinon le meme */
+		/* case inverted: a file of the same name, otherwise the same one */
 		up = pool(c->chars * 2);
 		for (i = 0; i < c->chars; i++)
 			up[i] = c->name[i] ^ ((c->name[i] | 32) >= L'a' && (c->name[i] | 32) <= L'z' ? 32 : 0);
@@ -442,7 +442,7 @@ static void walk(struct open *dir, const WCHAR *path, ULONG chars)
 			host_printf(" ");
 			put_utf8(r->SymbolicLinkReparseBuffer.PathBuffer, r->SymbolicLinkReparseBuffer.SubstituteNameLength / 2);
 
-			/* suivre, depuis la racine puis depuis le dossier */
+			/* follow, from the root and then from the directory */
 			s = open_at(&o2, NULL, sub, n, FILE_READ_ATTRIBUTES, 7, FILE_OPEN, 0, 0);
 			check(s == STATUS_REPARSE && o2.reparse, "lien suivi");
 			s = open_at(&o3, dir, c->name, c->chars, FILE_READ_ATTRIBUTES, 7, FILE_OPEN, 0, 0);
@@ -476,11 +476,11 @@ next:
 	}
 }
 
-/* Plus rien ne doit rester apres un demontage. */
+/* Nothing may remain after a dismount. */
 void check_clean(const char *when)
 {
 	check(devices == 1, when);
-	check(pools == base_pools + 1, when);		/* + le VPB du disque */
+	check(pools == base_pools + 1, when);		/* + the VPB of the disk */
 	check(!disk.refs, when);
 	check(disk.dev.Vpb && !disk.dev.Vpb->DeviceObject && !disk.dev.Vpb->ReferenceCount, when);
 	if (errors)
@@ -513,7 +513,7 @@ static void tree(void)
 	close(&root);
 }
 
-/* --- Regles : volume contenant A, a, dossier\fichier et lien -> dossier --- */
+/* --- Rules: volume that contains A, a, dossier\fichier and lien -> dossier --- */
 
 static void expect(NTSTATUS got, NTSTATUS want, const char *what)
 {
@@ -574,7 +574,7 @@ static void rules(void)
 	PIRP		irp;
 	NTSTATUS	s;
 
-	/* chemins */
+	/* paths */
 	expect(try_open(L"\\absent", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_OBJECT_NAME_NOT_FOUND, "nom absent");
 	expect(try_open(L"\\absent\\x", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_OBJECT_PATH_NOT_FOUND, "dossier absent");
 	expect(try_open(L"\\a\\x", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_OBJECT_PATH_NOT_FOUND, "fichier pris pour un dossier");
@@ -588,7 +588,7 @@ static void rules(void)
 	check(ino_of(L"\\A") != ino_of(L"\\a") && ino_of(L"\\A") > 0, "A et a sont deux fichiers");
 	expect(try_open(L"\\lien\\fichier", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_REPARSE, "a travers un lien");
 
-	/* options et droits */
+	/* options and rights */
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0), STATUS_NOT_A_DIRECTORY, "FILE_DIRECTORY_FILE");
 	expect(try_open(L"\\dossier", FILE_READ_DATA, FILE_OPEN, FILE_NON_DIRECTORY_FILE, 0), STATUS_FILE_IS_A_DIRECTORY, "FILE_NON_DIRECTORY_FILE");
 	expect(try_open(L"\\a", FILE_WRITE_DATA, FILE_OPEN, 0, 0), STATUS_ACCESS_DENIED, "ouverture en ecriture");
@@ -602,13 +602,13 @@ static void rules(void)
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OVERWRITE_IF, 0, 0), STATUS_MEDIA_WRITE_PROTECTED, "FILE_OVERWRITE_IF");
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, 0, SL_OPEN_PAGING_FILE), STATUS_ACCESS_DENIED, "fichier d'echange");
 
-	/* partage */
+	/* share access */
 	expect(open_at(&o, NULL, L"\\a", 2, FILE_READ_DATA, 0, FILE_OPEN, 0, 0), STATUS_SUCCESS, "ouverture exclusive");
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_SHARING_VIOLATION, "partage refuse");
 	expect(try_open(L"\\a", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0), STATUS_SHARING_VIOLATION * 0, "attributs toujours lisibles");
 	close(&o);
 
-	/* ouvert sans lecture, puis relu */
+	/* opened without reading, then read again */
 	expect(open_path(&o, L"\\dossier\\fichier", FILE_READ_ATTRIBUTES, 0), STATUS_SUCCESS, "attributs seuls");
 	expect(read_at(&o, data, 512, 0, FALSE, &got), STATUS_ACCESS_DENIED, "lecture sans droit");
 	expect(open_path(&w, L"\\dossier\\fichier", FILE_READ_DATA, 0), STATUS_SUCCESS, "seconde ouverture, en lecture");
@@ -617,7 +617,7 @@ static void rules(void)
 	close(&w);
 	close(&o);
 
-	/* listes : nom precis, joker, tampon trop court, reprise */
+	/* listings: exact name, wildcard, buffer too short, resume */
 	expect(open_path(&o, L"\\", FILE_READ_DATA, FILE_DIRECTORY_FILE), STATUS_SUCCESS, "racine");
 	expect(list(&o, FileBothDirectoryInformation, L"DOSSIER", 0, data, 4096, &got), STATUS_SUCCESS, "liste d'un nom");
 	check(got == 94 + 14 && !memcmp(data + 94, L"dossier", 14), "nom rendu avec sa casse");
@@ -633,14 +633,14 @@ static void rules(void)
 	expect(open_path(&o, L"\\", FILE_READ_DATA, FILE_DIRECTORY_FILE), STATUS_SUCCESS, "racine");
 	expect(list(&o, FileNamesInformation, L"zz*", 0, data, 4096, &got), STATUS_NO_SUCH_FILE, "aucun nom");
 
-	/* une attente de changement se termine a la fermeture */
+	/* a pending change notification ends at the close */
 	irp = new_irp(IRP_MJ_DIRECTORY_CONTROL, IRP_MN_NOTIFY_CHANGE_DIRECTORY, &o.file);
 	expect(send(vdev(), irp), STATUS_PENDING, "attente de changement");
 	close(&o);
 	expect(irp->IoStatus.Status, STATUS_NOTIFY_CLEANUP, "fin de l'attente");
 	free_irp(irp);
 
-	/* verrouillage */
+	/* locking */
 	expect(open_path(&v, L"", FILE_READ_DATA | FILE_WRITE_DATA, 0), STATUS_SUCCESS, "ouverture du volume");
 	expect(open_path(&o, L"\\a", FILE_READ_DATA, 0), STATUS_SUCCESS, "fichier ouvert");
 	expect(fsctl(&v, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_ACCESS_DENIED, "verrou avec un fichier ouvert");
@@ -654,7 +654,7 @@ static void rules(void)
 	expect(read_at(&v, data, 512, 0, TRUE, &got), STATUS_SUCCESS, "lecture du volume");
 	check(got == 512 && !memcmp(data, "XFSB", 4), "contenu du volume");
 
-	/* formatage : verrou, ecriture, demontage ; la poignee continue de servir */
+	/* format: lock, write, dismount; the handle can still be used */
 	expect(fsctl(&v, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
 	expect(write_volume(&v, 4096), STATUS_SUCCESS, "ecriture sous verrou");
 	expect(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage");
@@ -666,19 +666,19 @@ static void rules(void)
 	close(&v);
 	check(devices == 2, "ancien volume libere");
 
-	/* ecriture puis fermeture sans demonter : le contenu lu est perime */
+	/* write then close without dismounting: the content read is stale */
 	expect(open_path(&v, L"", FILE_READ_DATA | FILE_WRITE_DATA, 0), STATUS_SUCCESS, "volume");
 	expect(fsctl(&v, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
 	expect(write_volume(&v, 4096), STATUS_SUCCESS, "ecriture");
 	close(&v);
 	check_clean("demontage a la fermeture");
 
-	/* ejection */
+	/* eject */
 	remount();
 	expect(pnp(IRP_MN_QUERY_REMOVE_DEVICE), STATUS_SUCCESS, "ejection");
 	check_clean("ejection");
 
-	/* arrachage, fichiers ouverts */
+	/* unplugged, with open files */
 	remount();
 	expect(open_path(&o, L"\\dossier\\fichier", FILE_READ_DATA, 0), STATUS_SUCCESS, "fichier");
 	expect(open_path(&w, L"\\", FILE_READ_DATA, 0), STATUS_SUCCESS, "racine");
@@ -694,7 +694,7 @@ static void rules(void)
 	check_clean("arrachage");
 	disk.gone = FALSE;
 
-	/* verification d'un support amovible : meme disque, puis disque change */
+	/* verification of a removable medium: same disk, then changed disk */
 	remount();
 	disk.dev.Flags |= DO_VERIFY_VOLUME;
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_SUCCESS, "meme disque");
@@ -715,7 +715,7 @@ static void rules(void)
 	host_printf("regles : %d erreur(s)\n", errors);
 }
 
-/* --- Chaque allocation refusee a son tour --- */
+/* --- Each allocation refused in turn --- */
 
 static void one_pass(void)
 {
@@ -762,7 +762,7 @@ static void memory(void)
 	for (n = 1; n < 100000; n++) {
 		fail_in = n;
 		one_pass();
-		if (fail_in > 0) {		/* toutes les allocations ont reussi */
+		if (fail_in > 0) {		/* all the allocations succeeded */
 			fail_in = 0;
 			check_clean("dernier passage");
 			break;
@@ -775,7 +775,7 @@ static void memory(void)
 	}
 	host_printf("memoire : %d allocations refusees tour a tour\n", n - 1);
 
-	/* celles du coeur : le volume est abandonne, sa memoire aussi */
+	/* those of the core: the volume is abandoned, and so is its memory */
 	fail_core = TRUE;
 	for (n = 1; n < 4000; n += 1 + n / 20) {
 		fail_in = n;

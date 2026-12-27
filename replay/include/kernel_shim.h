@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Environnement minimal pour compiler le code de rejeu du journal de Linux 6.6
- * (third_party/linux) avec libxfs en espace utilisateur.
+ * Minimal environment to compile the journal replay code of Linux 6.6 (third_party/linux)
+ * with libxfs in user space.
  */
 #ifndef __KERNEL_SHIM_H__
 #define __KERNEL_SHIM_H__
@@ -23,7 +23,7 @@ void replay_assert_failed(const char *expr, const char *file, int line)
 #error "EFSCORRUPTED attendu"
 #endif
 
-/* Messages : comme libxfs, sur stderr. */
+/* Messages: like libxfs, on stderr. */
 #define xfs_notice(mp, fmt, ...)	cmn_err(CE_NOTE, _(fmt), ##__VA_ARGS__)
 #define xfs_warn(mp, fmt, ...)		cmn_err(CE_WARN, _(fmt), ##__VA_ARGS__)
 #define xfs_err(mp, fmt, ...)		cmn_err(CE_ALERT, _(fmt), ##__VA_ARGS__)
@@ -41,7 +41,7 @@ void replay_assert_failed(const char *expr, const char *file, int line)
 	(unlikely(expr) ? (cmn_err(CE_ALERT, "%s:%d: corruption: %s\n", \
 		__FILE__, __LINE__, #expr), true) : false)
 
-/* Memoire et utilitaires du noyau */
+/* Memory and utilities of the kernel */
 #define __GFP_RETRY_MAYFAIL	0
 #define kmalloc_array(n, size, gfp)	malloc((size_t)(n) * (size))
 #define kvrealloc(p, oldsize, newsize, gfp)	realloc((p), (newsize))
@@ -87,7 +87,7 @@ static inline void list_splice_tail(struct list_head *list, struct list_head *he
 
 #define INIT_HLIST_HEAD(h)	((h)->first = NULL)
 
-/* uuid_t est un tableau en espace utilisateur, une structure dans le noyau. */
+/* uuid_t is an array in user space, a structure in the kernel. */
 #undef uuid_copy
 #undef uuid_is_null
 #define uuid_copy(dst, src)	((void)memcpy((dst), (src), sizeof(uuid_t)))
@@ -103,7 +103,7 @@ static inline bool replay_uuid_is_null(const unsigned char *u)
 	return true;
 }
 
-/* hlist_for_each_entry prend trois arguments dans le noyau. */
+/* hlist_for_each_entry takes three arguments in the kernel. */
 #undef hlist_for_each_entry
 #define hlist_entry_safe(ptr, type, member) \
 	({ struct hlist_node *__p = (ptr); \
@@ -123,31 +123,31 @@ struct blk_plug { int unused; };
 #define blk_start_plug(p)	((void)(p))
 #define blk_finish_plug(p)	((void)(p))
 
-/* Acces au journal */
+/* Access to the journal */
 enum req_op { REQ_OP_READ, REQ_OP_WRITE };
 int replay_rw_log(struct xfs_buftarg *targ, xfs_daddr_t daddr,
 		unsigned int count, char *data, enum req_op op);
 #define xfs_rw_bdev(bdev, daddr, count, data, op) \
 	replay_rw_log(log->l_targ, (daddr), (count), (data), (op))
 
-/* Drapeau pose par l'outil : analyser le journal sans rien ecrire. */
+/* Flag set by the tool: analyse the journal without writing anything. */
 extern bool replay_readonly;
 #define xfs_readonly_buftarg(targ)	(replay_readonly)
 
-/* Tampons : le cache de libxfs, sans lecture anticipee. */
+/* Buffers: the cache of libxfs, without readahead. */
 #define XBF_READ		0
 #define XBF_TRYLOCK		0
 #define XBF_UNMAPPED		0
 #define _XBF_LOGRECOVERY	0
 #define xfs_buf_readahead(targ, blk, len, ops)	((void)0)
 /*
- * Le noyau marque ce tampon perime tout en l'ecrivant ; libxfs refuse d'ecrire
- * un tampon perime. Le cache est vide apres le rejeu : rien a marquer.
+ * The kernel marks this buffer stale while writing it; libxfs refuses to write a stale
+ * buffer. The cache is emptied after the replay: nothing to mark.
  */
 #define xfs_buf_stale(bp)	((void)0)
 #define xfs_buf_ioerror(bp, err)	((bp)->b_error = (err))
 
-/* xfs_bui_log_item.h : un seul extent par BUI. */
+/* xfs_bui_log_item.h: a single extent per BUI. */
 #define XFS_BUI_MAX_FAST_EXTENTS	1
 
 #define XFS_STATS_INC(mp, count)	((void)0)
@@ -165,7 +165,7 @@ bool xfs_buf_log_check_iovec(struct xfs_log_iovec *iovec);
 int xfs_inode_item_format_convert(struct xfs_log_iovec *buf,
 		struct xfs_inode_log_format *in_f);
 
-/* Etat du journal : les champs de struct xlog dont le rejeu se sert. */
+/* State of the journal: the fields of struct xlog that the replay uses. */
 struct xlog_grant_head {
 	atomic64_t		grant;
 };
@@ -176,7 +176,7 @@ struct xlog {
 	unsigned long		l_opstate;
 	uint			l_quotaoffs_flag;
 	struct list_head	*l_buf_cancel_table;
-	uint			l_sectBBsize;	/* secteur du journal, en BB */
+	uint			l_sectBBsize;	/* sector of the journal, in BB */
 	xfs_daddr_t		l_logBBstart;
 	int			l_logsize;
 	int			l_logBBsize;
@@ -190,12 +190,12 @@ struct xlog {
 	struct xlog_grant_head	l_write_head;
 	xfs_lsn_t		l_recovery_lsn;
 	uint32_t		l_iclog_roundoff;
-	int			l_iclog_size;	/* m_logbsize par defaut */
+	int			l_iclog_size;	/* default m_logbsize */
 	struct list_head	l_intents;	/* struct replay_intent */
 };
 
 #define xlog_is_shutdown(log)	(false)
-#define XFS_OPSTATE_CLEAN	8	/* libre dans xfs_mount.h de xfsprogs */
+#define XFS_OPSTATE_CLEAN	8	/* unused in the xfs_mount.h of xfsprogs */
 #define xlog_calc_iovec_len(len)	roundup((len), sizeof(int32_t))
 
 static inline xfs_lsn_t replay_lsn(uint cycle, uint block)
@@ -221,13 +221,13 @@ xlog_assign_grant_head(atomic64_t *head, int cycle, int space)
 __le32 xlog_cksum(struct xlog *log, struct xlog_rec_header *rhead, char *dp,
 		int size);
 
-/* Fonctions de rejeu exportees par le code repris de Linux */
+/* Replay functions exported by the code taken from Linux */
 int xlog_replay_locate(struct xlog *log, xfs_daddr_t *head_blk,
 		xfs_daddr_t *tail_blk);
 int xlog_replay_items(struct xlog *log, xfs_daddr_t head_blk,
 		xfs_daddr_t tail_blk);
 
-/* Traces du noyau : absentes. */
+/* Kernel traces: absent. */
 #define trace_xfs_log_recover(...)			((void)0)
 #define trace_xfs_log_recover_record(...)		((void)0)
 #define trace_xfs_log_recover_item_reorder_head(...)	((void)0)

@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Disque vu par libxfs : lecture par l'appelant du coeur, ecriture en memoire. */
+/* The disk as libxfs sees it: read by the caller of the core, written in memory. */
 #include <stdbool.h>
 #include "disk.h"
 
 #define MAX_DISKS	64
-#define FD_BASE		100		/* jamais un vrai descripteur */
+#define FD_BASE		100		/* never a real descriptor */
 
 #define CHUNK_SHIFT	12
 #define CHUNK_SIZE	(1U << CHUNK_SHIFT)
 #define SECTOR		512U
 #define BUCKETS		16384U
-#define MAX_CHUNKS	(512U << (20 - CHUNK_SHIFT))	/* 512 Mio par volume */
+#define MAX_CHUNKS	(512U << (20 - CHUNK_SHIFT))	/* 512 MiB per volume */
 
 struct chunk {
 	struct chunk	*next;
 	uint64_t	index;		/* position / CHUNK_SIZE */
-	uint8_t		valid;		/* un bit par secteur ecrit */
+	uint8_t		valid;		/* one bit per written sector */
 	uint8_t		data[CHUNK_SIZE];
 };
 
 struct slot {
 	struct xc_disk	disk;
-	struct chunk	**table;	/* NULL tant que rien n'est ecrit */
+	struct chunk	**table;	/* NULL as long as nothing is written */
 	uint32_t	nr;
 	bool		used, dead;
 };
@@ -245,9 +245,9 @@ xc_disk_flush(
 	return s && !s->disk.flush(s->disk.ctx) ? 0 : -EIO;
 }
 
-#define SYNC_CHUNKS	(256U << (10 - 2))	/* 1 Mio par ecriture */
+#define SYNC_CHUNKS	(256U << (10 - 2))	/* 1 MiB per write */
 
-/* Les secteurs voisins partent ensemble, dans l'ordre du disque. */
+/* Neighbouring sectors go together, in disk order. */
 int
 xc_disk_sync(
 	int			fd)
@@ -329,8 +329,8 @@ xc_disk_drop(
 }
 
 /*
- * Le reste de ce que libxfs demande au systeme. Le coeur ne lui donne jamais
- * de nom de fichier : rien n'est ouvert.
+ * The rest of what libxfs asks from the system. The core never gives it a file name: nothing
+ * is opened.
  */
 int win_open(const char *path, int flags, ...) { errno = ENOENT; return -1; }
 int win_stat(const char *path, struct _stat64 *st) { errno = ENOENT; return -1; }

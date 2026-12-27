@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Remplace third_party/volformat/volume.c dans xfsfmt_test.dll : le "volume" est
- * un fichier image. Refuse, comme un disque, tout acces non aligne.
+ * Replaces third_party/volformat/volume.c in xfsfmt_test.dll: the "volume" is an image file.
+ * Like a disk, refuses any unaligned access.
  *
- *   MOCK_SECTOR  taille de secteur (512)
- *   MOCK_FAIL    numero de l'ecriture qui echoue
- *   MOCK_BUSY    1 : volume utilise, sauf avec VOLFMT_FORCE
+ *   MOCK_SECTOR  sector size (512)
+ *   MOCK_FAIL    number of the write that fails
+ *   MOCK_BUSY    1: volume in use, except with VOLFMT_FORCE
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +27,7 @@ DWORD VolumeAcquire(const VOLFMT_REQUEST *req, PVOLUME vol)
 	LARGE_INTEGER len;
 
 	memset(vol, 0, sizeof(*vol));
-	/* image dans le dossier courant : jamais un peripherique */
+	/* image in the current directory: never a device */
 	if (wcspbrk(req->Volume, L"\\/:"))
 		return ERROR_BAD_PATHNAME;
 	if (env("MOCK_BUSY", 0) && !(req->Flags & VOLFMT_FORCE))

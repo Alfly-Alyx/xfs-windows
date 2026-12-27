@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Acces au disque : toujours attendu, avec un IRP a nous. */
+/* Disk access: always waited for, with an IRP of our own. */
 #include "fsd.h"
 
 static NTSTATUS NTAPI
@@ -8,10 +8,10 @@ io_done(PDEVICE_OBJECT dev, PIRP irp, PVOID event)
 	UNREFERENCED_PARAMETER(dev);
 	UNREFERENCED_PARAMETER(irp);
 	KeSetEvent(event, IO_DISK_INCREMENT, FALSE);
-	return STATUS_MORE_PROCESSING_REQUIRED;		/* libere par l'appelant */
+	return STATUS_MORE_PROCESSING_REQUIRED;		/* freed by the caller */
 }
 
-/* Lire ou ecrire len octets d'un MDL verrouille, a partir de skip. */
+/* Read or write len bytes of a locked MDL, starting at skip. */
 NTSTATUS
 disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 	 ULONGLONG off, ULONG_PTR *done)
@@ -41,14 +41,14 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 	irp->Tail.Overlay.Thread = PsGetCurrentThread();
 	sp = IoGetNextIrpStackLocation(irp);
 	sp->MajorFunction = major;
-	/* une ecriture sur un disque peut-etre change doit echouer */
+	/* a write to a disk that may have changed must fail */
 	sp->Flags = major == IRP_MJ_READ ? SL_OVERRIDE_VERIFY_VOLUME : 0;
-	/* Read et Write ont la meme disposition */
+	/* Read and Write have the same layout */
 	sp->Parameters.Read.Length = len;
 	sp->Parameters.Read.ByteOffset.QuadPart = off;
 	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
 
-	/* io_done garde l'IRP : l'evenement est toujours signale */
+	/* io_done keeps the IRP: the event is always signalled */
 	(void)IoCallDriver(dev, irp);
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
@@ -75,7 +75,7 @@ aligned(PDEVICE_OBJECT dev, UCHAR major, PVOID buf, ULONG len, ULONGLONG off)
 	return status;
 }
 
-/* buf : memoire non paginee. Tout alignement est accepte. */
+/* buf: nonpaged memory. Any alignment is accepted. */
 NTSTATUS
 disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
@@ -98,14 +98,14 @@ disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 	return status;
 }
 
-/* Meme memoire ; off et len sont des multiples du secteur. */
+/* Same memory; off and len are multiples of the sector. */
 NTSTATUS
 disk_write(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off)
 {
 	return aligned(dev, IRP_MJ_WRITE, buf, len, off);
 }
 
-/* Vider le cache du disque lui-meme. */
+/* Flush the cache of the disk itself. */
 NTSTATUS
 disk_flush(PDEVICE_OBJECT dev)
 {
@@ -124,7 +124,7 @@ disk_flush(PDEVICE_OBJECT dev)
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
 	IoFreeIrp(irp);
-	/* un disque sans cache peut ne pas connaitre cette commande */
+	/* a disk without a cache may not know this command */
 	return status == STATUS_INVALID_DEVICE_REQUEST || status == STATUS_NOT_SUPPORTED ||
 	       status == STATUS_NOT_IMPLEMENTED ? STATUS_SUCCESS : status;
 }
@@ -151,7 +151,7 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 	return status;
 }
 
-/* Le gestionnaire d'E/S libere irp->MdlAddress a la fin de la requete. */
+/* The I/O manager frees irp->MdlAddress at the end of the request. */
 NTSTATUS
 lock_user_buffer(PIRP irp, ULONG len, LOCK_OPERATION op)
 {

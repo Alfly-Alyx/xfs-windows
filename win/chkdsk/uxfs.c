@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * uxfs.dll : verification d'un volume XFS pour chkdsk, voir uxfs.h.
+ * uxfs.dll: check of an XFS volume for chkdsk, see uxfs.h.
  *
- * Le chkdsk de Windows ne charge pas cette DLL : il voit un disque XFS comme RAW
- * et charge uraw.dll, qu'openXFS n'installe pas et ne modifie jamais.
+ * The chkdsk of Windows does not load this DLL: it sees an XFS disk as RAW and loads
+ * uraw.dll, which openXFS does not install and never changes.
  */
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +35,7 @@ static void say(const char *text)
 	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "\r\n", 2, &n, NULL);
 }
 
-/* Chemin accepte par CreateFile, sans \ a la fin : le volume, pas sa racine. */
+/* Path accepted by CreateFile, without a final \: the volume, not its root. */
 static BOOL device_path(PCWSTR name, WCHAR *out)
 {
 	PCWSTR	prefix = L"";
@@ -69,7 +69,7 @@ static BOOL control(HANDLE h, DWORD code, PVOID out, DWORD len)
 	return DeviceIoControl(h, code, NULL, 0, out, len, &n, NULL);
 }
 
-/* Lit le premier secteur : est-ce un superbloc XFS ? */
+/* Reads the first sector: is it an XFS superblock? */
 static BOOL is_xfs(HANDLE h, DWORD sector, BOOL *ok)
 {
 	OVERLAPPED	start = { 0 };
@@ -87,7 +87,7 @@ static BOOL is_xfs(HANDLE h, DWORD sector, BOOL *ok)
 	return yes;
 }
 
-/* Lance xfs_check.exe avec ces seules poignees. */
+/* Starts xfs_check.exe with these handles only. */
 static DWORD run(HANDLE volume, ULONGLONG size, DWORD sector, DWORD flags, DWORD *code)
 {
 	STARTUPINFOEXW		si = { .StartupInfo.cb = sizeof(si) };
@@ -154,7 +154,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	DWORD			error, code = ~0U;
 	HANDLE			h;
 
-	/* d'abord en lecture seule : ce volume est peut-etre d'un autre type */
+	/* read-only first: this volume may be of another type */
 	h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 	if (h == INVALID_HANDLE_VALUE)
 		return GetLastError();
@@ -168,7 +168,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	if (error)
 		return error;
 
-	/* l'ecriture sert aussi, sans /f, a enregistrer ce que le cache garde */
+	/* write access is also needed, without /f, to save what the cache holds */
 	h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
 			OPEN_EXISTING, 0, NULL);
 	if (h == INVALID_HANDLE_VALUE)
@@ -186,17 +186,17 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	} else if (!control(h, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof(length))) {
 		error = GetLastError();
 	} else if (!is_xfs(h, geometry.BytesPerSector, &ok)) {
-		error = ERROR_UNRECOGNIZED_VOLUME;	/* change entre-temps */
+		error = ERROR_UNRECOGNIZED_VOLUME;	/* changed in the meantime */
 	} else {
 		if (!locked)
 			say(T("The volume is in use: errors reported below may be false.",
 			      "Volume en cours d'utilisation : des erreurs signalees peuvent etre fausses."));
-		/* sans /f, xfs_check.exe refuse toute ecriture */
+		/* without /f, xfs_check.exe refuses any write */
 		error = run(h, length.Length.QuadPart - length.Length.QuadPart % geometry.BytesPerSector,
 			    geometry.BytesPerSector, flags, &code);
 	}
 	if (locked) {
-		/* le driver relira tout apres une reparation */
+		/* the driver will read everything again after a repair */
 		if (fix)
 			control(h, FSCTL_DISMOUNT_VOLUME, NULL, 0);
 		control(h, FSCTL_UNLOCK_VOLUME, NULL, 0);
@@ -204,7 +204,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	CloseHandle(h);
 	if (error)
 		return error;
-	/* codes de xfs_repair ; 4, avec -e : problemes repares */
+	/* codes of xfs_repair; 4, with -e: problems repaired */
 	if (code == 0)
 		*status = XFSCHECK_OK;
 	else if (code == 4)

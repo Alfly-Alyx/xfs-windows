@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Ouverture et fermeture. */
+/* Open and close. */
 #include "fsd.h"
 
 #define WRITE_ACCESS	(FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | \
@@ -8,32 +8,32 @@
 
 struct open_job {
 	struct vcb		*vcb;
-	uint64_t		start;		/* dossier de depart */
-	const WCHAR		*name;		/* chemin demande */
+	uint64_t		start;		/* starting directory */
+	const WCHAR		*name;		/* requested path */
 	ULONG			chars;
 	BOOLEAN			exact, open_link;
-	/* creer ce nom s'il n'existe pas */
+	/* create this name if it does not exist */
 	BOOLEAN			may_create, make_dir;
 	ULONG			new_attributes;
-	WCHAR			*path;		/* chemin trouve, a completer */
+	WCHAR			*path;		/* path found, to be completed */
 	ULONG			path_chars;
-	/* resultat */
+	/* result */
 	NTSTATUS		status;
 	uint64_t		ino, parent;
-	struct fcb		*fcb;		/* deja ouvert */
-	struct xc_inode		*ip;		/* sinon */
+	struct fcb		*fcb;		/* already open */
+	struct xc_inode		*ip;		/* otherwise */
 	struct xc_stat		st;
 	ULONG			attributes;
 	ULONG			tag;
 	BOOLEAN			created;
-	char			utf8[NAME_CHARS * 3];	/* dernier nom ; racine : vide */
+	char			utf8[NAME_CHARS * 3];	/* last name; root: empty */
 	LONG			len;
 	ULONG			unparsed;	/* STATUS_REPARSE */
 	REPARSE_DATA_BUFFER	*link;
 	struct lookup		lookup;
 };
 
-/* job->ino : le dossier ; job->lookup : le nom qui n'y est pas. */
+/* job->ino: the directory; job->lookup: the name that is not in it. */
 static NTSTATUS
 make_file(struct open_job *job, struct xc_inode **ipp)
 {
@@ -78,7 +78,7 @@ walk(struct open_job *job, struct xc_inode **ipp)
 		return core_status(error);
 	xc_getattr(ip, &job->st);
 	while (i < job->chars) {
-		if (job->name[i] == L'\\')	/* seul le premier peut l'etre */
+		if (job->name[i] == L'\\')	/* only the first one can be */
 			i++;
 		if (i == job->chars)
 			break;
@@ -110,7 +110,7 @@ walk(struct open_job *job, struct xc_inode **ipp)
 		if ((job->st.mode & XC_IFMT) == XC_IFLNK && !(last && job->open_link)) {
 			ULONG	size;
 
-			/* donne tel quel a Windows, qui le libere */
+			/* given as is to Windows, which frees it */
 			job->link = ExAllocatePoolWithTag(NonPagedPoolNx, REPARSE_MAX,
 							  TAG_FSD);
 			error = -ENOMEM;
@@ -159,7 +159,7 @@ do_map(void *arg)
 			       ROUND_UP(fcb->disk_size, fcb->vcb->info.block_size));
 }
 
-/* Emplacement de tous les blocs du fichier, s'il n'est pas deja connu. */
+/* Location of all the blocks of the file, if it is not known yet. */
 NTSTATUS
 load_map(struct fcb *fcb)
 {
@@ -201,7 +201,7 @@ do_open(void *arg)
 		job->ip = ip;
 }
 
-/* Chemin valable : "\a\b", ou "a\b" depuis un dossier ouvert. */
+/* A valid path: "\a\b", or "a\b" from an open directory. */
 static NTSTATUS
 check_path(const WCHAR *name, ULONG chars, BOOLEAN relative)
 {
@@ -223,7 +223,7 @@ check_path(const WCHAR *name, ULONG chars, BOOLEAN relative)
 	return STATUS_SUCCESS;
 }
 
-/* Laisser Windows suivre le lien : il recommencera avec le nouveau chemin. */
+/* Let Windows follow the link: it will start again with the new path. */
 static NTSTATUS
 reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 {
@@ -231,10 +231,10 @@ reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 	ULONG			before, len;
 
 	if (related) {
-		/* Windows part du nom complet, sans RelatedFileObject */
+		/* Windows starts from the full name, without RelatedFileObject */
 		before = related->name->path.Length;
 		if (before == sizeof(WCHAR))
-			before = 0;		/* racine */
+			before = 0;		/* root */
 		len = before + sizeof(WCHAR) + file->FileName.Length;
 		if (len > MAXUSHORT - 1)
 			return STATUS_NAME_TOO_LONG;
@@ -252,12 +252,12 @@ reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 	}
 	job->link->Reserved = (USHORT)job->unparsed;
 	irp->IoStatus.Information = job->link->ReparseTag;
-	irp->Tail.Overlay.AuxiliaryBuffer = (PVOID)job->link;	/* libere par Windows */
+	irp->Tail.Overlay.AuxiliaryBuffer = (PVOID)job->link;	/* freed by Windows */
 	job->link = NULL;
 	return STATUS_REPARSE;
 }
 
-/* Le nom par lequel ce fichier vient d'etre trouve. vcb->lock exclusif. */
+/* The name by which this file was just found. vcb->lock exclusive. */
 static struct name *
 get_name(struct fcb *fcb, const struct open_job *job)
 {
@@ -270,7 +270,7 @@ get_name(struct fcb *fcb, const struct open_job *job)
 		if (name->parent != job->parent || name->len != (ULONG)job->len ||
 		    RtlCompareMemory(name->utf8, job->utf8, job->len) != name->len)
 			continue;
-		if (!name->handles) {	/* un dossier au-dessus a pu etre renomme */
+		if (!name->handles) {	/* a directory above may have been renamed */
 			path = fsd_alloc(job->path_chars * sizeof(WCHAR));
 			if (!path)
 				return NULL;
@@ -311,7 +311,7 @@ free_ccb(struct ccb *ccb)
 	fsd_free(ccb);
 }
 
-/* Partage, puis rattachement de l'objet fichier. vcb->lock exclusif. */
+/* Share access, then attach the file object. vcb->lock exclusive. */
 static NTSTATUS
 attach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file, ACCESS_MASK access,
        USHORT share)
@@ -388,7 +388,7 @@ new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
 	return STATUS_SUCCESS;
 }
 
-/* Ce que cette ouverture demande est-il permis ? */
+/* Is what this open asks for allowed? */
 static NTSTATUS
 check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG options,
 	   ULONG disposition, ACCESS_MASK access, BOOLEAN must_be_dir)
@@ -422,7 +422,7 @@ check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG
 		if (is_dir)
 			return STATUS_OBJECT_NAME_COLLISION;
 		if (fcb->kind != FCB_FILE || (fcb->attributes & FILE_ATTRIBUTE_READONLY) ||
-		    /* Windows exige que ces attributs soient repetes */
+		    /* Windows requires these attributes to be repeated */
 		    ((fcb->attributes & ~job->new_attributes) &
 		     (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
 			return STATUS_ACCESS_DENIED;
@@ -461,7 +461,7 @@ do_set_attributes(void *arg)
 	fcb->attributes = attributes_of(fcb->vcb, fcb->ip, &fcb->st, job->parent, &fcb->tag);
 }
 
-/* FILE_OVERWRITE, FILE_SUPERSEDE : le meme fichier, vide. */
+/* FILE_OVERWRITE, FILE_SUPERSEDE: the same file, emptied. */
 static NTSTATUS
 empty_existing(struct fcb *fcb, PFILE_OBJECT file, ULONG attributes)
 {
@@ -523,7 +523,7 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 		if (!NT_SUCCESS(status))
 			return status;
 	}
-	fcb->opens++;			/* garde jusqu'a put_fcb() */
+	fcb->opens++;			/* kept until put_fcb() */
 
 	ccb = fsd_alloc(sizeof(*ccb));
 	if (ccb)
@@ -535,7 +535,7 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 	    (replace || (access & (FILE_READ_DATA | FILE_EXECUTE | FILE_WRITE_DATA |
 				   FILE_APPEND_DATA))))
 		status = load_map(fcb);
-	/* vider le fichier demande le meme partage qu'y ecrire */
+	/* emptying the file needs the same sharing as writing to it */
 	if (NT_SUCCESS(status) && replace && !job->created && fcb->handles)
 		status = IoCheckShareAccess(access | FILE_WRITE_DATA, share, file,
 					    &fcb->share, FALSE);
@@ -574,8 +574,8 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 }
 
 /*
- * SL_OPEN_TARGET_DIRECTORY : le dossier ou mettre le fichier a renommer. Windows
- * attend le nouveau nom seul dans FileName, et de savoir s'il existe deja.
+ * SL_OPEN_TARGET_DIRECTORY: the directory that will receive the renamed file. Windows
+ * expects the new name alone in FileName, and to know whether it already exists.
  */
 struct target_job {
 	struct lookup	lookup;
@@ -680,7 +680,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	status = check_path(name, chars, from != NULL);
 	if (!NT_SUCCESS(status))
 		return status;
-	if (target) {			/* ouvrir ce qui precede le dernier nom */
+	if (target) {			/* open what comes before the last name */
 		if (!chars || must_be_dir)
 			return STATUS_OBJECT_NAME_INVALID;
 		for (last = chars; last && name[last - 1] != L'\\'; last--)
@@ -698,7 +698,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	job->exact = !!(sp->Flags & SL_CASE_SENSITIVE);
 	job->open_link = !!(options & FILE_OPEN_REPARSE_POINT);
 	job->path_chars = from ? from->name->path.Length / sizeof(WCHAR) : 1;
-	/* un nom trouve a la longueur du nom demande : la place est connue */
+	/* a name that is found has the length of the requested one: the room is known */
 	job->path = fsd_alloc((job->path_chars + chars + 2) * sizeof(WCHAR));
 	if (!job->path) {
 		status = STATUS_INSUFFICIENT_RESOURCES;
@@ -710,11 +710,11 @@ do_create(struct vcb *vcb, PIRP irp)
 				      from->name->path.Length);
 		else
 			job->path[0] = L'\\';
-		if (from && !chars) {	/* rouvrir le meme fichier par le meme nom */
+		if (from && !chars) {	/* reopen the same file by the same name */
 			job->len = from->name->len;
 			RtlCopyMemory(job->utf8, from->name->utf8, job->len);
 		}
-		/* le lien lui-meme, rouvert depuis son propre objet */
+		/* the link itself, reopened from its own object */
 		if (from && !chars && FCB(related)->kind == FCB_LINK)
 			job->open_link = TRUE;
 		status = open_file(vcb, job, irp, from, access, must_be_dir);
@@ -751,7 +751,7 @@ fsd_create(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		ExReleaseResourceLite(&vcb->lock);
 	}
 	if (status == STATUS_VOLUME_DISMOUNTED) {
-		/* un autre disque a pris la place : Windows recommence avec lui */
+		/* another disk took its place: Windows starts again with that one */
 		if (vcb->vpb->RealDevice->Vpb != vcb->vpb &&
 		    !SP(irp)->FileObject->RelatedFileObject) {
 			irp->IoStatus.Information = IO_REMOUNT;
@@ -772,7 +772,7 @@ detach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 		ccb->name->handles--;
 }
 
-/* Supprimer, ou enregistrer. Rend TRUE s'il faut journaliser sans attendre. */
+/* Delete, or save. Returns TRUE if the journal must be written without waiting. */
 static BOOLEAN
 finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 {
@@ -801,7 +801,7 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 	return now;
 }
 
-/* Derniere poignee fermee ; l'objet peut survivre pour le cache. */
+/* Last handle closed; the object can live on for the cache. */
 NTSTATUS
 fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 {
@@ -830,7 +830,7 @@ fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (fcb->kind == FCB_FILE)
 		CcUninitializeCacheMap(file, NULL, NULL);
 	file->Flags |= FO_CLEANUP_COMPLETE;
-	/* un outil a ecrit sur le volume sans le verrouiller jusqu'au bout */
+	/* a tool wrote to the volume without keeping it locked to the end */
 	if (!unlocked && fcb->kind == FCB_VOLUME && !fcb->handles &&
 	    (vcb->flags & VCB_REWRITTEN))
 		dismount(vcb);
@@ -865,8 +865,8 @@ fsd_close(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return STATUS_SUCCESS;
 	file->FsContext2 = NULL;
 	/*
-	 * Le cache peut fermer un fichier au milieu d'une operation qui tient deja
-	 * un verrou : ne pas attendre ici, la tache de fond s'en chargera.
+	 * The cache can close a file in the middle of an operation that already holds a
+	 * lock: do not wait here, the background task will do it.
 	 */
 	if (!ExAcquireResourceExclusiveLite(&vcb->lock, FALSE)) {
 		ExAcquireFastMutex(&global.closes_lock);

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Charge aleatoire sur un volume XFS monte, jusqu'a l'arret brutal.
+"""Random workload on a mounted XFS volume, until the sudden stop.
 
-journal_workload.py REPERTOIRE GRAINE : cree, ecrit, tronque, renomme, relie,
-clone et supprime des fichiers jusqu'a la premiere erreur d'entree-sortie.
+journal_workload.py DIRECTORY SEED: creates, writes, truncates, renames, links,
+clones and deletes files until the first input/output error.
 """
 import errno
 import fcntl
@@ -41,7 +41,7 @@ def main():
                 with open(p, "wb") as f:
                     f.write(os.urandom(64) * r.choice([0, 1, 60, 300, 5000]))
                 files.append(p)
-            elif op < 0.42:        # ecritures dispersees : nombreux extents
+            elif op < 0.42:        # scattered writes: many extents
                 fd = os.open(r.choice(files), os.O_RDWR)
                 for _ in range(r.choice([1, 5, 60])):
                     os.pwrite(fd, b"D" * 4096, r.randrange(2000) * 8192)
@@ -52,7 +52,7 @@ def main():
                 os.truncate(r.choice(files), r.randrange(1 << 20))
             elif op < 0.62:
                 os.unlink(files.pop(r.randrange(len(files))))
-            elif op < 0.69:        # supprime mais encore ouvert
+            elif op < 0.69:        # deleted but still open
                 p = files.pop(r.randrange(len(files)))
                 held.append(os.open(p, os.O_RDWR))
                 os.unlink(p)

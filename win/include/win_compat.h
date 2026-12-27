@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Couche de compatibilite POSIX -> Windows pour xfsprogs.
- * Ce fichier est inclus de force (-include) avant chaque fichier C.
+ * POSIX -> Windows compatibility layer for xfsprogs. This file is force-included (-include)
+ * before each C file.
  *
- * Windows x64 est LLP64 : `long` fait 32 bits, un pointeur 64 bits.
+ * Windows x64 is LLP64: `long` is 32 bits, a pointer 64 bits.
  */
 #ifndef OPENXFS_WIN_COMPAT_H
 #define OPENXFS_WIN_COMPAT_H
@@ -27,7 +27,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-/* Types Linux absents de MinGW */
+/* Linux types missing in MinGW */
 typedef uint8_t		__u8;
 typedef uint16_t	__u16;
 typedef uint32_t	__u32;
@@ -36,7 +36,7 @@ typedef int8_t		__s8;
 typedef int16_t		__s16;
 typedef int32_t		__s32;
 typedef long long	__s64;
-typedef long long	__kernel_long_t;	/* comme Linux x86-64 */
+typedef long long	__kernel_long_t;	/* like Linux x86-64 */
 typedef int64_t		loff_t;
 typedef unsigned int	uint;
 typedef unsigned int	uid_t;
@@ -49,7 +49,7 @@ typedef unsigned int	nlink_t;
 #define __BYTE_ORDER	__LITTLE_ENDIAN
 #endif
 
-/* E/S : implementations dans win/src/win_image.c et win_posix.c */
+/* I/O: implemented in win/src/win_image.c and win_posix.c */
 int	win_open(const char *path, int flags, ...);
 int	win_stat(const char *path, struct _stat64 *st);
 int	win_fstat(int fd, struct _stat64 *st);
@@ -71,7 +71,7 @@ struct rcu_head { void *next; void (*func)(struct rcu_head *); };
 #define localtime_r(t, tm)	(localtime_s((tm), (t)) ? NULL : (tm))
 #define random()	win_random31()
 
-/* Les bascules O_DIRECT de xfs_repair sont sans objet ici. */
+/* The O_DIRECT switches of xfs_repair have no purpose here. */
 #define F_GETFL		3
 #define F_SETFL		4
 static inline int fcntl(int fd, int cmd, long arg) { (void)fd; (void)cmd; (void)arg; return 0; }
@@ -79,7 +79,7 @@ static inline int fcntl(int fd, int cmd, long arg) { (void)fd; (void)cmd; (void)
 #define _SC_PAGE_SIZE	30
 static inline long sysconf(int n) { return n == _SC_PAGE_SIZE ? 4096 : -1; }
 
-/* Les objets RCU ne sont liberes qu'au demontage, sans lecteur concurrent. */
+/* RCU objects are only freed at unmount, without concurrent readers. */
 #define rcu_read_lock()		do { } while (0)
 #define rcu_read_unlock()	do { } while (0)
 #define call_rcu(h, f)		(f)(h)
@@ -96,8 +96,8 @@ static inline long sysconf(int n) { return n == _SC_PAGE_SIZE ? 4096 : -1; }
 #define howmany(x, y)	(((x) + ((y) - 1)) / (y))
 
 /*
- * Ces valeurs sont ecrites sur le disque dans di_mode : elles doivent etre
- * celles de Linux. MinGW definit S_IFBLK a 0x3000, ce qui serait faux.
+ * These values are written to the disk in di_mode: they must be those of Linux. MinGW
+ * defines S_IFBLK as 0x3000, which would be wrong.
  */
 #undef S_IFMT
 #undef S_IFBLK
@@ -143,7 +143,7 @@ _Static_assert(S_IFREG == 0100000 && S_IFDIR == 0040000 &&
 #undef ftruncate
 #define ftruncate	win_ftruncate
 #define ftruncate64	win_ftruncate
-#define memalign(a, s)	malloc(s)	/* pas d'E/S directe : malloc suffit */
+#define memalign(a, s)	malloc(s)	/* no direct I/O: malloc is enough */
 #define getpagesize()	4096
 
 #endif

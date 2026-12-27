@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Chargement du driver et aiguillage des requetes. */
+/* Loading of the driver and dispatch of the requests. */
 #include "fsd.h"
 
 struct global global;
@@ -50,7 +50,7 @@ handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case IRP_MJ_LOCK_CONTROL:	return fsd_lock(dev, irp, sent);
 	case IRP_MJ_PNP:		return fsd_pnp(dev, irp, sent);
 	case IRP_MJ_DEVICE_CONTROL:
-		/* les commandes du disque, par une ouverture du volume */
+		/* the disk commands, through an open of the volume */
 		if (is_volume && FCB(sp->FileObject) &&
 		    FCB(sp->FileObject)->kind == FCB_VOLUME)
 			return forward(dev, irp, sent);
@@ -66,7 +66,7 @@ handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case IRP_MJ_SET_EA:
 		return STATUS_EAS_NOT_SUPPORTED;
 	case IRP_MJ_SET_SECURITY:
-		/* pour Windows, un volume sans droits : il accepte alors la demande */
+		/* for Windows, a volume without rights: it then accepts the request */
 		if (is_volume && ((struct vcb *)dev->DeviceExtension)->writable)
 			return STATUS_INVALID_DEVICE_REQUEST;
 		return STATUS_MEDIA_WRITE_PROTECTED;
@@ -79,7 +79,7 @@ handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 static LONG
 filter(NTSTATUS code)
 {
-	/* une erreur de lecture levee par le cache est normale ; un bogue non */
+	/* a read error raised by the cache is normal; a bug is not */
 	return FsRtlIsNtstatusExpected(code) ? EXCEPTION_EXECUTE_HANDLER :
 			EXCEPTION_CONTINUE_SEARCH;
 }
@@ -110,7 +110,7 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 static NTSTATUS NTAPI
 dispatch_pnp(PDEVICE_OBJECT dev, PIRP irp)
 {
-	/* Information et Status appartiennent aux drivers du dessous */
+	/* Information and Status belong to the drivers below */
 	BOOLEAN		sent = FALSE;
 	NTSTATUS	status;
 
@@ -130,7 +130,7 @@ do_init(void *arg)
 	*(int *)arg = xc_init();
 }
 
-/* Valeur DWORD du registre ; 0 si elle manque. */
+/* DWORD value of the registry; 0 if it is missing. */
 static ULONG
 read_setting(ULONG root, PCWSTR path, PCWSTR key, PCWSTR value)
 {
@@ -154,14 +154,14 @@ read_settings(PUNICODE_STRING registry)
 {
 	PWCHAR	path = fsd_alloc(registry->Length + sizeof(WCHAR));
 
-	/* 1 : ne jamais rien ecrire */
+	/* 1: never write anything */
 	if (path) {
 		RtlCopyMemory(path, registry->Buffer, registry->Length);
 		global.read_only = !!read_setting(RTL_REGISTRY_ABSOLUTE, path, L"Parameters",
 						  L"ReadOnly");
 		fsd_free(path);
 	}
-	/* « fsutil behavior set DisableDeleteNotify 1 » */
+	/* "fsutil behavior set DisableDeleteNotify 1" */
 	global.no_trim = !!read_setting(RTL_REGISTRY_CONTROL, L"", L"FileSystem",
 					L"DisableDeleteNotification");
 }
@@ -219,7 +219,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	global.fast_io.MdlReadComplete = FsRtlMdlReadCompleteDev;
 	driver->FastIoDispatch = &global.fast_io;
 
-	/* Pas de DriverUnload : un systeme de fichiers reste charge. */
+	/* No DriverUnload: a filesystem stays loaded. */
 	global.device->Flags &= ~DO_DEVICE_INITIALIZING;
 	IoRegisterShutdownNotification(global.device);
 	IoRegisterFileSystem(global.device);

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Inclus de force, apres win_compat.h, dans tout le code de libxfs et de
- * Linux lie au coeur du driver. Une seule fonction s'y execute a la fois :
- * les verrous ne servent plus. exit() doit rendre la main a l'appelant.
+ * Force-included, after win_compat.h, in all the libxfs and Linux code linked to the core of
+ * the driver. Only one function runs at a time: the locks are not needed. exit() must return
+ * control to the caller.
  */
 #ifndef OPENXFS_CORE_COMPAT_H
 #define OPENXFS_CORE_COMPAT_H

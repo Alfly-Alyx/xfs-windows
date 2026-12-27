@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Equivalent Windows de libfrog/linux.c de xfsprogs. */
+/* Windows equivalent of libfrog/linux.c of xfsprogs. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <errno.h>
@@ -15,7 +15,7 @@ extern char *progname;
 int platform_check_ismounted(char *path, char *block, void *s, int verbose)
 {
 	(void)path; (void)block; (void)s; (void)verbose;
-	return 0;	/* fichier image : jamais monte par Windows */
+	return 0;	/* image file: never mounted by Windows */
 }
 
 int platform_check_iswritable(char *path, char *block, void *s)
@@ -65,7 +65,7 @@ int platform_nproc(void)
 	return n ? (int)n : 1;
 }
 
-unsigned long platform_physmem(void)		/* en kilo-octets */
+unsigned long platform_physmem(void)		/* in kilobytes */
 {
 	MEMORYSTATUSEX ms = { .dwLength = sizeof(ms) };
 	uint64_t kb;
@@ -78,7 +78,7 @@ unsigned long platform_physmem(void)		/* en kilo-octets */
 	return kb > 0x3fffffff ? 0x3fffffff : (unsigned long)kb; /* long = 32 bits */
 }
 
-/* Pas de /etc/projects sous Windows. */
+/* No /etc/projects on Windows. */
 struct fs_project *getprnam(const char *name)
 {
 	(void)name;

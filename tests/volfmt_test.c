@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Appelle une DLL VolFormat comme VolFormat.exe : chargement, thread separe,
- * dechargement. Le code de sortie est le code d'erreur Win32 de FormatVolume.
+ * Calls a VolFormat DLL as VolFormat.exe does: load, separate thread, unload. The exit code
+ * is the Win32 error code of FormatVolume.
  *
- * volfmt_test dll image etiquette bloc drapeaux [annuler a %, -1 des le debut] [repetitions]
+ * volfmt_test dll image label block flags [cancel at %, -1 from the start] [repetitions]
  */
 #include <stdio.h>
 #include <stdlib.h>

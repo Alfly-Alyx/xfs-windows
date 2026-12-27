@@ -1,17 +1,17 @@
-# Essais proprement dits, sous Driver Verifier. Resultats dans C:\t\out.
+# The tests themselves, under Driver Verifier. Results in C:\t\out.
 . C:\t\note.ps1
 New-Item -ItemType Directory -Force C:\t\out | Out-Null
 trap { Note "ECHEC $_"; continue }
 function Verdict($ok, $what) { if ($ok) { Note "OK $what" } else { Note "ECHEC $what" } }
-# Une commande qui se bloque ne doit pas arreter tout l'essai.
+# A command that hangs must not stop the whole test.
 function Run($what, $sec, $exe, $arg, $to) {
   $a = @{ FilePath = $exe; ArgumentList = $arg; PassThru = $true; WindowStyle = 'Hidden' }; if ($to) { $a.RedirectStandardOutput = $to }
   $p = Start-Process @a; $null = $p.Handle
   if (!$p.WaitForExit($sec * 1000)) { Note "ECHEC $what : bloque apres $sec s"; return -1 }; return $p.ExitCode }
 function Disque($s) { Get-Disk | ? { $_.SerialNumber -and $_.SerialNumber.Trim().Trim('.') -like "*$s*" } | select -First 1 }
-function Lettre($nom) {   # attend que Windows ou le driver donne une lettre
+function Lettre($nom) {   # waits until Windows or the driver gives a letter
   foreach ($i in 1..40) { foreach ($d in [IO.DriveInfo]::GetDrives()) { try { if ($d.IsReady -and $d.VolumeLabel -eq $nom) { return $d.Name.Substring(0, 1) } } catch {} }; Start-Sleep 1 } }
-function Etat($n) {       # pourquoi un volume n'est pas monte
+function Etat($n) {       # why a volume is not mounted
   $q = Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue
   foreach ($v in $q) {
     Note "  partition $($v.PartitionNumber) type [$($v.Type)] $($v.MbrType) $($v.GptType) lettre [$($v.DriveLetter)] chemins $($v.AccessPaths -join ' ')"
@@ -41,7 +41,7 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
   Note "$n : $((New-Object IO.DriveInfo $x).DriveFormat)"
   $r = Run $n 900 C:\t\win_tree.exe "${x}:" "C:\t\out\$n.txt"; Note "$n : code $r"
   if ($n -eq 'ARBRE') {
-    # quatre lectures en meme temps
+    # four readers at the same time
     $p = 1..4 | % { $q = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput "C:\t\p$_.txt"; $null = $q.Handle; $q }
     foreach ($q in $p) { if (!$q.WaitForExit(900000)) { Note 'ECHEC lectures simultanees : bloque' } }
     $h = 1..4 | % { (Get-FileHash "C:\t\p$_.txt").Hash } | select -Unique
@@ -50,7 +50,7 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
     Note "fsutil : $((fsutil fsinfo volumeinfo "${x}:") -join ' ; ')"
     Note "chkdsk : $((cmd /c "echo n| chkdsk ${x}:" 2>&1) -join ' ; ')"
   }
-  # retrait avec un fichier ouvert, puis retour
+  # removal with an open file, then return
   if ($n -eq 'SECTEUR4K') {
     $f = [IO.File]::OpenRead("${x}:\gros"); $null = $f.ReadByte()
     try { Set-Disk $k.Number -IsOffline $true } catch { Note "hors ligne : $_" }
@@ -62,7 +62,7 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
 
 . C:\t\ecrire.ps1
 
-# cle USB : lecture complete, puis arrachage pendant une lecture, plusieurs fois
+# USB key: read completely, then unplugged during a read, several times
 foreach ($tour in 1..4) {
   Note 'HOTE brancher'
   foreach ($i in 1..30) { Start-Sleep 1; $k = Get-Disk | ? BusType -eq 'USB'; if ($k) { break } }
@@ -71,7 +71,7 @@ foreach ($tour in 1..4) {
   $x = Lettre 'USB'; Verdict $x "cle USB montee toute seule, lettre $x (tour $tour)"; if (!$x) { Etat $k.Number; break }
   if ($tour -eq 1) { $r = Run 'USB' 600 C:\t\win_tree.exe "${x}:" C:\t\out\USB.txt; Note "USB : code $r" }
   $p = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\t\u.txt; $null = $p.Handle
-  # ce qui est enregistre (vidage) doit survivre a l'arrachage pendant d'autres ecritures
+  # what is saved (flushed) must survive being unplugged during other writes
   if ($tour -gt 1) { Verdict (Test-Path "${x}:\garde$($tour - 1)") "cle USB : fichier du tour precedent" }
   $b = New-Object byte[] 3000000; (New-Object Random $tour).NextBytes($b)
   $f = [IO.File]::Create("${x}:\garde$tour"); $f.Write($b, 0, $b.Length); $f.Flush($true); $f.Close()
@@ -86,6 +86,6 @@ foreach ($tour in 1..4) {
 }
 Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujours'
 Note "$((verifier /query | Select-String 'openxfs|Alloc|Fault') -join ' ; ')"
-# disque interne : meme lettre apres un redemarrage, sans rien faire
+# internal disk: same letter after a restart, without doing anything
 Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
 Restart-Computer -Force

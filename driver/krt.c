@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Le peu de bibliotheque C dont le coeur a besoin, dans le noyau Windows.
- * Le coeur s'execute sous un verrou global : une seule variable errno suffit.
+ * The little C library the core needs, in the Windows kernel. The core runs under a global
+ * lock: a single errno variable is enough.
  */
 #include <ntifs.h>
 #include <stdarg.h>
@@ -13,7 +13,7 @@ NTKERNELAPI VOID NTAPI KeQuerySystemTimePrecise(PLARGE_INTEGER time);
 
 struct block {
 	size_t	size;
-	size_t	pad;		/* alignement sur 16 octets */
+	size_t	pad;		/* aligned to 16 bytes */
 };
 
 void *malloc(size_t size)
@@ -22,7 +22,7 @@ void *malloc(size_t size)
 
 	if (size > MAXULONG)
 		return NULL;
-	/* Non pagine : le coeur est appele pendant des lectures de pages. */
+	/* Nonpaged: the core is called during paging reads. */
 	b = ExAllocatePoolWithTag(NonPagedPoolNx, size + sizeof(*b), TAG_CORE);
 	if (!b)
 		return NULL;
@@ -65,7 +65,7 @@ static int	last_errno;
 static int *errno_location(void) { return &last_errno; }
 int *(*__imp__errno)(void) = errno_location;
 
-/* Messages de libxfs : visibles avec un debogueur ou DebugView. */
+/* Messages of libxfs: visible with a debugger or DebugView. */
 static FILE *no_file(unsigned int i) { UNREFERENCED_PARAMETER(i); return NULL; }
 FILE *(*__imp___acrt_iob_func)(unsigned int) = no_file;
 
@@ -96,8 +96,8 @@ int __mingw_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 int fputc(int c, FILE *f) { UNREFERENCED_PARAMETER(f); return c; }
 
 /*
- * Cites par des fonctions de libxfs que le coeur n'appelle pas (outils en ligne
- * de commande, journal vide) : l'editeur de liens les demande quand meme.
+ * Referenced by libxfs functions that the core does not call (command line tools, empty
+ * journal): the linker asks for them all the same.
  */
 int	__mingw_initcharmax;
 size_t fwrite(const void *p, size_t size, size_t n, FILE *f)
@@ -118,7 +118,7 @@ long long lseek64(int fd, long long off, int whence)
 	UNREFERENCED_PARAMETER(fd); UNREFERENCED_PARAMETER(off); UNREFERENCED_PARAMETER(whence);
 	return -1;
 }
-static LONGLONG unix_time(LONGLONG *rest)	/* secondes ; rest : 100 ns */
+static LONGLONG unix_time(LONGLONG *rest)	/* seconds; rest: 100 ns */
 {
 	LARGE_INTEGER	now;
 
@@ -141,7 +141,7 @@ char *asctime(const void *t) { UNREFERENCED_PARAMETER(t); return ""; }
 
 int mingw_gettimeofday(void *tv, void *tz)
 {
-	LONG		*out = tv;		/* struct timeval de Windows */
+	LONG		*out = tv;		/* struct timeval of Windows */
 	LONGLONG	rest;
 
 	UNREFERENCED_PARAMETER(tz);
@@ -152,5 +152,5 @@ int mingw_gettimeofday(void *tv, void *tz)
 
 char *strerror(int e) { UNREFERENCED_PARAMETER(e); return "erreur"; }
 
-/* Sonde de pile des grandes fonctions ; la pile du noyau est toujours presente. */
+/* Stack probe of large functions; the kernel stack is always present. */
 __asm__(".globl ___chkstk_ms\n___chkstk_ms:\n\tret\n");

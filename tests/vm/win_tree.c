@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * win_tree.exe X: [limite] : decrit un volume avec l'API de Windows, au meme
- * format que tests/fsd_tree.py. Les fichiers sont lus tour a tour par le cache,
- * sans cache et par une projection en memoire.
+ * win_tree.exe X: [limite]: describes a volume with the Windows API, in the same format as
+ * tests/fsd_tree.py. Files are read in turn through the cache, without cache and through a
+ * memory mapping.
  */
 #include <windows.h>
 #include <winioctl.h>

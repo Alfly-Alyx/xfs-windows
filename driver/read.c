@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Lecture. */
+/* Reading. */
 #include "fsd.h"
 
 #define MAX_TRANSFER	(1U << 20)
@@ -20,7 +20,7 @@ read_blocks(struct fcb *fcb, PIRP irp, PUCHAR to, ULONGLONG off, ULONG want, ULO
 
 	while (at < want) {
 		e = find_extent(fcb, off + at);
-		/* un trou, ou des blocs pas encore choisis */
+		/* a hole, or blocks that are not chosen yet */
 		run = e ? min(e->off + e->len - (off + at), want - at) : want - at;
 		if (!e || e->disk < 0) {
 			RtlZeroMemory(to + at, (SIZE_T)run);
@@ -67,7 +67,7 @@ read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done
 	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
 	status = read_blocks(fcb, irp, to, off, want, len);
 	ExReleaseResourceLite(&fcb->map_lock);
-	/* apres la fin du fichier : ne pas montrer le reste du bloc */
+	/* after the end of the file: do not show the rest of the block */
 	RtlZeroMemory(to + want, len - want);
 	if (NT_SUCCESS(status))
 		*done = want;
@@ -166,7 +166,7 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (fcb->kind != FCB_FILE || off.QuadPart >= fcb->header.FileSize.QuadPart)
 		return STATUS_END_OF_FILE;
 	if (!fcb->mapped)
-		return STATUS_ACCESS_DENIED;	/* jamais ouvert en lecture */
+		return STATUS_ACCESS_DENIED;	/* never opened for reading */
 	if (!paging && !FsRtlCheckLockForReadAccess(fcb->lock, irp))
 		return STATUS_FILE_LOCK_CONFLICT;
 
@@ -174,7 +174,7 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		if ((off.QuadPart | len) & (vcb->sector - 1))
 			return STATUS_INVALID_PARAMETER;
 		if (!paging && fcb->section.DataSectionObject) {
-			/* le cache peut etre plus recent que le disque */
+			/* the cache may be more recent than the disk */
 			IO_STATUS_BLOCK	ios;
 
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
@@ -202,15 +202,15 @@ fsd_lock(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 
 	if (dev == global.device || !(fcb = FCB(file)) || fcb->kind != FCB_FILE)
 		return STATUS_INVALID_PARAMETER;
-	/* FastIoRead doit desormais laisser fsd_read verifier les verrous */
+	/* FastIoRead must now let fsd_read check the locks */
 	fcb->header.IsFastIoPossible = fcb->vcb->flags & VCB_DISMOUNTED ?
 			FastIoIsNotPossible : FastIoIsQuestionable;
 	*sent = TRUE;
-	status = FsRtlProcessFileLock(fcb->lock, irp, NULL);	/* termine l'IRP */
+	status = FsRtlProcessFileLock(fcb->lock, irp, NULL);	/* completes the IRP */
 	return status;
 }
 
-/* --- FastIo et gestionnaire de cache --- */
+/* --- FastIo and cache manager --- */
 
 BOOLEAN NTAPI
 fast_check(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, BOOLEAN wait, ULONG key,

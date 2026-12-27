@@ -1,4 +1,4 @@
-# Premier demarrage : autoriser la signature d'essai, surveiller openxfs.sys, redemarrer.
+# First start: allow the test signature, watch openxfs.sys, restart.
 . C:\t\note.ps1
 Note "premiere session, $([Environment]::OSVersion.VersionString)"
 Note "$(bcdedit /set testsigning on)"

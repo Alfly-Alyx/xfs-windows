@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* uxfs_test.exe dll volume [f] [v] [x] : appelle ChkdskEx comme un module chkdsk. */
+/* uxfs_test.exe dll volume [f] [v] [x]: calls ChkdskEx like a chkdsk module. */
 #include <stdio.h>
 #include <windows.h>
 #include "../win/chkdsk/uxfs.h"

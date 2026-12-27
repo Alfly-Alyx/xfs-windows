@@ -1,4 +1,4 @@
-; Absent de la bibliotheque de MinGW
+; Missing in the MinGW library
 LIBRARY ntoskrnl.exe
 EXPORTS
 KeQuerySystemTimePrecise

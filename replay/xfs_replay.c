@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * xfs_replay : rejoue le journal d'une image XFS qui n'a pas ete demontee,
- * comme Linux le fait au montage.
+ * xfs_replay: replays the journal of an XFS image that was not unmounted, as Linux does when
+ * mounting.
  */
 #include "xfs_log_recover.h"
 #include <fcntl.h>
@@ -14,11 +14,11 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-"Utilisation : xfs_replay [-n] image\n"
-"  -n  indiquer seulement si le journal doit etre rejoue\n"
-"Fichiers image seulement. Faire une copie de l'image avant le rejeu.\n"
-"Code de retour : 0 journal propre ou rejoue, 1 erreur,\n"
-"                 2 journal a rejouer (avec -n).\n");
+"Usage: xfs_replay [-n] image\n"
+"  -n  only tell whether the journal must be replayed\n"
+"Image files only. Make a copy of the image before the replay.\n"
+"Exit code: 0 journal clean or replayed, 1 error,\n"
+"           2 journal to be replayed (with -n).\n");
 	exit(1);
 }
 
@@ -33,7 +33,7 @@ replay_assert_failed(
 	exit(1);
 }
 
-/* Lire et verifier le superbloc, puis refuser ce que l'outil ne sait pas faire. */
+/* Read and check the superblock, then refuse what the tool can't do. */
 static int
 read_super(
 	struct xfs_sb		*sb)
@@ -45,12 +45,12 @@ read_super(
 
 	if (!buf || pread(xi.data.fd, buf, XFS_MAX_SECTORSIZE, 0) !=
 			XFS_MAX_SECTORSIZE) {
-		fprintf(stderr, "%s: lecture du superbloc impossible\n",
+		fprintf(stderr, "%s: can't read the superblock\n",
 				progname);
 		goto bad;
 	}
 	if (dsb->sb_magicnum != cpu_to_be32(XFS_SB_MAGIC)) {
-		fprintf(stderr, "%s: ce n'est pas une image XFS\n", progname);
+		fprintf(stderr, "%s: this is not an XFS image\n", progname);
 		goto bad;
 	}
 	libxfs_sb_from_disk(sb, dsb);
@@ -61,13 +61,13 @@ read_super(
 	else if (sectsize < XFS_MIN_SECTORSIZE ||
 		 sectsize > XFS_MAX_SECTORSIZE ||
 		 !libxfs_verify_cksum(buf, sectsize, XFS_SB_CRC_OFF))
-		why = "superbloc abime, lancer xfs_repair";
+		why = "damaged superblock, run xfs_repair";
 	else if (sb->sb_inprogress)
 		why = "formatage inacheve";
 	else
 		why = replay_unsupported(sb);
 	if (why) {
-		fprintf(stderr, "%s: non pris en charge : %s\n", progname, why);
+		fprintf(stderr, "%s: not supported: %s\n", progname, why);
 		goto bad;
 	}
 	free(buf);
@@ -90,10 +90,10 @@ mount_image(
 	if (!libxfs_mount(mp, &sb, &xi, 0))
 		return NULL;
 
-	/* Verification complete du superbloc par libxfs. */
+	/* Full verification of the superblock by libxfs. */
 	if (libxfs_buf_read(mp->m_ddev_targp, XFS_SB_DADDR,
 			XFS_FSS_TO_BB(mp, 1), 0, &bp, &xfs_sb_buf_ops)) {
-		fprintf(stderr, "%s: superbloc invalide\n", progname);
+		fprintf(stderr, "%s: invalid superblock\n", progname);
 		return NULL;
 	}
 	libxfs_buf_relse(bp);
@@ -112,8 +112,8 @@ die(
 }
 
 /*
- * Tout est rejoue sur le disque. Le superbloc est ecrit, puis le journal vide
- * en dernier : tant qu'il ne l'est pas, le volume reste marque « a rejouer ».
+ * Everything is replayed on the disk. The superblock is written, then the empty journal
+ * last: until then, the volume stays marked "to be replayed".
  */
 static int
 finish(
@@ -136,14 +136,14 @@ finish(
 			&mp->m_sb.sb_uuid, xfs_has_logv2(mp) ? 2 : 1,
 			mp->m_sb.sb_logsunit, XLOG_FMT, cycle, true);
 	if (error)
-		return die("vidage du journal", error);
+		return die("emptying the journal", error);
 	error = libxfs_umount(mp);
 	if (error)
-		return die("ecriture du journal", error);
+		return die("writing the journal", error);
 
-	printf("Journal rejoue. Operations inachevees terminees : %u "
-	       "(liberation %u, rmap %u, references %u, blocs %u). "
-	       "Fichiers supprimes liberes : %u.\n",
+	printf("Journal replayed. Unfinished operations completed: %u "
+	       "(freeing %u, rmap %u, references %u, blocks %u). "
+	       "Deleted files freed: %u.\n",
 	       nr.free + nr.rmap + nr.refcount + nr.bmap,
 	       nr.free, nr.rmap, nr.refcount, nr.bmap, nr_unlinked);
 	return 0;
@@ -177,7 +177,7 @@ main(
 	xi.data.isfile = 1;
 	xi.flags = check_only ? LIBXFS_ISREADONLY : LIBXFS_EXCLUSIVELY;
 	if (!libxfs_init(&xi)) {
-		fprintf(stderr, "%s: ouverture impossible : %s\n", progname,
+		fprintf(stderr, "%s: can't open: %s\n", progname,
 				argv[optind]);
 		return 1;
 	}
@@ -185,23 +185,23 @@ main(
 	if (!mp)
 		return 1;
 
-	/* Premier passage sans rien ecrire : l'image propre reste intacte. */
+	/* First pass without writing anything: a clean image stays intact. */
 	replay_init_log(&log, mp);
 	error = xlog_replay_locate(&log, &head_blk, &tail_blk);
 	if (error)
-		return die("journal illisible", error);
+		return die("unreadable journal", error);
 	if (head_blk == tail_blk) {
-		printf("Journal propre : rien a rejouer.\n");
+		printf("Clean journal: nothing to replay.\n");
 		return 0;
 	}
 	if (XFS_LSN_CMP(mp->m_sb.sb_lsn,
 			replay_lsn(log.l_curr_cycle, log.l_curr_block)) > 0) {
 		fprintf(stderr,
-"%s: superbloc plus recent que le journal, lancer xfs_repair\n", progname);
+"%s: superblock newer than the journal, run xfs_repair\n", progname);
 		return 1;
 	}
 	if (check_only) {
-		printf("Journal a rejouer : blocs %lld a %lld.\n",
+		printf("Journal to be replayed: blocks %lld to %lld.\n",
 				(long long)tail_blk, (long long)head_blk);
 		return 2;
 	}
@@ -212,15 +212,15 @@ main(
 	if (!error)
 		error = xlog_replay_items(&log, head_blk, tail_blk);
 	if (error)
-		return die("rejeu du journal", error);
+		return die("replaying the journal", error);
 	cycle = log.l_curr_cycle + 1;
 	INIT_LIST_HEAD(&intents);
 	list_splice_init(&log.l_intents, &intents);
 
-	/* Le journal a pu modifier le superbloc : tout relire. */
+	/* The journal may have changed the superblock: read everything again. */
 	error = libxfs_umount(mp);
 	if (error)
-		return die("ecriture des metadonnees", error);
+		return die("writing the metadata", error);
 	mp = mount_image(&mount);
 	if (!mp)
 		return 1;

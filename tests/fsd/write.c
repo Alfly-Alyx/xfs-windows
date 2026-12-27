@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * fsd_test.exe openxfs.sys image ecrire operations trace [secteur] [externe]
+ * fsd_test.exe openxfs.sys image ecrire operations trace [sector] [externe]
  *
- * Execute les operations de tests/fsd_write.py avec les requetes qu'enverrait
- * Windows. Entre elles, le cache ecrit une partie de ses pages quand il veut.
+ * Runs the operations of tests/fsd_write.py with the requests Windows would send. Between
+ * them, the cache writes some of its pages whenever it wants.
  */
 #include "test.h"
 #include "../../driver/openxfs_ioctl.h"
 
-#define ANY	7		/* tous les partages */
+#define ANY	7		/* all kinds of sharing */
 
 static UCHAR	data[4 << 20];
 static ULONG	line, moves;
 
-/* Contenu : l'octet o du fichier vaut (graine + o / 509) & 255. */
+/* Content: byte o of the file is (seed + o / 509) & 255. */
 static void fill(ULONGLONG off, ULONG len, ULONG seed)
 {
 	ULONG	i;
@@ -101,7 +101,7 @@ static NTSTATUS set_reparse(struct open *o, PVOID buf, ULONG len, ULONG code)
 	return s;
 }
 
-/* « a/b » devient « \a\b » */
+/* "a/b" becomes "\a\b" */
 static WCHAR *widen(const char *path, WCHAR *out)
 {
 	WCHAR	*w = out;
@@ -130,7 +130,7 @@ static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, i
 	BOOLEAN		same;
 	const char	*a = strrchr(from, '/'), *b = strrchr(to, '/');
 
-	/* dans le meme dossier, Windows ne donne que le nouveau nom */
+	/* in the same directory, Windows only gives the new name */
 	same = (a ? a - from : 0) == (b ? b - to : 0) && !memcmp(from, to, a ? a - from : 0);
 	s = open_as(&o, from, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
 	if (!NT_SUCCESS(s))
@@ -156,7 +156,7 @@ static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, i
 	return s;
 }
 
-/* mode : d (demande), c (a la fermeture), h (une autre poignee reste ouverte) */
+/* mode: d (request), c (on close), h (another handle stays open) */
 static NTSTATUS delete_file(const char *path, char mode)
 {
 	FILE_DISPOSITION_INFORMATION	d = { TRUE };
@@ -184,7 +184,7 @@ static NTSTATUS delete_file(const char *path, char mode)
 	return s;
 }
 
-/* kind : f ou d (lien vers un fichier, un dossier), j (jonction) */
+/* kind: f or d (link to a file, a directory), j (junction) */
 static NTSTATUS make_link(const char *target, const char *path, char kind)
 {
 	static union { REPARSE_DATA_BUFFER r; UCHAR room[17000]; } u, back;
@@ -217,7 +217,7 @@ static NTSTATUS make_link(const char *target, const char *path, char kind)
 	if (!NT_SUCCESS(s))
 		return s;
 	s = set_reparse(&o, &u, 8 + u.r.ReparseDataLength, FSCTL_SET_REPARSE_POINT);
-	if (NT_SUCCESS(s) && rnd(2)) {		/* relu par la meme poignee, ou une autre */
+	if (NT_SUCCESS(s) && rnd(2)) {		/* read back through the same handle, or another one */
 		close(&o);
 		s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
 	}
@@ -229,7 +229,7 @@ static NTSTATUS make_link(const char *target, const char *path, char kind)
 		      !(t.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == (kind == 'f'), "attributs du lien");
 		memset(&back, 0, sizeof(back));
 		s = fsctl(&o, FSCTL_GET_REPARSE_POINT, &back, sizeof(back), &got);
-		if (kind != 'j' && !absolute) {		/* « ./ » et « // » sont simplifies */
+		if (kind != 'j' && !absolute) {		/* "./" and "//" are simplified */
 			check(NT_SUCCESS(s) && back.r.ReparseTag == u.r.ReparseTag, "lien relu");
 		} else {
 			check(NT_SUCCESS(s) && got == 8u + u.r.ReparseDataLength && !memcmp(&back, &u, got),
@@ -296,7 +296,7 @@ static NTSTATUS trim_volume(ULONGLONG min)
 	return s;
 }
 
-/* Deplacer une partie d'un fichier vers une place libre, comme un defragmenteur. */
+/* Move a part of a file to a free place, like a defragmenter. */
 static NTSTATUS move_some(const char *path)
 {
 	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
@@ -347,7 +347,7 @@ static NTSTATUS move_some(const char *path)
 			i = vcn - a.p.StartingVcn.QuadPart;
 			check(i >= 0 && a.p.Extents[0].Lcn.QuadPart + i == best_at, "partie deplacee");
 		} else if (a.p.Extents[i].Lcn.QuadPart == -1 || s == STATUS_NOT_SUPPORTED) {
-			s = STATUS_SUCCESS;	/* trou, ou blocs partages : refuse */
+			s = STATUS_SUCCESS;	/* hole, or shared blocks: refused */
 		}
 	}
 	close(&o);
@@ -376,7 +376,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			return s;
 		if (mode == 't')
 			o.file.Flags |= FO_WRITE_THROUGH;
-		while (len && NT_SUCCESS(s)) {		/* en plusieurs fois */
+		while (len && NT_SUCCESS(s)) {		/* in several times */
 			ULONG	n = (ULONG)min(len, sizeof(data));
 
 			if (n > 70000 && rnd(2))
@@ -417,7 +417,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = rename_link(a, b, FALSE, FileLinkInformation);
 	} else if (!strcmp(op, "symlink") && sscanf(text, "%*s %*s %*s %c", &mode) == 1) {
 		s = make_link(a, b, mode);
-	} else if (!strcmp(op, "unlink")) {		/* un lien redevient un dossier vide */
+	} else if (!strcmp(op, "unlink")) {		/* a link becomes an empty directory again */
 		static union { REPARSE_DATA_BUFFER r; UCHAR room[64]; } u;
 		FILE_ATTRIBUTE_TAG_INFORMATION	t;
 		ULONG	got;
@@ -433,7 +433,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		FILE_BASIC_INFORMATION	i = { .FileAttributes = seed };
 		ULONG	got;
 
-		/* 2001-01-01, plus tant de secondes */
+		/* 2001-01-01, plus that many seconds */
 		i.LastWriteTime.QuadPart = 126227808000000000LL + line * 10000000LL + 1234500;
 		s = open_as(&o, a, FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0);
 		if (NT_SUCCESS(s)) {
@@ -456,7 +456,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			s = flush(&o);
 			close(&o);
 		}
-	} else if (!strcmp(op, "commit")) {		/* le volume entier */
+	} else if (!strcmp(op, "commit")) {		/* the whole volume */
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (NT_SUCCESS(s)) {
 			s = flush(&o);
@@ -473,17 +473,17 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = move_some(a);
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
-	} else if (!strcmp(op, "have")) {		/* deja la */
+	} else if (!strcmp(op, "have")) {		/* already there */
 		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "hash")) {
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "remount")) {
 		s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
-		host_thread_run();		/* fermetures remises a plus tard */
+		host_thread_run();		/* closes put off for later */
 		check_clean("ejection");
 		if (NT_SUCCESS(s))
 			s = mount();
-	} else if (!strcmp(op, "lock")) {		/* verrouiller, puis rendre le volume */
+	} else if (!strcmp(op, "lock")) {		/* lock, then unlock the volume */
 		ULONG	got;
 
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
@@ -492,7 +492,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			if (NT_SUCCESS(s))
 				s = fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, &got);
 			close(&o);
-			/* des fichiers encore tenus par le cache : volume a remonter */
+			/* files still held by the cache: volume to be mounted again */
 			if (NT_SUCCESS(s) && !(disk.dev.Vpb->Flags & VPB_MOUNTED)) {
 				host_thread_run();
 				s = mount();
@@ -522,7 +522,7 @@ void write_test(const char *ops)
 	static char	op[20], a[5000], b[5000];
 	char		*text;
 	NTSTATUS	s;
-	BOOLEAN		full = FALSE;		/* le disque a deja ete plein */
+	BOOLEAN		full = FALSE;		/* the disk has already been full */
 
 	host_thread_run();
 	while ((text = host_line(ops))) {

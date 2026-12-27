@@ -2,9 +2,9 @@
 /*
  * journal_write.exe image operations trace
  *
- * Execute les operations (tests/journal_cut.py) avec core/ sur une image, et
- * garde la suite exacte des ecritures et des vidages demandes au disque.
- * Sans operations : monte, rejoue le journal sur l'image et demonte.
+ * Runs the operations (tests/journal_cut.py) with core/ on an image, and records the exact
+ * sequence of the writes and flushes requested from the disk. Without operations: mounts,
+ * replays the journal on the image and unmounts.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -62,7 +62,7 @@ static void die(const char *what, int line, int error)
 	ExitProcess(1);
 }
 
-/* Dossier qui contient path, et le dernier nom. */
+/* Directory that contains path, and the last name. */
 static struct xc_inode *parent(const char *path, const char **name, int line)
 {
 	struct xc_inode	*dir, *next;
@@ -101,7 +101,7 @@ static struct xc_inode *get(const char *path, int line)
 
 static uint8_t	data[1 << 20];
 
-/* Contenu : l'octet o du fichier vaut (graine + o / 509) & 255. */
+/* Content: byte o of the file is (seed + o / 509) & 255. */
 static int write_range(struct xc_inode *ip, uint64_t off, uint64_t len, unsigned int seed)
 {
 	uint64_t	end = off + len, whole, n, i;

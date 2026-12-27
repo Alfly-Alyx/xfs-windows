@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Cote Windows ordinaire du banc d'essai : fichiers, memoire, chargement du .sys. */
+/* Ordinary Windows side of the test bench: files, memory, loading of the .sys. */
 #include <windows.h>
 #include <bcrypt.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include "host.h"
 
-#define STACK	0x11800		/* pile agrandie : KERNEL_LARGE_STACK_SIZE - 2 Kio */
+#define STACK	0x11800		/* expanded stack: KERNEL_LARGE_STACK_SIZE - 2 KiB */
 
 static HANDLE	image;
 static int	writable;
 static FILE	*trace, *lines;
 
 /*
- * Chaque bloc finit contre une page interdite : tout debordement arrete l'essai.
- * Les petits blocs passent par un tas, avec une marque a la fin (voir ntos.c).
+ * Each block ends against a forbidden page: any overflow stops the test. Small blocks go
+ * through a heap, with a mark at the end (see ntos.c).
  */
 void *host_alloc(size_t size)
 {
@@ -91,8 +91,8 @@ struct scopes {
 };
 
 /*
- * Celui de wine 9 ne transmet pas le code de l'exception au bloc __except ;
- * Windows le passe dans RAX.
+ * The one of wine 9 does not pass the exception code to the __except block; Windows passes
+ * it in RAX.
  */
 static EXCEPTION_DISPOSITION seh_handler(PEXCEPTION_RECORD rec, PVOID frame, PCONTEXT ctx,
 					 PDISPATCHER_CONTEXT d)
@@ -188,7 +188,7 @@ void *host_load_driver(const char *path)
 	return base + nt->OptionalHeader.AddressOfEntryPoint;
 }
 
-/* Une vraie pile de la taille de celle du noyau, pour mesurer ce qui en sert. */
+/* A real stack of the size of the kernel one, to measure how much of it is used. */
 static void	*main_fiber, *kernel_fiber, *thread_fiber, *caller;
 static void	(*job_fn)(void *);
 static void	*job_arg;
@@ -213,7 +213,7 @@ void host_on_kernel_stack(void (*fn)(void *), void *arg)
 	if (!kernel_fiber) {
 		kernel_fiber = CreateFiberEx(0x40000, 0x40000, 0, kernel_loop, NULL);
 	}
-	if (GetCurrentFiber() == kernel_fiber) {	/* deja dessus */
+	if (GetCurrentFiber() == kernel_fiber) {	/* already on it */
 		fn(arg);
 		return;
 	}
@@ -222,7 +222,7 @@ void host_on_kernel_stack(void (*fn)(void *), void *arg)
 	caller = GetCurrentFiber();
 	SwitchToFiber(kernel_fiber);
 	(void)here;
-	/* haut de la pile dans le contexte de la fibre : champ StackBase */
+	/* top of the stack in the context of the fiber: StackBase field */
 	{
 		BYTE	*top = ((BYTE **)kernel_fiber)[2];
 		MEMORY_BASIC_INFORMATION mbi;

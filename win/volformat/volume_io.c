@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Acces de mkfs.xfs au volume fourni par VolFormat. Remplace win_image.c dans
- * xfsfmt.dll : la DLL ne peut ouvrir que ce volume, aucun autre fichier.
+ * Access of mkfs.xfs to the volume given by VolFormat. Replaces win_image.c in xfsfmt.dll:
+ * the DLL can only open this volume, no other file.
  *
- * Ordre des ecritures :
- *  1. mkfs verifie tous ses parametres sans rien ecrire ;
- *  2. sa premiere ecriture efface les anciennes signatures aux deux bouts du
- *     volume (et le reste du volume sans VOLFMT_QUICK) ;
- *  3. le secteur 0, qui contient le superbloc, reste en memoire jusqu'a ce que
- *     tout le reste soit sur le disque. Un formatage interrompu ne ressemble
- *     donc jamais a un volume XFS.
+ * Order of the writes:
+ *  1. mkfs checks all its parameters without writing anything;
+ *  2. its first write erases the old signatures at both ends of the volume (and the rest of
+ *  the volume without VOLFMT_QUICK);
+ *  3. sector 0, which holds the superblock, stays in memory until all the rest is on the
+ *  disk. An interrupted format thus never looks like an XFS volume.
  */
 #include <errno.h>
 #include <setjmp.h>
@@ -21,19 +20,19 @@
 #include "volume_io.h"
 #include "../include/win_file.h"
 
-#define VOL_FD		0x584653	/* pas un descripteur du CRT */
+#define VOL_FD		0x584653	/* not a descriptor of the CRT */
 #define CHUNK		(1024 * 1024)
-#define SB_INPROGRESS	126		/* position de sb_inprogress */
+#define SB_INPROGRESS	126		/* position of sb_inprogress */
 
 int mkfs_main(int argc, char **argv);
 
 static const VOLFMT_REQUEST *request;
 static VOLUME	*volume;
-static uint64_t	size;			/* multiple de la taille de secteur */
-static uint8_t	*bounce;		/* CHUNK octets, aligne sur une page */
+static uint64_t	size;			/* multiple of the sector size */
+static uint8_t	*bounce;		/* CHUNK bytes, aligned to a page */
 static uint8_t	*sector0;
 static BOOL	writing;
-static uint64_t	position;		/* de lseek et write */
+static uint64_t	position;		/* of lseek and write */
 static uint64_t	written, expected;
 static ULONG	percent_base, percent_shown;
 static jmp_buf	leave;
@@ -47,7 +46,7 @@ static void __attribute__((noreturn)) stop(DWORD error)
 
 void vol_exit(int code)
 {
-	(void)code;	/* mkfs ne sort par exit() que sur une erreur */
+	(void)code;	/* mkfs only leaves through exit() on an error */
 	stop(ERROR_GEN_FAILURE);
 }
 
@@ -57,7 +56,7 @@ static void check(DWORD error)
 		stop(error);
 }
 
-/* 100 est reserve a la fin, quand tout est sur le disque */
+/* 100 is reserved for the end, when everything is on the disk */
 static void progress(uint64_t done, uint64_t total, ULONG from, ULONG to)
 {
 	ULONG p = done >= total ? to :
@@ -108,7 +107,7 @@ static void zero(uint64_t from, uint64_t to, BOOL show)
 
 static void begin_writing(void)
 {
-	/* derniere occasion d'annuler sans rien perdre */
+	/* last chance to cancel without losing anything */
 	progress(0, 1, 0, 0);
 	writing = TRUE;
 	zero(0, CHUNK, FALSE);
@@ -157,8 +156,8 @@ ssize_t win_pwrite(int fd, const void *buf, size_t len, int64_t off)
 		return -1;
 	}
 	/*
-	 * mkfs suit l'ancien superbloc pour effacer ses copies ; si ce volume
-	 * etait plus grand, il s'arrete a la premiere erreur.
+	 * mkfs follows the old superblock to erase its copies; if that volume was larger, it
+	 * stops at the first error.
 	 */
 	if ((uint64_t)off > size || len > size - off) {
 		errno = ENOSPC;
@@ -217,11 +216,11 @@ int win_open(const char *path, int flags, ...)
 
 int vol_close(int fd)
 {
-	(void)fd;	/* VolFormat libere le volume */
+	(void)fd;	/* VolFormat releases the volume */
 	return 0;
 }
 
-/* Vu par mkfs comme un fichier ordinaire de la taille du volume. */
+/* Seen by mkfs as an ordinary file of the size of the volume. */
 int win_fstat(int fd, struct _stat64 *st)
 {
 	if (fd != VOL_FD) {
@@ -255,7 +254,7 @@ int win_fsync(int fd)
 int win_ftruncate(int fd, int64_t len)
 {
 	(void)fd; (void)len;
-	errno = EINVAL;		/* un volume ne change pas de taille */
+	errno = EINVAL;		/* a volume does not change its size */
 	return -1;
 }
 
@@ -275,7 +274,7 @@ DWORD vol_run_mkfs(const VOLFMT_REQUEST *req, VOLUME *vol, int argc,
 	request = req;
 	volume = vol;
 	size = vol->Size - vol->Size % vol->SectorSize;
-	/* l'essentiel d'un formatage rapide est le journal : 64 Mo a 2 Go */
+	/* most of a quick format is the journal: 64 MB to 2 GB */
 	expected = size / 2048;
 	if (expected < 70u << 20)
 		expected = 70u << 20;

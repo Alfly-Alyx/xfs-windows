@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""dump.py minidump openxfs-debug.sys : code d'arret et pile, sans WinDbg."""
+"""dump.py minidump openxfs-debug.sys: stop code and stack, without WinDbg."""
 import struct
 import subprocess
 import sys

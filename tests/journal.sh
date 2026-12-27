@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Rejeu du journal : arrets brutaux provoques sous Linux, puis comparaison du
-# rejeu de xfs_replay.exe (wine) avec celui du noyau Linux.
+# Journal replay: sudden stops caused on Linux, then comparison of the replay
+# of xfs_replay.exe (wine) with the one of the Linux kernel.
 #   WINEPREFIX=/tmp/wine bash tests/journal.sh [cas...]      (root, Linux)
 cd "$(dirname "$0")/.." || exit 1
 R=$PWD
@@ -9,7 +9,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs-journal.XXXXXX")
 export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"
 ok=0; bad=0; linuxbad=0
 
-win() {		# lancer un executable Windows dans un environnement minimal
+win() {		# run a Windows executable in a minimal environment
 	env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 WINEDEBUG=-all \
 		XDG_RUNTIME_DIR="$T" WINEPREFIX="$WINEPREFIX" \
 		WINELOADER=/usr/lib/wine/wine64 /usr/lib/wine/wine64 "$@"
@@ -21,7 +21,7 @@ result() {	# result 0|1 texte
 	else bad=$((bad+1)); echo "ECHEC $2"; fi
 }
 
-# crash IMAGE GRAINE TAILLE DUREE PROCESSUS OPTION_SHUTDOWN options_mkfs...
+# crash IMAGE SEED SIZE DURATION PROCESSES SHUTDOWN_OPTION mkfs_options...
 crash() {
 	local img=$1 seed=$2 size=$3 secs=$4 procs=$5 flag=$6 mnt=$1.mnt i
 	shift 6
@@ -37,19 +37,19 @@ crash() {
 	umount "$mnt"
 }
 
-# Defauts signales par xfs_repair. Un arret pendant l'ecriture d'un attribut
-# etendu laisse par exemple une entree INCOMPLETE, meme apres rejeu par Linux.
+# Defects reported by xfs_repair. A stop while an extended attribute is written
+# leaves for example an INCOMPLETE entry, even after a replay by Linux.
 defects() { grep -vE '^(Phase| +- |No modify|Cannot get host|Repair may fail|the image and)' "$1" |
 	sed 's/ detected at 0x[0-9a-f]*/ detected/; s/^Would format log.*//; s/ is ahead of log.*//' | sort -u; }
 
-tree() {	# tree IMAGE SORTIE
+tree() {	# tree IMAGE OUTPUT
 	mount -o loop "$1" "$1.mnt" && python3 tests/journal_tree.py "$1.mnt" > "$2" 2>> "$T/count"
 	local rc=$?
 	umount "$1.mnt"
 	return $rc
 }
 
-# compare NOM IMAGE : rejouer deux copies, l'une par Linux, l'autre par l'outil
+# compare NAME IMAGE: replay two copies, one with Linux, the other with the tool
 compare() {
 	local name=$1 img=$2 out rc lin=0
 	cp --sparse=always "$img" "$img.lin"; cp --sparse=always "$img" "$img.win"
@@ -60,7 +60,7 @@ compare() {
 		cat "$img.log"; result 1 "$name : detection du journal (code $rc)"; return
 	fi
 	if ! mount -o loop "$img.lin" "$img.lin.mnt" 2>/dev/null; then
-		# La dechirure simulee peut rendre le volume illisible pour tous.
+		# The simulated tear can make the volume unreadable for everyone.
 		cp --sparse=always "$img" "$img.lin"
 		replay "$(wpath "$img.win")" > "$img.log" 2>&1; rc=$?
 		result $((rc != 1)) "$name : refuse par Linux et par l'outil"
@@ -80,19 +80,19 @@ compare() {
 	replay -n "$(wpath "$img.win")" > "$img.log" 2>&1 ||
 		{ cat "$img.log"; result 1 "$name : journal encore plein"; return; }
 
-	# Un premier parcours fait rendre par Linux les blocs reserves au-dela de la
-	# fin des fichiers ; le second compare.
+	# A first pass makes Linux free the blocks reserved beyond the end of the
+	# files; the second one compares.
 	tree "$img.lin" /dev/null; tree "$img.lin" "$img.lin.tree"
 	tree "$img.win" /dev/null; tree "$img.win" "$img.win.tree" || { result 1 "$name : montage par Linux"; return; }
 	if [ $lin = 1 ]; then
 		linuxbad=$((linuxbad+1))
 		name="$name [defauts : Linux $(defects "$img.lin.rep" | wc -l), outil $(defects "$img.win.rep" | wc -l)]"
-		# Linux peut garder des inodes que l'outil a su liberer
+		# Linux can keep inodes that the tool was able to free
 		cmp -s <(defects "$img.lin.rep") <(defects "$img.win.rep") ||
 			sed -i '/^libre/d' "$img.lin.tree" "$img.win.tree"
 	fi
-	# Les arbres d'espace libre peuvent differer de quelques blocs selon l'ordre
-	# des liberations ; xfs_repair a deja verifie que chaque compte est exact.
+	# The free space trees can differ by a few blocks depending on the order in
+	# which they are freed; xfs_repair has already checked that each count is exact.
 	local a b
 	a=$(sed -n 's/^libre \([0-9]*\) .*/\1/p' "$img.lin.tree")
 	b=$(sed -n 's/^libre \([0-9]*\) .*/\1/p' "$img.win.tree")
@@ -104,7 +104,7 @@ compare() {
 		diff "$img.lin.tree" "$img.win.tree" | head -6 | cut -c1-300
 		result 1 "$name : contenu different de Linux"; return
 	fi
-	result 0 "$name : ${out#Journal rejoue. }"
+	result 0 "$name : ${out#Journal replayed. }"
 	rm -f "${img:?}".lin "${img:?}".win
 }
 
@@ -138,10 +138,10 @@ for c in "${cases[@]}"; do
 		{ result 1 "$name : preparation"; continue; }
 	compare "$name" "$img"
 
-	# Derniere ecriture du journal dechiree : la CRC doit l'ecarter.
-	range=$(replay -n "$(wpath "$img")"); head=${range##* a }; head=${head%%.*}
+	# Last journal write torn: the CRC must discard it.
+	range=$(replay -n "$(wpath "$img")"); head=${range##* to }; head=${head%%.*}
 	start=$(xfs_db -r -c "sb 0" -c "convert fsblock $(xfs_db -r -c 'sb 0' -c 'p logstart' "$img" | cut -d' ' -f3) daddr" "$img" | sed 's/.*(\(.*\)).*/\1/')
-	tail=${range#* blocs }; tail=${tail%% a *}
+	tail=${range#* blocks }; tail=${tail%% to *}
 	[ "$name" != journal-tournant ] || result $((tail < head)) "$name : queue $tail apres la tete $head"
 	if [ "$head" -gt 4 ]; then
 		dd if=/dev/urandom of="$img" bs=512 seek=$((start + head - 3)) count=1 conv=notrunc status=none
@@ -149,7 +149,7 @@ for c in "${cases[@]}"; do
 	fi
 	rm -f "${img:?}"
 done
-if [ $# = 0 ]; then		# Journal propre : aucune modification. Autre fichier : refus.
+if [ $# = 0 ]; then		# Clean journal: no change. Other file: refused.
 	img=$T/propre.img; truncate -s 300M "$img"; mkfs.xfs -q "$img"
 	mkdir "$img.mnt"; mount -o loop "$img" "$img.mnt"; echo x > "$img.mnt/f"; umount "$img.mnt"
 	sum=$(sha1sum < "$img"); replay "$(wpath "$img")" > "$img.log" 2>&1

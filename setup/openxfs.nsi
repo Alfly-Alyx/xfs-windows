@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: GPL-2.0
-; Programme d'installation d'openXFS : driver, outils, formatage XFS dans VolFormat.
-; "openXFS-setup.exe /S" installe sans fenetre.
-; Depuis la racine du depot : make setup
+; openXFS installer: driver, tools, XFS formatting in VolFormat.
+; "openXFS-setup.exe /S" installs silently.
+; From the root of the repository: make setup
 
 Unicode true
 !include "LogicLib.nsh"
@@ -21,22 +21,44 @@ ShowInstDetails show
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\French.nlf"
+
+LangString ARCH ${LANG_ENGLISH} "openXFS needs 64-bit Windows (x64)."
+LangString ARCH ${LANG_FRENCH} "openXFS demande Windows 64 bits (x64)."
+LangString FILES ${LANG_ENGLISH} "The files could not be written."
+LangString FILES ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
+LangString NOTEST ${LANG_ENGLISH} "Windows is not in test mode: the driver is not installed."
+LangString NOTEST ${LANG_FRENCH} "Windows n'est pas en mode test : le driver n'est pas installé."
+LangString NOTESTBOX ${LANG_ENGLISH} "The XFS driver was not installed: it has a test signature, and Windows is not in test mode. In an administrator command prompt: bcdedit /set testsigning on, then restart and run this installer again."
+LangString NOTESTBOX ${LANG_FRENCH} "Le driver XFS n'a pas été installé : il a une signature d'essai, et Windows n'est pas en mode test. Dans une invite de commandes d'administrateur : bcdedit /set testsigning on, puis redémarrez et relancez cette installation."
+LangString NOTASK ${LANG_ENGLISH} "The optimization task was not created (code $0)."
+LangString NOTASK ${LANG_FRENCH} "La tâche d'optimisation n'a pas été créée (code $0)."
+LangString NOSTART ${LANG_ENGLISH} "The driver did not start (code $0)."
+LangString NOSTART ${LANG_FRENCH} "Le driver n'a pas démarré (code $0)."
+LangString NOSTARTBOX ${LANG_ENGLISH} "The XFS driver is installed, but did not start (code $0). Restart Windows."
+LangString NOSTARTBOX ${LANG_FRENCH} "Le driver XFS est installé, mais n'a pas démarré (code $0). Redémarrez Windows."
+LangString SEARCH ${LANG_ENGLISH} "Looking for VolFormat..."
+LangString SEARCH ${LANG_FRENCH} "Recherche de VolFormat..."
+LangString NOVF ${LANG_ENGLISH} "VolFormat is not installed (code $0): XFS is not added to it."
+LangString NOVF ${LANG_FRENCH} "VolFormat n'est pas installé (code $0) : XFS n'y est pas ajouté."
+LangString NOVFBOX ${LANG_ENGLISH} "openXFS is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
+LangString NOVFBOX ${LANG_FRENCH} "openXFS est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
 
 Function .onInit
     ${IfNot} ${IsNativeAMD64}
-        MessageBox MB_OK|MB_ICONSTOP "openXFS demande Windows 64 bits (x64)." /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "$(ARCH)" /SD IDOK
         SetErrorLevel 2
         Quit
     ${EndIf}
     SetRegView 64
-    StrCpy $INSTDIR "$PROGRAMFILES64\${NAME}"     ; la tache planifiee le suppose
+    StrCpy $INSTDIR "$PROGRAMFILES64\${NAME}"     ; the scheduled task assumes it
 FunctionEnd
 Function un.onInit
     SetRegView 64
 FunctionEnd
 
-; Le driver a une signature d'essai : hors du mode test, Windows le refuserait.
+; The driver has a test signature: outside test mode, Windows would refuse it.
 !macro TestMode result
     System::Alloc 8
     Pop $R0
@@ -60,7 +82,7 @@ Section
     File /oname=LICENSE-VolFormat.txt "..\third_party\volformat\LICENSE"
     ${If} ${Errors}
         SetErrorLevel 3
-        Abort "Les fichiers n'ont pas pu etre ecrits."
+        Abort "$(FILES)"
     ${EndIf}
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -73,10 +95,10 @@ Section
 
     !insertmacro TestMode $1
     ${If} $1 == 0
-        DetailPrint "Windows n'est pas en mode test : le driver n'est pas installe."
-        MessageBox MB_OK|MB_ICONEXCLAMATION "Le driver XFS n'a pas ete installe : il a une signature d'essai, et Windows n'est pas en mode test. Dans une invite de commandes d'administrateur : bcdedit /set testsigning on, puis redemarrez et relancez cette installation." /SD IDOK
+        DetailPrint "$(NOTEST)"
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOTESTBOX)" /SD IDOK
     ${Else}
-        ; un driver deja charge garde son fichier ouvert : remplacement au redemarrage
+        ; a loaded driver keeps its file open: replaced at the next restart
         ${DisableX64FSRedirection}
         SetOutPath "$WINDIR\System32\drivers"
         File /oname=openxfs.new "..\build\signed\openxfs.sys"
@@ -95,30 +117,30 @@ Section
             nsExec::ExecToLog '"$SYSDIR\sc.exe" create openxfs type= filesys start= system group= "File System" binPath= System32\drivers\openxfs.sys DisplayName= "openXFS"'
             Pop $0
         ${EndIf}
-        ; TRIM et defragmentation sans action de l'utilisateur, comme pour NTFS
+        ; TRIM and defragmentation without any user action, as for NTFS
         InitPluginsDir
         File "/oname=$PLUGINSDIR\optimisation.xml" "optimisation.xml"
         nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /create /f /tn "openXFS\Optimisation" /xml "$PLUGINSDIR\optimisation.xml"'
         Pop $0
         ${If} $0 <> 0
-            DetailPrint "La tache d'optimisation n'a pas ete creee (code $0)."
+            DetailPrint "$(NOTASK)"
         ${EndIf}
         nsExec::ExecToLog '"$SYSDIR\sc.exe" start openxfs'
         Pop $0
         ${If} $0 <> 0
-        ${AndIf} $0 <> 1056      ; deja demarre
-            DetailPrint "Le driver n'a pas demarre (code $0)."
-            MessageBox MB_OK|MB_ICONEXCLAMATION "Le driver XFS est installe, mais n'a pas demarre (code $0). Redemarrez Windows." /SD IDOK
+        ${AndIf} $0 <> 1056      ; already started
+            DetailPrint "$(NOSTART)"
+            MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOSTARTBOX)" /SD IDOK
         ${EndIf}
     ${EndIf}
 
-    ; openXFS reste installe si VolFormat ne peut pas l'etre, par exemple hors
-    ; connexion, mais sans entree XFS : relancer ce programme plus tard suffit
-    DetailPrint "Recherche de VolFormat..."
+    ; openXFS stays installed if VolFormat can't be, for example offline, but
+    ; without the XFS entry: running this program again later is enough
+    DetailPrint "$(SEARCH)"
     nsExec::ExecToLog '"$INSTDIR\get_volformat.exe"'
     Pop $0
     ${If} $0 == 0
-        ; les blocs de plus de 4096 octets demandent Linux 6.12 : non proposes
+        ; blocks of more than 4096 bytes need Linux 6.12: not offered
         WriteRegStr   HKLM "${FORMAT}\XFS" "Library" "$INSTDIR\xfsfmt.dll"
         WriteRegStr   HKLM "${FORMAT}\XFS" "BlockSizes" "1024 2048 4096"
         WriteRegDWORD HKLM "${FORMAT}\XFS" "LabelMax" 12
@@ -126,13 +148,13 @@ Section
         DeleteRegKey HKLM "${FORMAT}\XFS"
         DeleteRegKey /ifempty HKLM "${FORMAT}"
         DeleteRegKey /ifempty HKLM "Software\VolFormat"
-        DetailPrint "VolFormat n'est pas installe (code $0) : XFS n'y est pas ajoute."
-        MessageBox MB_OK|MB_ICONINFORMATION "openXFS est installe, mais VolFormat n'a pas pu etre telecharge ou installe. Relancez cette installation plus tard pour pouvoir formater en XFS." /SD IDOK
+        DetailPrint "$(NOVF)"
+        MessageBox MB_OK|MB_ICONINFORMATION "$(NOVFBOX)" /SD IDOK
     ${EndIf}
 SectionEnd
 
-; VolFormat reste : d'autres drivers peuvent l'utiliser
-; un systeme de fichiers ne peut pas etre retire d'un Windows en marche
+; VolFormat stays: other drivers may use it
+; a filesystem can't be removed from a running Windows
 Section "Uninstall"
     nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "openXFS\Optimisation"'
     Pop $0

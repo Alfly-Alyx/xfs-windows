@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
-# Compile mkfs.xfs, xfs_repair et xfs_replay en executables Windows x64.
-#   Linux : make            (paquet gcc-mingw-w64-x86-64-posix)
-#   Windows : make CROSS=   (MSYS2, environnement MINGW64)
+# Builds mkfs.xfs, xfs_repair and xfs_replay as Windows x64 executables.
+#   Linux:   make            (gcc-mingw-w64-x86-64-posix package)
+#   Windows: make CROSS=     (MSYS2, MINGW64 environment)
 CROSS	?= x86_64-w64-mingw32-
 CC	:= $(CROSS)gcc$(if $(CROSS),-posix)
 AR	:= $(CROSS)ar
@@ -9,7 +9,7 @@ HOSTCC	?= gcc
 B	:= build
 X	:= third_party/xfsprogs
 
-# -mno-ms-bitfields : garder la disposition Linux des structures sur disque
+# -mno-ms-bitfields: keep the Linux layout of the on-disk structures
 CFLAGS	:= -std=gnu11 -O2 -g -Wall -funsigned-char -fno-strict-aliasing \
 	-mno-ms-bitfields -Wno-address-of-packed-member \
 	-Wpointer-to-int-cast -Wint-to-pointer-cast -Werror=implicit-function-declaration
@@ -31,19 +31,19 @@ MKFS_SRC := $(X)/mkfs/proto.c $(X)/mkfs/xfs_mkfs.c
 REPAIR_SRC := $(addprefix $(X)/repair/,$(repair_mk))
 WIN_SRC := win/src/win_posix.c win/src/win_platform.c win/src/win_image.c
 
-# Bibliotheque de VolFormat : meme code, mais un seul volume accessible et
-# aucun exit(). Ses objets sont donc compiles a part.
+# VolFormat library: same code, but only one volume can be accessed and there is
+# no exit(). Its objects are therefore compiled separately.
 V	:= third_party/volformat
 DLL_SRC := $(MKFS_SRC) $(filter-out $(X)/libxlog/%,$(LIB_SRC))
 DLL_WIN_SRC := win/src/win_posix.c win/src/win_platform.c \
 	win/volformat/volume_io.c win/volformat/xfsfmt.c
 
-# Rejeu du journal : code de Linux 6.6 et couche qui le relie a libxfs
+# Journal replay: Linux 6.6 code and the layer that connects it to libxfs
 L	:= third_party/linux/fs/xfs
 REPLAY_SRC := $(wildcard replay/*.c) $(filter-out %/xfs_dir2_readdir.c,$(wildcard $(L)/*.c))
 
-# Coeur de lecture du driver, essaye d'abord dans un programme ordinaire
-# (tests/core_dump.c). Ses objets sont compiles a part, avec core_compat.h.
+# Core of the driver, first tried in an ordinary program (tests/core_dump.c).
+# Its objects are compiled separately, with core_compat.h.
 CORE_SRC := $(wildcard core/*.c) $(filter-out replay/xfs_replay.c,$(REPLAY_SRC)) \
 	$(filter-out %/topology.c,$(addprefix $(X)/libxfs/,$(libxfs_mk))) \
 	$(addprefix $(X)/libfrog/,avl64.c bitmap.c crc32.c list_sort.c radix-tree.c util.c)
@@ -70,7 +70,7 @@ $(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_INC := 
 $(call coreobj,$(SHIMMED)) $(patsubst %.c,$(B)/sys/%.o,$(SHIMMED)): CORE_SHIM := \
 	-include replay/include/kernel_shim.h
 $(call coreobj,core/readdir.c) $(B)/sys/core/readdir.o: CORE_INC := -Ireplay -Ireplay/include
-# Driver : le coeur et la partie Windows, compiles par clang pour le noyau
+# Driver: the core and the Windows part, compiled by clang for the kernel
 KCC	?= clang
 KLD	?= ld.lld
 MINGW_INC ?= /usr/share/mingw-w64/include
@@ -80,10 +80,10 @@ KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-pr
 DRV_SRC := $(wildcard driver/*.c)
 DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
 driver: $(B)/openxfs.sys $(B)/openxfs-debug.sys
-# --disable-tsaware : avec ce drapeau, Windows refuse de charger (0xc0000018)
+# --disable-tsaware: with this flag, Windows refuses to load it (0xc0000018)
 KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
 	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat --disable-tsaware
-# Memes adresses dans les deux : openxfs-debug.sys sert a lire une pile
+# Same addresses in both: openxfs-debug.sys is used to read a stack
 $(B)/openxfs.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
 $(B)/openxfs-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
@@ -91,14 +91,14 @@ $(B)/openxfs-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
 $(B)/ntoskrnl.a: driver/ntoskrnl.def
 	@mkdir -p $(@D)
 	x86_64-w64-mingw32-dlltool -d $< -l $@
-# Outils de tests/vm
+# Tools of tests/vm
 $(B)/load.exe: tests/vm/load.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lntdll
 $(B)/xfsdefrag.exe: win/defrag/xfsdefrag.c driver/openxfs_ioctl.h
 	@mkdir -p $(@D)
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
-# chkdsk : xfs_repair sur un volume, lance par la DLL (win/chkdsk/uxfs.h)
+# chkdsk: xfs_repair on a volume, started by the DLL (win/chkdsk/uxfs.h)
 $(B)/xfs_check.exe: $(call obj,$(REPAIR_SRC) $(filter-out %/win_image.c,$(WIN_SRC)) win/chkdsk/volume_file.c) $(B)/libxfs.a
 $(call obj,win/chkdsk/volume_file.c): $(B)/obj/%.o: %.c win/chkdsk/volume_name.h
 	@mkdir -p $(@D)
@@ -108,12 +108,12 @@ $(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h win/chkds
 $(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
-# Description d'un volume par Windows (tests/vm)
+# Description of a volume by Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -municode $(LDFLAGS) -o $@ $< -lbcrypt
 
-# Banc d'essai : charge openxfs.sys dans un programme ordinaire
+# Test bench: loads openxfs.sys in an ordinary program
 FSD_TEST := $(B)/sys/tests/fsd/ntos.o $(B)/sys/tests/fsd/test.o $(B)/sys/tests/fsd/write.o $(B)/obj/tests/fsd/host.o
 $(B)/fsd_test.exe: $(FSD_TEST)
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -Wl,--allow-multiple-definition -o $@ $^ -lbcrypt -lntdll
@@ -148,7 +148,7 @@ $(B)/volfmt_test.exe: tests/volfmt_test.c
 $(B)/libxfs.a: $(call obj,$(LIB_SRC))
 	rm -f $@; $(AR) rcs $@ $^
 
-# Les sources Windows n'utilisent pas la couche POSIX qu'elles mettent en oeuvre.
+# The Windows sources do not use the POSIX layer they implement.
 $(B)/obj/win/src/%.o: win/src/%.c
 	@mkdir -p $(@D)
 	@echo "  CC $<"; $(CC) $(CFLAGS) -Iwin/include -MMD -c -o $@ $<
@@ -170,7 +170,7 @@ $(B)/gen/crc32table.h: $(X)/libfrog/gen_crc32table.c
 	@mkdir -p $(@D)
 	$(HOSTCC) -o $(B)/gen/gen_crc32table $< && $(B)/gen/gen_crc32table > $@
 
-# Programme d'installation (demande NSIS, osslsigncode et openssl)
+# Installer (needs NSIS, osslsigncode and openssl)
 $(B)/get_volformat.exe: setup/get_volformat.c
 	$(CC) $(CFLAGS) $(LDFLAGS) $(GETFLAGS) -o $@ $< -lwinhttp -lbcrypt -ladvapi32
 $(B)/signed/openxfs.sys: $(B)/openxfs.sys setup/sign.sh

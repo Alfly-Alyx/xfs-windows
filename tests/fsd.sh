@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Essaie openxfs.sys sans Windows : tests/fsd le charge dans un programme (sous
-# wine) et lui envoie les memes requetes que Windows. Ce qu'il montre est compare
-# au noyau Linux. En root.
-# PARTIE : arbre, regles ou abimes (defaut : tout) ; DEBUT et ABIMES : graines.
+# Tests openxfs.sys without Windows: tests/fsd loads it in a program (under
+# wine) and sends it the same requests as Windows. What it shows is compared
+# with the Linux kernel. As root.
+# PARTIE: arbre, regles or abimes (default: all); DEBUT and ABIMES: seeds.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
@@ -15,7 +15,7 @@ WINE=/usr/lib/wine/wine64
 cp "$here/../build/fsd_test.exe" "$here/../build/openxfs.sys" "$T" || exit 1
 cd "$T" || exit 1
 pass=0 fail=0
-fsd()	# essai [secteurs de 4 Kio]
+fsd()	# test [4 KiB sectors]
 {
 	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe openxfs.sys v.img "$@" >win.raw 2>err
@@ -26,7 +26,7 @@ fsd()	# essai [secteurs de 4 Kio]
 ok() { pass=$((pass + 1)); echo "OK     $*"; }
 ko() { fail=$((fail + 1)); echo "ECHEC  $*"; grep -av '^[VDFL] ' win.log | head -${LIGNES:-15}; }
 . "$here/fill.sh"
-volume()	# gros-dossier secteur options de mkfs
+volume()	# large-directory sector mkfs options
 {
 	local big=$1 sector=$2 s; shift 2
 	rm -f v.img; truncate -s 2G v.img
@@ -53,7 +53,7 @@ volume 6001 4096 -s size=4096 -m rmapbt=1 -d agcount=16
 
 fi
 if partie regles; then
-# disque debranche : le driver rejoue le journal en memoire
+# disk cut off: the driver replays the journal in memory
 rm -f v.img; truncate -s 2G v.img; mkfs.xfs -q -m rmapbt=1 v.img; mount -o loop v.img mnt
 for i in 1 2; do (cd / && exec python3 "$here/journal_workload.py" "$T/mnt" $i) & done
 sleep 2; xfs_io -x -c "shutdown -f" mnt; wait; umount mnt
@@ -74,8 +74,8 @@ fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoir
 
 fi
 if partie abimes; then
-# volumes abimes : des erreurs, jamais de plantage. Sans sommes de controle (v4),
-# rien ne protege le driver a part ses propres verifications.
+# damaged volumes: errors, never a crash. Without checksums (v4), nothing
+# protects the driver except its own checks.
 {
 	printf 'x\n0 0\nd--755 0 0\n'
 	for k in {1..700}; do echo "f$k ---644 0 0 $here/fsd.sh"; done

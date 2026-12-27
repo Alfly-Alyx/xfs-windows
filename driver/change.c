@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Noms, attributs et dates : creer, supprimer, renommer, lier. */
+/* Names, attributes and dates: create, delete, rename, link. */
 #include "fsd.h"
 
-/* --- Dans core_run --- */
+/* --- In core_run --- */
 
 int
 get_inode(struct vcb *vcb, uint64_t ino, struct xc_inode **ip, struct fcb **fcb)
@@ -25,7 +25,7 @@ put_inode(struct xc_inode *ip, struct fcb *fcb)
 		xc_iput(ip);
 }
 
-/* Le nouvel inode a le proprietaire et les droits de son dossier. */
+/* The new inode gets the owner and the rights of its directory. */
 int
 make_inode(struct make *m)
 {
@@ -58,7 +58,7 @@ make_inode(struct make *m)
 	return error;
 }
 
-/* « Cache » et « systeme », gardes comme le fait Samba. */
+/* "Hidden" and "system", stored the way Samba does. */
 #define DOS_XATTR	"DOSATTRIB"
 #define DOS_KEPT	(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
 
@@ -111,7 +111,7 @@ set_dos_attributes(struct xc_inode *ip, struct xc_stat *st, ULONG attributes)
 	return xc_setattr(ip, st, XC_SET_MODE);
 }
 
-/* --- Noms ouverts --- */
+/* --- Open names --- */
 
 void
 put_name(struct name *name)
@@ -124,7 +124,7 @@ put_name(struct name *name)
 }
 
 static ULONG
-last_name(const UNICODE_STRING *path)		/* position, en octets */
+last_name(const UNICODE_STRING *path)		/* position, in bytes */
 {
 	ULONG	i = path->Length / sizeof(WCHAR);
 
@@ -133,7 +133,7 @@ last_name(const UNICODE_STRING *path)		/* position, en octets */
 	return i * sizeof(WCHAR);
 }
 
-/* Prevenir les programmes qui surveillent un dossier. */
+/* Tell the programs that watch a directory. */
 void
 report(struct vcb *vcb, const UNICODE_STRING *path, ULONG filter, ULONG action)
 {
@@ -151,7 +151,7 @@ name_filter(const struct fcb *fcb)
 			FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME;
 }
 
-/* « dossier\nom » */
+/* "directory\name" */
 static NTSTATUS
 join(const WCHAR *dir, ULONG bytes, const WCHAR *name, ULONG chars, UNICODE_STRING *out)
 {
@@ -171,7 +171,7 @@ join(const WCHAR *dir, ULONG bytes, const WCHAR *name, ULONG chars, UNICODE_STRI
 	return STATUS_SUCCESS;
 }
 
-/* Un fichier ouvert sous ce dossier ? Ses chemins deviendraient faux. */
+/* A file open below this directory? Its paths would become wrong. */
 static BOOLEAN
 open_below(struct vcb *vcb, const UNICODE_STRING *path)
 {
@@ -193,15 +193,15 @@ open_below(struct vcb *vcb, const UNICODE_STRING *path)
 	return FALSE;
 }
 
-/* --- Supprimer --- */
+/* --- Delete --- */
 
 struct remove_job {
 	struct vcb	*vcb;
-	struct fcb	*fcb;		/* NULL : pas ouvert */
+	struct fcb	*fcb;		/* NULL: not open */
 	uint64_t	dir;
 	const char	*name;
 	ULONG		len;
-	BOOLEAN		gone;		/* c'etait le dernier nom */
+	BOOLEAN		gone;		/* it was the last name */
 	int		error;
 };
 
@@ -233,7 +233,7 @@ do_remove(void *arg)
 	update_free(job->vcb);
 }
 
-/* L'inode va disparaitre : le cache ne doit plus rien en ecrire. */
+/* The inode is about to disappear: the cache must not write any of it. */
 static void
 empty_file(struct fcb *fcb)
 {
@@ -248,7 +248,7 @@ empty_file(struct fcb *fcb)
 	ExReleaseResourceLite(&fcb->resource);
 }
 
-/* La derniere poignee ouverte par ce nom se ferme. */
+/* The last handle opened by this name is being closed. */
 NTSTATUS
 delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file)
 {
@@ -268,11 +268,11 @@ delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file)
 	if (!NT_SUCCESS(status))
 		return status;
 	name->deleting = FALSE;
-	RemoveEntryList(&name->link);		/* ce nom est libre */
+	RemoveEntryList(&name->link);		/* this name is free */
 	InitializeListHead(&name->link);
 	if (job.gone) {
 		fcb->deleted = TRUE;
-		RemoveEntryList(&fcb->link);	/* le numero d'inode aussi */
+		RemoveEntryList(&fcb->link);	/* the inode number too */
 		InitializeListHead(&fcb->link);
 		if (fcb->kind == FCB_FILE && file)
 			CcUninitializeCacheMap(file, &zero, NULL);
@@ -347,7 +347,7 @@ set_disposition(struct fcb *fcb, struct ccb *ccb, BOOLEAN delete)
 	return status;
 }
 
-/* --- Renommer, lier --- */
+/* --- Rename, link --- */
 
 struct rename_job {
 	struct vcb	*vcb;
@@ -356,7 +356,7 @@ struct rename_job {
 	uint64_t	to;
 	const char	*name;
 	ULONG		len;
-	/* la cible, si elle existe : son nom exact */
+	/* the target, if it exists: its exact name */
 	char		target[XC_NAME_MAX];
 	ULONG		target_len;
 	struct fcb	*target_fcb;
@@ -393,8 +393,8 @@ do_rename(void *arg)
 	}
 	vcb->dirty = TRUE;
 	/*
-	 * Remplacer la cible sous son propre nom, puis changer ses majuscules : il
-	 * y a toujours, apres une coupure, l'ancien contenu ou le nouveau.
+	 * Replace the target under its own name, then change its case: after a power cut
+	 * there is always the old content or the new one.
 	 */
 	job->error = xc_rename(from, old->utf8, old->len, to, first, first_len);
 	if (!job->error) {
@@ -479,7 +479,7 @@ do_find(void *arg)
 	put_inode(dir, fcb);
 }
 
-/* Rien ne doit plus se servir du fichier : ni poignee, ni programme charge. */
+/* Nothing may use the file any more: no handle, no loaded program. */
 static NTSTATUS
 release_target(struct fcb *fcb)
 {
@@ -487,7 +487,7 @@ release_target(struct fcb *fcb)
 
 	if (fcb->handles)
 		return STATUS_ACCESS_DENIED;
-	fcb->opens++;		/* la purge peut fermer le fichier */
+	fcb->opens++;		/* the purge can close the file */
 	if (fcb->section.ImageSectionObject &&
 	    !MmFlushImageSection(&fcb->section, MmFlushForDelete)) {
 		status = STATUS_ACCESS_DENIED;
@@ -501,8 +501,8 @@ release_target(struct fcb *fcb)
 }
 
 /*
- * rename : FileRenameInformation, sinon FileLinkInformation. target : le dossier
- * d'arrivee, ouvert par Windows ; NULL : le meme dossier.
+ * rename: FileRenameInformation, otherwise FileLinkInformation. target: the destination
+ * directory, opened by Windows; NULL: the same directory.
  */
 static NTSTATUS
 rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *full,
@@ -557,7 +557,7 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		goto out;
 	}
 
-	/* chemin d'arrivee */
+	/* destination path */
 	dir = target ? &CCB(target)->name->path : &name->path;
 	above = target ? dir->Length : last_name(dir);
 	status = join(dir->Buffer, above, full, chars, &path);
@@ -568,7 +568,7 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 			status = STATUS_ACCESS_DENIED;
 			goto out;
 		}
-		/* un dossier ne peut pas aller sous lui-meme */
+		/* a directory can't go below itself */
 		if (path.Length > name->path.Length &&
 		    path.Buffer[name->path.Length / sizeof(WCHAR)] == L'\\' &&
 		    RtlCompareMemory(path.Buffer, name->path.Buffer, name->path.Length) ==
@@ -590,7 +590,7 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 	if (!NT_SUCCESS(status))
 		goto out;
 
-	/* ce nom existe */
+	/* this name exists */
 	len = name_to_utf8(job->f.lookup.found, job->f.lookup.found_chars, job->utf8_found);
 	if (len <= 0 || len > XC_NAME_MAX) {
 		status = STATUS_OBJECT_NAME_INVALID;
@@ -598,7 +598,7 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 	}
 	RtlCopyMemory(job->r.target, job->utf8_found, len);
 	if (rename && same_dir && same_bytes(job->r.target, len, name->utf8, name->len))
-		goto change;		/* seules les majuscules changent */
+		goto change;		/* only the case changes */
 	if (!replace) {
 		status = STATUS_OBJECT_NAME_COLLISION;
 		goto out;
@@ -613,11 +613,11 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		status = release_target(target_fcb);
 		if (!NT_SUCCESS(status))
 			goto out;
-		/* NULL si plus personne ne l'ouvrait */
+		/* NULL if nobody has it open any more */
 		target_fcb = find_fcb(vcb, job->f.st.ino);
 	}
 	if (!rename || target_fcb == fcb) {
-		/* pas de remplacement direct dans ces cas : liberer d'abord le nom */
+		/* no direct replacement in these cases: free the name first */
 		remove = (struct remove_job){ vcb, target_fcb, job->r.to, job->r.target, len };
 		status = core_run(do_remove, &remove);
 		if (NT_SUCCESS(status))
@@ -659,7 +659,7 @@ out:
 	return status;
 }
 
-/* --- Attributs et dates --- */
+/* --- Attributes and dates --- */
 
 struct basic_job {
 	struct fcb	*fcb;
@@ -668,7 +668,7 @@ struct basic_job {
 	int		error;
 };
 
-/* 0 : inchange ; -1 et -2 : arreter ou reprendre la mise a jour automatique */
+/* 0: unchanged; -1 and -2: stop or resume the automatic update */
 static BOOLEAN
 set_one_time(LARGE_INTEGER nt, struct xc_time *t)
 {
@@ -755,7 +755,7 @@ set_size(struct vcb *vcb, struct fcb *fcb, PFILE_OBJECT file, FILE_INFORMATION_C
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 	__try {
 		if (class == FileAllocationInformation && size >= fcb->header.FileSize.QuadPart) {
-			/* rien n'est reserve ; un refus evite de copier pour rien */
+			/* nothing is reserved; refusing avoids a useless copy */
 			room = (vcb->info.free_blocks - min(vcb->info.free_blocks,
 				(ULONGLONG)vcb->reserved)) * vcb->info.block_size;
 			if ((ULONGLONG)(size - fcb->header.FileSize.QuadPart) > room)
@@ -785,7 +785,7 @@ fsd_set_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	FILE_INFORMATION_CLASS	class = sp->Parameters.SetFile.FileInformationClass;
 	ULONG			max = sp->Parameters.SetFile.Length;
 	PVOID			buf = irp->AssociatedIrp.SystemBuffer;
-	FILE_RENAME_INFORMATION	*r = buf;	/* meme forme que FILE_LINK_INFORMATION */
+	FILE_RENAME_INFORMATION	*r = buf;	/* same layout as FILE_LINK_INFORMATION */
 	struct fcb		*fcb;
 	struct ccb		*ccb;
 	NTSTATUS		status;
@@ -803,7 +803,7 @@ fsd_set_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	}
 	if (fcb->kind == FCB_VOLUME)
 		return STATUS_INVALID_PARAMETER;
-	/* le cache annonce ce qu'il a ecrit : le coeur le sait deja */
+	/* the cache reports what it wrote: the core already knows */
 	if (class == FileEndOfFileInformation && sp->Parameters.SetFile.AdvanceOnly)
 		return STATUS_SUCCESS;
 	status = check_volume(vcb);

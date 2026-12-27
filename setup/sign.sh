@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# sign.sh entree sortie : signature d'essai, avec un certificat cree pour l'occasion
-# dont la cle est aussitot effacee. Windows ne l'accepte qu'en mode test.
+# sign.sh input output: test signature, with a certificate made for the occasion,
+# whose key is erased right away. Windows only accepts it in test mode.
 set -eu
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$d/k.pem" -out "$d/c.pem" -days 3650 \

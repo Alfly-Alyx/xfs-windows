@@ -6,9 +6,9 @@
 #include "vol.h"
 
 #define SB_BYTES	XFS_MAX_SECTORSIZE
-#define CACHE_BUCKETS	256		/* 8 tampons par case en moyenne */
+#define CACHE_BUCKETS	256		/* 8 buffers per bucket on average */
 
-/* Hors des valeurs d'errno : EUCLEAN est deja EFSCORRUPTED. */
+/* Outside the errno values: EUCLEAN is already EFSCORRUPTED. */
 #define ENOTXFS		2000
 #define EDIRTYLOG	2001
 
@@ -18,25 +18,25 @@ static dev_t			next_dev = 1;
 int xc_readdir_linux(struct xfs_inode *dp, struct dir_context *ctx);
 
 /*
- * libxfs appelle exit() quand il ne peut plus continuer (memoire epuisee,
- * condition fausse). On revient alors a la fonction publique en cours ; son
- * volume est abandonne : ni acces, ni liberation, son etat etant inconnu.
+ * libxfs calls exit() when it can't go on (out of memory, false condition). Control then
+ * returns to the current public function; its volume is abandoned: neither accessed nor
+ * freed, since its state is unknown.
  */
 char			xc_panic_buf[256] __attribute__((aligned(16)));
 extern char		*progname;
 
 /*
- * Pas __builtin_setjmp : clang y enregistre un rbp faux dans les fonctions qui
- * ont des donnees SEH (Windows 64 bits). Registres a preserver sous Windows :
- * rbx, rbp, rdi, rsi, r12 a r15, rsp, xmm6 a xmm15.
+ * Not __builtin_setjmp: clang saves a wrong rbp with it in functions that have SEH data
+ * (64-bit Windows). Registers to preserve on Windows: rbx, rbp, rdi, rsi, r12 to r15, rsp,
+ * xmm6 to xmm15.
  */
 void xc_longjmp(void *buf) __attribute__((noreturn));
 __asm__(
 "	.text\n"
 "	.globl xc_setjmp\n"
 "xc_setjmp:\n"
-"	movq (%rsp), %rax\n"		/* adresse de retour */
-"	leaq 8(%rsp), %rdx\n"		/* rsp apres le retour */
+"	movq (%rsp), %rax\n"		/* return address */
+"	leaq 8(%rsp), %rdx\n"		/* rsp after the return */
 "	movq %rax, 0(%rcx)\n"
 "	movq %rdx, 8(%rcx)\n"
 "	movq %rbx, 16(%rcx)\n"
@@ -151,7 +151,7 @@ xc_exit(void)
 	libxfs_destroy(&global);
 }
 
-/* Refuser tout ce que libxfs_mount() suppose deja verifie. */
+/* Refuse everything that libxfs_mount() assumes to be checked already. */
 static int
 check_super(
 	const struct xfs_dsb	*dsb,
@@ -170,7 +170,7 @@ check_super(
 	    sb->sb_agcount == 0 || sb->sb_inprogress)
 		return -EFSCORRUPTED;
 	if (sb->sb_dblocks > size / sb->sb_blocksize)
-		return -ENOSPC;		/* volume tronque */
+		return -ENOSPC;		/* truncated volume */
 	if (!xfs_sb_good_version(sb) ||
 	    !(sb->sb_versionnum & XFS_SB_VERSION_NLINKBIT) ||
 	    !(sb->sb_versionnum & XFS_SB_VERSION_DIRV2BIT))
@@ -179,13 +179,13 @@ check_super(
 	    (xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_UNKNOWN) ||
 	     xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_NEEDSREPAIR)))
 		return -EOPNOTSUPP;
-	/* journal externe, section temps reel */
+	/* external journal, realtime section */
 	if (sb->sb_logstart == 0 || sb->sb_rblocks || sb->sb_rextents)
 		return -EOPNOTSUPP;
 	return 0;
 }
 
-/* Verification complete par libxfs, avant de croire la geometrie. */
+/* Full verification by libxfs, before trusting the geometry. */
 static int
 read_super(
 	struct xc_vol		*vol,
@@ -196,7 +196,7 @@ read_super(
 	int			error;
 
 	libxfs_buftarg_init(&vol->mp, &vol->xi);
-	/* Aucune ecriture : les options « lecture seule » inconnues passent. */
+	/* No writes: unknown "read-only" features are accepted. */
 	error = -libxfs_buf_read_uncached(vol->mp.m_ddev_targp, XFS_SB_DADDR,
 			BTOBB(SB_BYTES), 0, &bp, NULL);
 	if (error)
@@ -206,7 +206,7 @@ read_super(
 	if (error)
 		return error;
 
-	vol->mp.m_sb = *sb;	/* le controle convertit des blocs en octets */
+	vol->mp.m_sb = *sb;	/* the check converts blocks to bytes */
 	error = libxfs_buf_read_uncached(vol->mp.m_ddev_targp, XFS_SB_DADDR,
 			BTOBB(sb->sb_sectsize), 0, &bp, &xfs_sb_buf_ops);
 	if (error)
@@ -225,7 +225,7 @@ free_targets(
 	mp->m_ddev_targp = mp->m_logdev_targp = NULL;
 }
 
-/* Monter le superbloc present sur le disque, ou deja rejoue en memoire. */
+/* Mount the superblock that is on the disk, or already replayed in memory. */
 static int
 mount_super(
 	struct xc_vol		*vol,
@@ -241,23 +241,23 @@ mount_super(
 		return error;
 	memset(&vol->mp, 0, sizeof(vol->mp));
 	if (!libxfs_mount(&vol->mp, &sb, &vol->xi, 0)) {
-		/* erreur de lecture du dernier bloc : rien d'autre a liberer */
+		/* read error on the last block: nothing else to free */
 		libxfs_bcache_purge();
 		kmem_free(vol->mp.m_attr_geo);
 		kmem_free(vol->mp.m_dir_geo);
 		free_targets(&vol->mp);
 		return -EIO;
 	}
-	/* oublie par xfsprogs : place des attributs quand l'inode est plein */
+	/* forgotten by xfsprogs: place of the attributes when the inode is full */
 	M_IGEO(&vol->mp)->attr_fork_offset = xfs_bmap_compute_attr_offset(&vol->mp);
 	return 0;
 }
 
 /*
- * Rejouer le journal comme Linux au montage, en memoire. Si le volume est
- * modifiable, le resultat forme le premier lot du journal : une coupure pendant
- * son ecriture ne laisse aucun bloc a moitie rejoue. Faute de place dans le
- * journal (direct), il est ecrit a sa place, comme le fait Linux.
+ * Replay the journal as Linux does when mounting, in memory. If the volume is writable, the
+ * result is the first batch of the journal: a power cut while it is written leaves no
+ * half-replayed block. If the journal has no room for it (direct), it is written to its
+ * place, as Linux does.
  */
 static int
 replay_in_memory(
@@ -284,7 +284,7 @@ replay_in_memory(
 		return error;
 	head = *log;
 	if (vol->writable) {
-		/* les restes effaces apres la fin du journal, avant d'y ecrire */
+		/* the leftovers erased after the end of the journal, before writing there */
 		error = xc_disk_sync(fd);
 		if (!error)
 			error = xc_disk_flush(fd);
@@ -300,7 +300,7 @@ replay_in_memory(
 	INIT_LIST_HEAD(&intents);
 	list_splice_init(&log->l_intents, &intents);
 
-	/* Le journal a pu modifier le superbloc : tout relire. */
+	/* The journal may have changed the superblock: read everything again. */
 	*mounted = false;
 	error = libxfs_umount(mp);
 	if (error)
@@ -323,7 +323,7 @@ replay_in_memory(
 	return error ? error : journal_commit(&vol->journal);
 }
 
-/* Journal deja vide : continuer apres sa fin. */
+/* Journal already empty: continue after its end. */
 static int
 start_clean(
 	struct xc_vol		*vol,
@@ -352,7 +352,7 @@ journal_of(
 	return mp ? &container_of(mp, struct xc_vol, mp)->journal : NULL;
 }
 
-/* Voir replay.h : finir le lot quand il devient gros. */
+/* See replay.h: finish the batch when it becomes large. */
 static int
 step(
 	struct xfs_mount	*mp,
@@ -363,7 +363,7 @@ step(
 	if (!j->on)
 		return 0;
 	if (!force) {
-		/* les tampons encore en memoire ne sont pas comptes */
+		/* the buffers still in memory are not counted */
 		libxfs_bcache_flush();
 		if (BTOBB(j->dirty_bytes) < j->log.l_logBBsize / 16)
 			return j->error;
@@ -388,11 +388,11 @@ do_mount(
 		return error;
 	mounted = true;
 
-	/* Ecrire suppose de tout comprendre du volume. */
+	/* Writing requires understanding everything on the volume. */
 	if (vol->writable && replay_unsupported(&mp->m_sb))
 		vol->writable = false;
 
-	/* Un journal non vide : les metadonnees sur le disque sont perimees. */
+	/* A journal that is not empty: the metadata on the disk is stale. */
 	replay_readonly = true;
 	replay_init_log(&log, mp);
 	error = xlog_replay_locate(&log, &head_blk, &tail_blk);
@@ -481,7 +481,7 @@ do_umount(
 		if (!error)
 			error = journal_stop(&vol->journal);
 		if (error)
-			return error;	/* le prochain montage rejouera */
+			return error;	/* the next mount will replay */
 	}
 	libxfs_umount(&vol->mp);
 	return 0;
@@ -494,7 +494,7 @@ xc_umount(
 	int			error = GUARD(vol, do_umount(vol));
 
 	if (error) {
-		/* abandonne : libxfs garde peut-etre des tampons de ce volume */
+		/* abandoned: libxfs may still hold buffers of this volume */
 		if (!vol->dead)
 			xc_kill_vol(vol);
 		return error;
@@ -697,7 +697,7 @@ do_readdir(
 	return error;
 }
 
-/* Repris de xfs_readlink_bmap_ilocked(), xfs_symlink.c (Linux 6.6). */
+/* Taken from xfs_readlink_bmap_ilocked(), xfs_symlink.c (Linux 6.6). */
 static int
 readlink_remote(
 	struct xfs_inode	*ip,
@@ -775,7 +775,7 @@ do_readlink(
 	return error;
 }
 
-/* --- Fonctions publiques : memes parametres, plus le retour de xc_panic() --- */
+/* --- Public functions: same parameters, plus the return from xc_panic() --- */
 
 int
 xc_iget(

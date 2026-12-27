@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Espace libre : TRIM, et les requetes standard des defragmenteurs. Un cluster
- * est un bloc XFS, compte depuis le debut du volume.
+ * Free space: TRIM, and the standard requests of defragmenters. A cluster is an XFS block,
+ * counted from the start of the volume.
  */
 #include "fsd.h"
 #include "openxfs_ioctl.h"
 
-#define MOVE_CHUNK	(4U << 20)	/* deplace sous les verrous, d'un coup */
+#define MOVE_CHUNK	(4U << 20)	/* moved under the locks, in one go */
 #define COPY_CHUNK	(1U << 20)
 #define TRIM_RANGES	64
-#define TRIM_MAX	(4ULL << 30)	/* par requete au disque */
+#define TRIM_MAX	(4ULL << 30)	/* per request to the disk */
 
 /* --- TRIM --- */
 
@@ -70,8 +70,8 @@ add_trim(struct vcb *vcb, struct trim_batch *b, ULONGLONG off, ULONGLONG len)
 }
 
 /*
- * Apres xc_commit() reussi : prevenir le disque de ce qui vient d'etre rendu et
- * l'est encore. Dans core_run : personne ne peut reprendre ces blocs entre-temps.
+ * After xc_commit() succeeded: tell the disk what was just freed and still is. In core_run:
+ * nobody can take these blocks in the meantime.
  */
 void
 trim_freed(struct vcb *vcb)
@@ -97,7 +97,7 @@ trim_freed(struct vcb *vcb)
 			}
 		}
 		send_trim(vcb, b);
-		/* un disque qui refuse refusera toujours */
+		/* a disk that refuses will always refuse */
 		if (!NT_SUCCESS(b->status))
 			vcb->trim_on_delete = FALSE;
 	}
@@ -123,10 +123,10 @@ do_trim_free(void *p)
 	job->error = -EIO;
 	if (!vcb->vol || !vcb->writable)
 		return;
-	/* ce que le journal du disque croit encore utilise ne doit pas etre efface */
+	/* what the journal on the disk still believes in use must not be erased */
 	vcb->dirty = FALSE;
 	job->error = xc_commit(vcb->vol);
-	/* un nombre borne de parties : ne pas bloquer le volume trop longtemps */
+	/* a limited number of parts: do not block the volume for too long */
 	for (n = 0; !job->error && NT_SUCCESS(job->batch.status) && off < end; n++) {
 		if (n == TRIM_RANGES || job->batch.total + job->batch.bytes >= TRIM_MAX)
 			break;
@@ -171,9 +171,9 @@ trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	return status;
 }
 
-/* --- Carte du volume et des fichiers --- */
+/* --- Map of the volume and of the files --- */
 
-/* Requetes METHOD_NEITHER : pointeurs du programme, dans son contexte. */
+/* METHOD_NEITHER requests: pointers of the program, in its context. */
 static NTSTATUS
 read_input(PIRP irp, PIO_STACK_LOCATION sp, PVOID out, ULONG len)
 {
@@ -207,8 +207,8 @@ write_output(PIRP irp, const void *data, ULONG len)
 
 struct bitmap_job {
 	struct vcb	*vcb;
-	ULONGLONG	first, count;		/* blocs */
-	PUCHAR		bits;			/* deja a 1 : occupe */
+	ULONGLONG	first, count;		/* blocks */
+	PUCHAR		bits;			/* already 1: in use */
 	int		error;
 };
 
@@ -261,7 +261,7 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_INVALID_PARAMETER;
 	job.first = in.StartingLcn.QuadPart & ~7ULL;
 	left = total - job.first;
-	/* au plus 16 Mio a la fois : la suite se demande comme si la place manquait */
+	/* at most 16 MiB at a time: the rest is asked for as if room was missing */
 	size = (ULONG)min(min((ULONGLONG)(max - head), 16ULL << 20), (left + 7) / 8);
 	job.count = min((ULONGLONG)size * 8, left);
 	out = fsd_alloc(head + size);
@@ -328,7 +328,7 @@ get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 			out->Extents[n].NextVcn.QuadPart = (e->off + e->len) / bs;
 			out->Extents[n++].Lcn.QuadPart = e->disk < 0 ? -1 : e->disk / bs;
 		}
-		/* un trou en fin de fichier n'interesse personne */
+		/* a hole at the end of a file interests nobody */
 		if (!more && n && out->Extents[n - 1].Lcn.QuadPart == -1 && n == 1)
 			n = 0;
 		if (!n)
@@ -345,19 +345,19 @@ get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	return status;
 }
 
-/* --- Deplacer --- */
+/* --- Move --- */
 
 struct move_job {
 	struct fcb	*fcb;
 	ULONGLONG	off, disk;
 	ULONG		len;
-	PUCHAR		copy;			/* COPY_CHUNK octets */
+	PUCHAR		copy;			/* COPY_CHUNK bytes */
 	NTSTATUS	status;
 };
 
 /*
- * Copier, puis changer l'emplacement. Une coupure laisse le fichier entier a l'une
- * des deux places : l'ancienne n'est reprise qu'apres l'ecriture du journal.
+ * Copy, then change the location. A power cut leaves the whole file in one of the two
+ * places: the old one is only reused after the journal is written.
  */
 static void
 do_move(void *arg)
@@ -380,7 +380,7 @@ do_move(void *arg)
 			return;
 		part = (ULONG)min(e->off + e->len - (job->off + done), job->len - done);
 	}
-	/* la place doit etre libre pour le journal du disque aussi */
+	/* the room must be free for the journal on the disk too */
 	vcb->dirty = TRUE;
 	error = xc_commit(vcb->vol);
 	if (!error)
@@ -428,7 +428,7 @@ move_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG disk, ULONGLONG len)
 		if (!fcb->mapped)
 			status = STATUS_VOLUME_DISMOUNTED;
 		else if (fcb->st.shared)
-			status = STATUS_NOT_SUPPORTED;	/* perdrait le partage */
+			status = STATUS_NOT_SUPPORTED;	/* would lose the sharing */
 		else
 			status = core_run(do_move, &job);
 		ExReleaseResourceLite(&fcb->map_lock);
@@ -442,7 +442,7 @@ move_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG disk, ULONGLONG len)
 	return status;
 }
 
-/* Variable du noyau : sans dllimport, l'adresse ne serait jamais remplie. */
+/* Kernel variable: without dllimport, the address would never be filled in. */
 extern POBJECT_TYPE	*__imp_IoFileObjectType;
 
 static NTSTATUS
@@ -491,12 +491,12 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return get_pointers(fcb, irp, sp);
 	if (fcb->kind != FCB_VOLUME)
 		return STATUS_INVALID_PARAMETER;
-	/* Windows ne donne ces acces au volume qu'aux administrateurs */
+	/* Windows only gives this access to the volume to administrators */
 	if (!file->ReadAccess && !file->WriteAccess)
 		return STATUS_ACCESS_DENIED;
 	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;
-	/* empeche un demontage pendant le travail, rien d'autre */
+	/* prevents a dismount during the work, nothing else */
 	ExAcquireResourceSharedLite(&vcb->lock, TRUE);
 	if (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED | VCB_LOST))
 		status = STATUS_VOLUME_DISMOUNTED;

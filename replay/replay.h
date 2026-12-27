@@ -2,32 +2,32 @@
 #ifndef __REPLAY_H__
 #define __REPLAY_H__
 
-/* Operations terminees, par type */
+/* Finished operations, by type */
 struct replay_count {
-	unsigned int	free;		/* liberation de blocs (EFI) */
-	unsigned int	rmap;		/* correspondance inverse (RUI) */
-	unsigned int	refcount;	/* compteurs de references (CUI) */
-	unsigned int	bmap;		/* blocs d'un fichier (BUI) */
+	unsigned int	free;		/* freeing of blocks (EFI) */
+	unsigned int	rmap;		/* reverse mapping (RUI) */
+	unsigned int	refcount;	/* reference counts (CUI) */
+	unsigned int	bmap;		/* blocks of a file (BUI) */
 };
 
-/* intents.c : operations differees trouvees sans leur fin dans le journal */
+/* intents.c: deferred operations found in the journal without their end */
 int replay_process_intents(struct xfs_mount *mp, struct list_head *intents,
 		struct replay_count *count);
 
-/* inactive.c : fichiers supprimes mais encore ouverts lors de l'arret */
+/* inactive.c: files deleted but still open at the time of the shutdown */
 int replay_process_unlinked(struct xfs_mount *mp, unsigned int *count);
 
-/* Retirer de ce fichier les blocs a partir de first. */
+/* Remove from this file the blocks starting at first. */
 int replay_itruncate(struct xfs_trans **tpp, struct xfs_inode *ip,
 		int whichfork, xfs_fileoff_t first);
-/* Liberer un inode sans nom, en tete de sa liste dans l'AGI. */
+/* Free an inode without a name, first in its list in the AGI. */
 int replay_inactive(struct xfs_perag *pag, struct xfs_inode *ip, int bucket);
 
 /* engine.c */
 /*
- * Appele quand les metadonnees forment un tout, avec ce qu'un prochain rejeu
- * saurait finir : le journal du driver y termine un lot. NULL : rien a faire.
- * force : a cet endroit, un lot doit finir meme petit.
+ * Called when the metadata is consistent, together with what a next replay could finish: the
+ * journal of the driver ends a batch there. NULL: nothing to do. force: at this point, a
+ * batch must end even if it is small.
  */
 extern int (*replay_step)(struct xfs_mount *mp, bool force);
 static inline int replay_do_step(struct xfs_mount *mp, bool force)

@@ -3,11 +3,11 @@
 #include <windows.h>
 #include "volume.h"
 
-#define VOL_NAME	"openxfs-volume"	/* seul nom que mkfs peut ouvrir */
+#define VOL_NAME	"openxfs-volume"	/* the only name mkfs can open */
 
 /*
- * Execute mkfs_main() sur un volume deja verrouille par VolumeAcquire. Renvoie
- * un code d'erreur Win32. *wrote indique si le volume a ete modifie.
+ * Runs mkfs_main() on a volume already locked by VolumeAcquire. Returns a Win32 error code.
+ * *wrote tells whether the volume was changed.
  */
 DWORD vol_run_mkfs(const VOLFMT_REQUEST *req, VOLUME *vol, int argc,
 		   char **argv, BOOL *wrote);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Fonctions du noyau utilisees par openxfs.sys, sur un seul fil d'execution. */
+/* Kernel functions used by openxfs.sys, on a single thread. */
 #include "ntos.h"
 #include <stdarg.h>
 int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
@@ -26,14 +26,14 @@ static void fatal(const char *what)
 	host_exit(3);
 }
 
-/* --- Memoire : marques avant et apres chaque bloc, contenu initial quelconque --- */
+/* --- Memory: marks before and after each block, arbitrary initial content --- */
 
 struct pool {
 	ULONG64	magic;
 	SIZE_T	size;
 	ULONG	tag;
 	ULONG	pad;
-	PVOID	from;		/* qui l'a alloue */
+	PVOID	from;		/* who allocated it */
 };
 #define ALIVE	0x4556494c41ULL
 #define END	0xE5
@@ -87,7 +87,7 @@ VOID NTAPI my_ExFreePoolWithTag(PVOID v, ULONG tag)
 
 VOID NTAPI my_ExFreePool(PVOID v) { my_ExFreePoolWithTag(v, 0); }
 
-/* --- Verrous --- */
+/* --- Locks --- */
 
 NTSTATUS NTAPI my_ExInitializeResourceLite(PERESOURCE r) { memset(r, 0, sizeof(*r)); r->ActiveCount = 0; r->NumberOfSharedWaiters = 0x5152; return 0; }
 NTSTATUS NTAPI my_ExDeleteResourceLite(PERESOURCE r)
@@ -99,7 +99,7 @@ NTSTATUS NTAPI my_ExDeleteResourceLite(PERESOURCE r)
 	r->NumberOfSharedWaiters = 0;
 	return 0;
 }
-/* NumberOfExclusiveWaiters : prises exclusives. */
+/* NumberOfExclusiveWaiters: exclusive acquisitions. */
 static BOOLEAN acquire(PERESOURCE r, BOOLEAN exclusive)
 {
 	if (r->NumberOfSharedWaiters != 0x5152)
@@ -149,7 +149,7 @@ NTSTATUS NTAPI my_KeExpandKernelStackAndCallout(PEXPAND_STACK_CALLOUT fn, PVOID 
 	return STATUS_SUCCESS;
 }
 
-/* --- MDL et IRP --- */
+/* --- MDL and IRP --- */
 
 PMDL NTAPI my_IoAllocateMdl(PVOID va, ULONG len, BOOLEAN sec, BOOLEAN quota, PIRP irp)
 {
@@ -219,7 +219,7 @@ NTSTATUS FASTCALL my_IofCallDriver(PDEVICE_OBJECT dev, PIRP irp)
 	return dev->DriverObject->MajorFunction[sp->MajorFunction](dev, irp);
 }
 
-#define DONE	0x40		/* AllocationFlags : IRP termine */
+#define DONE	0x40		/* AllocationFlags: IRP completed */
 
 VOID FASTCALL my_IofCompleteRequest(PIRP irp, CCHAR boost)
 {
@@ -270,7 +270,7 @@ PIRP NTAPI my_IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT dev, PVOI
 	return irp;
 }
 
-/* --- Peripheriques --- */
+/* --- Devices --- */
 
 NTSTATUS NTAPI my_IoCreateDevice(PDRIVER_OBJECT drv, ULONG ext, PUNICODE_STRING name, DEVICE_TYPE type,
 		ULONG ch, BOOLEAN excl, PDEVICE_OBJECT *out)
@@ -332,7 +332,7 @@ NTSTATUS NTAPI my_IoGetDeviceObjectPointer(PUNICODE_STRING name, ACCESS_MASK a, 
 	*dev = name->Buffer[1] == L'D' ? &manager : &disk.dev;
 	return STATUS_SUCCESS;
 }
-/* Une poignee est l'adresse de l'objet fichier. */
+/* A handle is the address of the file object. */
 static POBJECT_TYPE	file_type;
 static LONG		handle_refs;
 NTSTATUS NTAPI my_ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m,
@@ -357,7 +357,7 @@ LONG_PTR FASTCALL my_ObfDereferenceObject(PVOID o)
 	return --disk.refs;
 }
 
-/* --- Le disque --- */
+/* --- The disk --- */
 
 static NTSTATUS finish(PIRP irp, NTSTATUS s, ULONG_PTR info)
 {
@@ -367,7 +367,7 @@ static NTSTATUS finish(PIRP irp, NTSTATUS s, ULONG_PTR info)
 	return s;
 }
 
-/* Le contenu devient quelconque : une erreur du driver se voit a la relecture. */
+/* The content becomes arbitrary: an error of the driver shows when reading it back. */
 static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 {
 	static UCHAR		junk[65536];
@@ -382,7 +382,7 @@ static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 		check(!(r->StartingOffset % disk.sector) && !(end % disk.sector) && end <= disk.size, "TRIM hors du disque");
 		disk.trimmed += r->LengthInBytes;
 		for (at = r->StartingOffset; at < end; at += len) {
-			/* le debut et la fin suffisent pour une grande partie */
+			/* the start and the end are enough for a large part */
 			if (r->LengthInBytes > 1 << 20 && at == r->StartingOffset + (1 << 19))
 				at = end - (1 << 19);
 			len = min(end - at, sizeof(junk));
@@ -512,7 +512,7 @@ void drop_vpb(PVPB vpb)
 	}
 }
 
-/* --- Appels au driver --- */
+/* --- Calls to the driver --- */
 
 PIRP new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file)
 {
@@ -578,10 +578,9 @@ NTSTATUS NTAPI my_IoVerifyVolume(PDEVICE_OBJECT dev, BOOLEAN raw)
 /*
  * --- Cache ---
  *
- * Les pages ecrites restent ici jusqu'a leur vidage, comme dans Windows ; les
- * autres sont relues chaque fois. Le cache garde un fichier ferme tant qu'il a des
- * pages a ecrire : son IRP_MJ_CLOSE arrive bien plus tard, au milieu d'une autre
- * operation s'il le faut.
+ * Written pages stay here until they are flushed, as in Windows; the others are read again
+ * each time. The cache keeps a closed file as long as it has pages to write: its
+ * IRP_MJ_CLOSE comes much later, in the middle of another operation if need be.
  */
 #define PAGE	4096
 #define SLOTS	1024
@@ -600,7 +599,7 @@ struct cache {
 	PVOID		context;
 	CACHE_MANAGER_CALLBACKS calls;
 	PDEVICE_OBJECT	dev;
-	FILE_OBJECT	file;			/* pour les IRP */
+	FILE_OBJECT	file;			/* for the IRPs */
 	LONG		users;
 	LONGLONG	size;
 	struct page	*slots[SLOTS];
@@ -647,7 +646,7 @@ static void drop_pages(struct cache *c, LONGLONG from, LONGLONG to)
 	}
 }
 
-/* Plus personne, plus rien a ecrire : le cache rend ses fichiers. */
+/* Nobody left, nothing left to write: the cache gives its files back. */
 static void release_cache(struct cache *c)
 {
 	struct cache	**pp;
@@ -737,7 +736,7 @@ VOID NTAPI my_CcSetFileSizes(PFILE_OBJECT f, PCC_FILE_SIZES sizes)
 
 	if (!c)
 		fatal("CcSetFileSizes sans cache");
-	/* comme Windows : la fin de la derniere page garde son ancien contenu */
+	/* like Windows: the end of the last page keeps its old content */
 	if (sizes->FileSize.QuadPart < c->size)
 		drop_pages(c, (sizes->FileSize.QuadPart + PAGE - 1) / PAGE, MAXLONGLONG);
 	c->size = sizes->FileSize.QuadPart;
@@ -837,7 +836,7 @@ void lazy_writer(ULONG one_in)
 	}
 }
 
-/* Une page a modifier. whole : son contenu actuel ne compte pas. */
+/* A page to be changed. whole: its current content does not matter. */
 static struct page *get_page(PFILE_OBJECT f, LONGLONG no, BOOLEAN whole)
 {
 	struct cache	*c = cache_of(f->SectionObjectPointer);
@@ -939,7 +938,7 @@ VOID NTAPI my_CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_
 VOID NTAPI my_CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { (void)f; (void)m; fatal("CcMdlReadComplete non simule"); }
 VOID NTAPI unused(VOID) { fatal("fonction FastIo appelee"); }
 
-/* --- FsRtl et partage --- */
+/* --- FsRtl and share access --- */
 
 static int live_locks;
 PFILE_LOCK NTAPI my_FsRtlAllocateFileLock(PVOID a, PVOID b)
@@ -959,7 +958,7 @@ NTSTATUS NTAPI my_FsRtlProcessFileLock(PFILE_LOCK l, PIRP irp, PVOID c) { (void)
 VOID NTAPI my_FsRtlTeardownPerStreamContexts(PFSRTL_ADVANCED_FCB_HEADER h) { check(IsListEmpty(&h->FilterContexts), "contextes de filtre"); }
 BOOLEAN NTAPI my_FsRtlIsNtstatusExpected(NTSTATUS s) { return s != STATUS_ACCESS_VIOLATION && s != STATUS_DATATYPE_MISALIGNMENT && s != STATUS_ILLEGAL_INSTRUCTION && s != STATUS_INSTRUCTION_MISALIGNMENT; }
 
-/* Une demande d'avertissement en attente. */
+/* A pending notification request. */
 static struct { PIRP irp; PVOID ctx; } notify;
 VOID NTAPI my_FsRtlNotifyInitializeSync(PNOTIFY_SYNC *s) { *s = my_ExAllocatePoolWithTag(PagedPool, 32, 'yfiN'); if (!*s) RtlRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); }
 VOID NTAPI my_FsRtlNotifyUninitializeSync(PNOTIFY_SYNC *s) { my_ExFreePoolWithTag(*s, 'yfiN'); *s = NULL; }
@@ -1061,7 +1060,7 @@ ULONG __cdecl my_DbgPrintEx(ULONG id, ULONG level, PCSTR fmt, ...)
 	return 0;
 }
 
-/* --- Fil systeme, registre, signalements --- */
+/* --- System thread, registry, notifications --- */
 
 NTSTATUS NTAPI my_PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o, HANDLE p, PCLIENT_ID c, PKSTART_ROUTINE fn, PVOID arg)
 {

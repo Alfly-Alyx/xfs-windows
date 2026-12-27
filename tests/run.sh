@@ -1,7 +1,7 @@
 #!/bin/bash
-# Controle les executables Windows avec les outils et le noyau Linux.
-# A lancer en root sous Linux : xfsprogs 6.6, wine et le module xfs requis.
-# N'ecrit que dans des fichiers image d'un dossier temporaire.
+# Checks the Windows executables with the Linux tools and kernel.
+# Run as root on Linux: xfsprogs 6.6, wine and the xfs module are required.
+# Only writes to image files in a temporary directory.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../build
@@ -20,7 +20,7 @@ win()
 	env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" "$WINE" "$build/$exe" "$@"
 }
-# Les outils Windows recoivent un nom relatif au dossier temporaire.
+# The Windows tools get a name relative to the temporary directory.
 wmkfs()   { (cd "$T" && win mkfs.xfs.exe "$@"); }
 wrepair() { (cd "$T" && win xfs_repair.exe "$@"); }
 clean_images() { rm -f "${T:?}"/*.img; }
@@ -38,12 +38,12 @@ write_ok()
 	umount "$T/mnt" && [ $r = 0 ] && xfs_repair -n -f "$1"
 }
 
-# --- mkfs : comparaison avec le mkfs Linux, relecture, montage et ecriture
+# --- mkfs: comparison with the Linux mkfs, reading back, mounting and writing
 mkfs_case()
 {
 	local size=$1; shift
 	local n="mkfs $size${*:+ $*}" i="$T/w.img"
-	# Ubuntu desactive nrext64 par defaut, pas xfsprogs : on l'impose.
+	# Ubuntu disables nrext64 by default, xfsprogs does not: force it.
 	case "$*" in *nrext64*|*crc=0*) ;; *) set -- -i nrext64=1 "$@";; esac
 	clean_images
 	truncate -s "$size" "$i" "$T"/l{1,2,3}.img
@@ -55,7 +55,7 @@ mkfs_case()
 	check "$n : identique a Linux" python3 -I "$here/compare.py" "$i" "$T"/l{1,2,3}.img
 	check "$n : xfs_repair -n Linux" xfs_repair -n -f "$i"
 	check "$n : xfs_repair -n Windows" wrepair -n w.img
-	# Le noyau de test peut etre compile sans l'ancien format V4 (crc=0).
+	# The test kernel may be built without the old V4 format (crc=0).
 	if [[ "$*" == *crc=0* ]] && ! mount_ro "$T/l1.img" 2>/dev/null; then
 		echo "SAUTE  $n : ce noyau ne monte pas le format V4"
 		return
@@ -76,7 +76,7 @@ mkfs_case 1G -m crc=0
 mkfs_case 4G -d su=64k,sw=4 -l su=64k
 mkfs_case 8G -L openxfs -d agcount=16
 
-# --- mkfs -p : fichiers copies dans l'image a la creation
+# --- mkfs -p: files copied into the image when it is created
 clean_images
 head -c 5000000 /dev/urandom >"$T/gros"; printf bonjour >"$T/petit"
 cat >"$T/proto" <<'P'
@@ -103,7 +103,7 @@ proto()
 }
 check "mkfs -p : fichiers relus par Linux" proto
 
-# --- xfs_repair : image remplie par le noyau Linux, puis abimee
+# --- xfs_repair: image filled by the Linux kernel, then damaged
 clean_images
 truncate -s 2G "$T/base.img"
 mkfs.xfs -q -m uuid=$UUID "$T/base.img"
@@ -130,7 +130,7 @@ check "repair : image Linux saine, -n" wrepair -n w.img
 check "repair : image Linux saine, reparation" wrepair w.img
 check "repair : image Linux saine, fichiers intacts" sums "$T/w.img"
 
-# $1 nom, $2 fichiers attendus intacts (1/0), le reste : commandes xfs_db
+# $1 name, $2 files expected intact (1/0), the rest: xfs_db commands
 damage()
 {
 	local n="repair, $1" keep=$2 c a=() l w rl rw; shift 2
@@ -162,7 +162,7 @@ damage "arbre rmap" 1 "agf 0" "addr rmaproot" "write -d magic 0"
 damage "inode racine" 0 "inode $root" "write -d core.mode 0"
 damage "bloc d'un grand repertoire" 0 "inode $grand" "dblock 0" "write -d dhdr.hdr.magic 0"
 
-# --- journal non rejoue : refus attendu, sans toucher a l'image
+# --- journal not replayed: refusal expected, without touching the image
 copy base.img w.img
 mount -o loop "$T/w.img" "$T/mnt"
 mkdir "$T/mnt/nouveau"; touch "$T/mnt/nouveau/"{a,b,c}
@@ -174,7 +174,7 @@ if [ $rl = 2 ] && [ $rw = 2 ]; then ok "journal non rejoue : refus"
 else ko "journal non rejoue : code Linux $rl, Windows $rw"; fi
 check "journal non rejoue : image inchangee" sha256sum -c "$T/avant"
 
-# --- reparation au-dela de 4 Gio : AGF et AGI du dernier groupe d'une image de 8 Tio
+# --- repair beyond 4 GiB: AGF and AGI of the last group of an 8 TiB image
 clean_images
 truncate -s 8T "$T/w.img"
 mkfs.xfs -q "$T/w.img"
@@ -186,7 +186,7 @@ else
 	check "repair 8T, groupe $last : Linux la juge saine" xfs_repair -n -f "$T/w.img"
 fi
 
-# --- garde-fous
+# --- safeguards
 truncate -s 1G "$T/x.img"; echo donnees | dd of="$T/x.img" conv=notrunc 2>/dev/null
 if wmkfs -q x.img >"$T/log" 2>&1; then ko "image non vide sans -f"
 else ok "image non vide refusee sans -f"; fi

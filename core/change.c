@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Modifications d'un volume. Repris de xfs_inode.c (Linux 6.6), Copyright (c)
- * 2000-2006 Silicon Graphics, Inc., sans les verrous : une operation a la fois.
+ * Changes to a volume. Taken from xfs_inode.c (Linux 6.6), Copyright (c) 2000-2006 Silicon
+ * Graphics, Inc., without the locks: one operation at a time.
  */
 #include "xfs_log_recover.h"
 #include "replay.h"
@@ -10,7 +10,7 @@
 #include "xfs_refcount.h"
 #include "xfs_refcount_btree.h"
 
-/* ili_lock_flags non nul : la transaction ne garde pas l'inode apres sa fin. */
+/* nonzero ili_lock_flags: the transaction does not keep the inode after its end. */
 #define LOCKED	1
 #define NAME(name, len, type)	{ (const unsigned char *)(name), (len), (type) }
 
@@ -21,7 +21,7 @@ ftype_of(
 	return libxfs_mode_to_ftype(VFS_I(ip)->i_mode);
 }
 
-/* Apres une erreur, les tampons modifies ne valent plus rien. */
+/* After an error, the modified buffers are worthless. */
 int
 xc_op_done(
 	struct xc_vol		*vol,
@@ -47,7 +47,7 @@ xc_op_cancel(
 	return xc_op_done(vol, dirty, error);
 }
 
-/* Un lot moyen, a une frontiere d'operation. */
+/* A medium batch, at an operation boundary. */
 int
 xc_op_finish(
 	struct xc_vol		*vol)
@@ -70,7 +70,7 @@ xc_log_counters(
 	return libxfs_trans_commit(tp);
 }
 
-/* L'inode n'a plus de nom : le mettre en tete de sa liste dans l'AGI. */
+/* The inode has no name any more: put it first in its list in the AGI. */
 static int
 unlink_inode(
 	struct xfs_trans	*tp,
@@ -122,7 +122,7 @@ bump_link(
 	libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
 }
 
-/* Rendre l'inode et ses blocs, s'il n'a plus de nom. */
+/* Free the inode and its blocks, if it has no name any more. */
 static int
 inactivate(
 	struct xfs_inode	*ip)
@@ -227,7 +227,7 @@ do_remove(
 	libxfs_trans_ijoin(tp, dp, 0);
 	libxfs_trans_ijoin(tp, ip, 0);
 	if (is_dir) {
-		error = drop_link(tp, dp);		/* ".." de ip */
+		error = drop_link(tp, dp);		/* ".." of ip */
 		if (!error)
 			error = drop_link(tp, ip);	/* "." */
 	} else {
@@ -256,7 +256,7 @@ out:
 	return error;
 }
 
-/* xfs_rename(), sans echange ni « whiteout ». */
+/* xfs_rename(), without exchange or whiteout. */
 static NOINLINE int
 do_rename(
 	struct xc_inode		*xfrom,
@@ -277,7 +277,7 @@ do_rename(
 	bool			is_dir, new_parent;
 	int			error;
 
-	/* Le meme dossier peut arriver sous deux copies : n'en garder qu'une. */
+	/* The same directory can come as two copies: keep only one. */
 	if (tdp->i_ino == sdp->i_ino)
 		tdp = sdp;
 	new_parent = tdp != sdp;
@@ -290,7 +290,7 @@ do_rename(
 	else if (error)
 		return error;
 	if (tino == ino)
-		return 0;		/* deux noms du meme fichier */
+		return 0;		/* two names of the same file */
 	error = libxfs_iget(mp, NULL, ino, 0, &ip);
 	if (error)
 		return error;
@@ -314,7 +314,7 @@ do_rename(
 	error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_rename, res, 0, 0, &tp);
 	if (error)
 		goto out;
-	/* Sans verrou declare, libxfs n'en garderait que deux d'une etape a l'autre. */
+	/* Without a declared lock, libxfs would only keep two of them from one step to the next. */
 	libxfs_trans_ijoin(tp, sdp, LOCKED);
 	if (new_parent)
 		libxfs_trans_ijoin(tp, tdp, LOCKED);
@@ -380,8 +380,8 @@ out:
 }
 
 /*
- * Les blocs de cette partie du fichier sont-ils partages ? *len est reduit a une
- * partie qui l'est, ou ne l'est pas, tout entiere.
+ * Are the blocks of this part of the file shared? *len is reduced to a part that is, or is
+ * not, as a whole.
  */
 static int
 is_shared(
@@ -450,9 +450,9 @@ do_allocate(
 		return -EFBIG;
 
 	/*
-	 * L'appelant ecrit dans ces blocs avant que le lot soit journalise. S'ils
-	 * viennent d'etre rendus par un autre fichier, une coupure rendrait a
-	 * celui-ci des blocs au contenu change : journaliser d'abord.
+	 * The caller writes to these blocks before the batch is journaled. If another file
+	 * has just freed them, a power cut would give it back blocks with changed content:
+	 * write the journal first.
 	 */
 	if (vol->journal.freed) {
 		error = journal_commit(&vol->journal);
@@ -474,7 +474,7 @@ do_allocate(
 		error = 0;
 		if (xfs_is_reflink_inode(ip)) {
 			error = is_shared(tp, ip, first, &count, &shared);
-			/* l'autre fichier garde ces blocs ; en prendre d'autres */
+			/* the other file keeps these blocks; take others */
 			if (!error && shared)
 				error = libxfs_bunmapi(tp, ip, first, count, 0,
 						1, &nr);
@@ -498,7 +498,7 @@ do_allocate(
 			return error;
 	}
 	vol->journal.fresh = true;
-	return 0;	/* pas de lot ici : le contenu n'est pas encore ecrit */
+	return 0;	/* no batch here: the content is not written yet */
 }
 
 static NOINLINE int
@@ -530,7 +530,7 @@ do_truncate(
 	return error ? error : xc_op_finish(vol);
 }
 
-/* xfs_symlink_write_target() de Linux */
+/* xfs_symlink_write_target() of Linux */
 static int
 write_target(
 	struct xfs_trans	*tp,
@@ -713,7 +713,7 @@ do_refresh(
 	error = libxfs_iget(ip->i_mount, NULL, ip->i_ino, 0, &now);
 	if (error)
 		return error;
-	/* echanger les contenus : l'appelant garde son pointeur */
+	/* swap the contents: the caller keeps its pointer */
 	old = *ip;
 	*ip = *now;
 	*now = old;
@@ -721,7 +721,7 @@ do_refresh(
 	return 0;
 }
 
-/* Attributs etendus de l'espace « user » */
+/* Extended attributes of the "user" namespace */
 static NOINLINE int
 do_getxattr(
 	struct xc_inode		*xip,
@@ -771,7 +771,7 @@ do_setxattr(
 	return error ? error : xc_op_finish(vol);
 }
 
-/* --- Fonctions publiques --- */
+/* --- Public functions --- */
 
 int
 xc_writable(
@@ -796,7 +796,7 @@ do_set_label(
 	char			old[sizeof(sb->sb_fname)];
 	int			error;
 
-	/* 12 octets, sans zero final s'ils sont tous pris */
+	/* 12 bytes, without a final zero if they are all used */
 	memcpy(old, sb->sb_fname, sizeof(old));
 	memset(sb->sb_fname, 0, sizeof(old));
 	memcpy(sb->sb_fname, label, strnlen(label, sizeof(old)));

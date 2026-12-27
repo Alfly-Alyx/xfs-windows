@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Faux noyau : juste assez pour appeler openxfs.sys comme le ferait Windows. */
+/* Fake kernel: just enough to call openxfs.sys as Windows would. */
 #ifndef NTOS_H
 #define NTOS_H
 
@@ -12,10 +12,10 @@
 struct disk {
 	DRIVER_OBJECT	driver;
 	DEVICE_OBJECT	dev;
-	PVPB		vpb;		/* dev.Vpb au depart */
+	PVPB		vpb;		/* dev.Vpb at the start */
 	uint64_t	size;
 	ULONG		sector;
-	BOOLEAN		gone;		/* disque arrache */
+	BOOLEAN		gone;		/* disk unplugged */
 	BOOLEAN		writable, hotplug;
 	LONG		refs;
 	ULONG		reads, writes;
@@ -24,25 +24,25 @@ struct disk {
 
 extern struct disk	disk;
 extern PDEVICE_OBJECT	fs_device;		/* IoRegisterFileSystem */
-extern LONG		held;			/* ressources non rendues */
-extern LONG		critical;		/* regions critiques ouvertes */
-extern LONG		pools, pools_core;	/* blocs vivants */
-extern LONG		devices;		/* volumes crees */
-extern LONG		fail_in;		/* n-ieme allocation refusee ; 0 : jamais */
-extern BOOLEAN		fail_core;		/* y compris celles du coeur */
-extern LONG		letters;		/* lettres de lecteur demandees */
+extern LONG		held;			/* resources not released */
+extern LONG		critical;		/* open critical regions */
+extern LONG		pools, pools_core;	/* live blocks */
+extern LONG		devices;		/* volumes created */
+extern LONG		fail_in;		/* n-th allocation refused; 0: never */
+extern BOOLEAN		fail_core;		/* including those of the core */
+extern LONG		letters;		/* drive letters requested */
 extern PDRIVER_OBJECT	fsd;
 
 void	check(BOOLEAN ok, const char *what);
 extern int errors;
 
-/* Un IRP complet vers dev ; rend IoStatus.Status. */
-extern BOOLEAN		busy_close;		/* IRP_MJ_CLOSE ne peut pas prendre de verrou */
-extern ULONG		reports;		/* changements signales */
+/* A complete IRP to dev; returns IoStatus.Status. */
+extern BOOLEAN		busy_close;		/* IRP_MJ_CLOSE can't take a lock */
+extern ULONG		reports;		/* reported changes */
 extern WCHAR		last_report[600];
-/* Ce que le cache garde encore : l'ecrire (une page sur n), rendre les fichiers. */
+/* What the cache still holds: write it (one page out of n), give the files back. */
 void	lazy_writer(ULONG n);
-/* TRUE : le cache garde ce fichier ferme, il enverra IRP_MJ_CLOSE lui-meme. */
+/* TRUE: the cache keeps this closed file, it will send IRP_MJ_CLOSE itself. */
 BOOLEAN	cache_keeps(PFILE_OBJECT file, PVPB vpb);
 void	drop_vpb(PVPB vpb);
 ULONG	rnd(ULONG n);

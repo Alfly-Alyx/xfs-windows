@@ -1,1 +1,1 @@
-/* Voir kernel_shim.h. */
+/* See kernel_shim.h. */

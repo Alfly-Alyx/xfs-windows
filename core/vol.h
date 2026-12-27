@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Interne au coeur : un volume, et le retour apres une erreur fatale. */
+/* Internal to the core: a volume, and the return after a fatal error. */
 #ifndef OPENXFS_CORE_VOL_H
 #define OPENXFS_CORE_VOL_H
 
@@ -10,11 +10,11 @@ struct xc_vol {
 	struct libxfs_init	xi;
 	struct journal		journal;
 	bool			writable;
-	bool			direct;	/* voir replay_in_memory() */
-	bool			dead;	/* apres xc_panic() */
+	bool			direct;	/* see replay_in_memory() */
+	bool			dead;	/* after xc_panic() */
 };
 
-/* Un seul type : le coeur ne manipule jamais la structure de l'appelant. */
+/* A single type: the core never handles the structure of the caller. */
 #define XI(ip)		((struct xfs_inode *)(ip))
 
 int xc_setjmp(void *buf) __attribute__((returns_twice));
@@ -28,17 +28,17 @@ int xc_kill_vol(struct xc_vol *vol);
 	((vol)->dead ? -EIO : \
 	 xc_setjmp(xc_panic_buf) ? xc_kill_vol(vol) : (call))
 
-/* change.c : compteurs exacts dans le superbloc, avant une fin propre */
+/* change.c: exact counters in the superblock, before a clean end */
 int xc_log_counters(struct xc_vol *vol);
 
-/* Fonctions publiques qui modifient le volume. */
+/* Public functions that change the volume. */
 #define CHANGE(vol, call) \
 	(!(vol)->journal.on ? ((vol)->dead ? -EIO : -EROFS) : GUARD(vol, call))
 
-/* Fin d'une operation (change.c). dirty : une erreur condamne le volume. */
+/* End of an operation (change.c). dirty: an error condemns the volume. */
 int xc_op_done(struct xc_vol *vol, bool dirty, int error);
 int xc_op_cancel(struct xc_vol *vol, struct xfs_trans *tp, int error);
-/* Peut journaliser le lot, s'il est gros. */
+/* Can journal the batch, if it is large. */
 int xc_op_finish(struct xc_vol *vol);
 
 #endif

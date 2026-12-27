@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Decrit un volume monte par Linux comme Windows doit le voir (tests/fsd/test.c)."""
+"""Describes a volume mounted by Linux as Windows must see it (tests/fsd/test.c)."""
 import hashlib
 import os
 import stat
@@ -12,7 +12,7 @@ hashes = {}
 
 
 def wide(name):
-    """Nom XFS (octets) -> nom Windows."""
+    """XFS name (bytes) -> Windows name."""
     dots = name in (b".", b"..")
     res, i = "", 0
     while i < len(name):
@@ -38,7 +38,7 @@ def target(link):
 
 
 def follow(path):
-    """Cible d'un lien, sans sortir du volume ; None si elle n'existe pas."""
+    """Target of a link, without leaving the volume; None if it does not exist."""
     done, todo, links = [], path[len(top):].split(b"/"), 0
     while todo:
         p = todo.pop(0)

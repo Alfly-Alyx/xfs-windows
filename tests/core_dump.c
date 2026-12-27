@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Decrit tout le contenu d'une image avec core/, sans rien ecrire. Meme format
- * que tests/core_tree.py, qui lit le volume monte par Linux.
+ * Describes the whole content of an image with core/, without writing anything. Same format
+ * as tests/core_tree.py, which reads the volume mounted by Linux.
  */
 #include <windows.h>
 #include <bcrypt.h>
@@ -21,7 +21,7 @@ static HANDLE		image;
 static int		bad;
 static struct xc_vol	*vol;
 static uint8_t		data[1 << 20];
-static uint64_t		seen[1 << 20];		/* table de hachage d'inodes */
+static uint64_t		seen[1 << 20];		/* hash table of inodes */
 
 static void fail(const char *what, const char *path, int error)
 {
@@ -91,7 +91,7 @@ static int collect(void *ctx, const char *name, unsigned int len, uint64_t ino,
 	static int n;
 
 	(void)pos;
-	/* s'arreter souvent, pour essayer la reprise */
+	/* stop often, to try resuming */
 	if (++n % 7 == 0)
 		return 0;
 	e = calloc(1, sizeof(*e));
@@ -180,7 +180,7 @@ int main(int argc, char **argv)
 	if (image == INVALID_HANDLE_VALUE || !GetFileSizeEx(image, &size))
 		return 1;
 	disk.size = size.QuadPart;
-	/* monter deux fois : le demontage doit tout rendre */
+	/* mount twice: the unmount must give everything back */
 	if (xc_init())
 		return 1;
 	for (i = 0; i < 2; i++) {

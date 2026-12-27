@@ -1,6 +1,6 @@
 #!/bin/bash
-# Compare la lecture d'un volume par core/ (core_dump.exe, sous wine) a celle du
-# noyau Linux : noms, inodes, tailles, dates, contenus et liens. En root.
+# Compares how core/ reads a volume (core_dump.exe, under wine) with the Linux
+# kernel: names, inodes, sizes, dates, contents and links. As root.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
@@ -38,7 +38,7 @@ compare()
 	[ "$s" = "$(sha256sum <v.img)" ] || ko "$1 : image modifiee"
 	rm -f avant.img
 }
-volume()	# gros-dossier options de mkfs
+volume()	# large-directory mkfs options
 {
 	local big=$1; shift
 	rm -f v.img; truncate -s 2G v.img
@@ -46,7 +46,7 @@ volume()	# gros-dossier options de mkfs
 	(fill "$big"); umount mnt
 	compare "${*:-defaut}"
 }
-# refus : code 10 + classe (xfs_core.h)
+# refusals: code 10 + class (xfs_core.h)
 refuse() { dump; [ $code = $2 ] && ok "refus, $1" || ko "refus, $1 : code $code au lieu de $2"; }
 if [ -z "${SEUL:-}" ]; then
 volume 60000 -L Essai
@@ -56,7 +56,7 @@ volume 6001 -b size=16384
 volume 6001 -s size=4096 -m rmapbt=1 -d agcount=16
 volume 6001 -m reflink=0,rmapbt=0,finobt=0,bigtime=0 -i sparse=0,nrext64=0 -n ftype=1
 
-# --- v4 : ce noyau ne le monte pas, on compare aux fichiers d'origine
+# --- v4: this kernel does not mount it, compare with the original files
 rm -rf src; mkdir -p src/d; head -c 300000 /dev/urandom >src/d/f; echo a >src/a
 cat >proto <<P
 x
@@ -72,7 +72,7 @@ rm -f v.img; truncate -s 1G v.img; mkfs.xfs -q -m crc=0 -p proto v.img; dump
 if [ $code = 0 ] && grep -q "$(sha1sum <src/d/f | cut -d' ' -f1)" win.txt &&
    grep -q "$(sha1sum <src/a | cut -d' ' -f1)" win.txt; then ok "format v4"; else ko "format v4 ($code)"; fi
 
-# --- refus
+# --- refusals
 rm -f v.img; truncate -s 1G v.img; refuse "image vide" 11
 mkfs.ext4 -q -F v.img; refuse "ext4" 11
 mkfs.xfs -q -f v.img; printf '\1' | dd of=v.img bs=1 seek=126 conv=notrunc status=none; refuse "formatage inacheve" 14
@@ -81,9 +81,9 @@ mkfs.xfs -q -f v.img; truncate -s 900M v.img; refuse "volume tronque" 14
 rm -f v.img; truncate -s 1G v.img; mkfs.xfs -q -f v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x8000001b' v.img >/dev/null; refuse "option inconnue" 13
 fi
 
-# --- disque debranche sans demontage : Linux rejoue le journal sur une copie, le
-# coeur le rejoue en memoire
-debranche()	# graine duree processus drapeau options de mkfs
+# --- disk cut off without unmounting: Linux replays the journal on a copy, the
+# core replays it in memory
+debranche()	# seed duration processes flag mkfs options
 {
 	local seed=$1 secs=$2 procs=$3 flag=$4 i s; shift 4
 	rm -f v.img; truncate -s 2G v.img
@@ -93,7 +93,7 @@ debranche()	# graine duree processus drapeau options de mkfs
 	done
 	sleep "$secs"; xfs_io -x -c "shutdown $flag" mnt; wait; umount mnt
 	s=$(sha256sum <v.img); cp --sparse=always v.img lin.img
-	# lecture seule : Linux rejoue, mais garde les blocs reserves en fin de fichier
+	# read-only: Linux replays, but keeps the blocks reserved at the end of files
 	local dev; dev=$(losetup -f --show lin.img)
 	mount -o ro "$dev" mnt || { losetup -d "$dev"; ko "debranche $* : montage par Linux"; return; }
 	python3 "$here/core_tree.py" mnt "$(blkid -p -o value -s LABEL lin.img)" | sort >lin.txt; umount mnt; losetup -d "$dev"

@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * openxfs.sys : systeme de fichiers XFS pour Windows x64.
+ * openxfs.sys: XFS filesystem for Windows x64.
  *
- * Ordre des verrous : global.lock, vcb->lock, fcb->resource, fcb->paging,
- * fcb->map_lock, verrou du coeur. L'emplacement des blocs d'un fichier est garde
- * dans le FCB : lire, ou ecrire par-dessus des blocs existants, ne demande que
- * map_lock. Une ecriture de page ne prend que map_lock et le verrou du coeur, et
- * personne n'attend le cache en les tenant.
+ * Lock order: global.lock, vcb->lock, fcb->resource, fcb->paging, fcb->map_lock, core lock.
+ * The location of the blocks of a file is kept in the FCB: reading, or writing over existing
+ * blocks, only takes map_lock. A paging write only takes map_lock and the core lock, and
+ * nobody waits for the cache while holding them.
  */
 #ifndef OPENXFS_FSD_H
 #define OPENXFS_FSD_H
@@ -21,10 +20,10 @@
 #pragma clang diagnostic pop
 #include "xfs_core.h"
 
-/* une fonction, et non une lecture directe : tests/fsd la remplace */
+/* a function, and not a direct read: tests/fsd replaces it */
 NTKERNELAPI VOID NTAPI KeQuerySystemTimePrecise(PLARGE_INTEGER time);
 
-/* Les en-tetes ne sont pas ceux de Microsoft : verifier ce qui compte. */
+/* The headers are not those of Microsoft: check what matters. */
 #ifndef MdlMappingNoExecute
 #define MdlMappingNoExecute	0x40000000
 #endif
@@ -43,65 +42,65 @@ C_ASSERT(FIELD_OFFSET(FSRTL_COMMON_FCB_HEADER, AllocationSize) == 0x18);
 C_ASSERT(FIELD_OFFSET(FSRTL_ADVANCED_FCB_HEADER, FilterContexts) == 0x38);
 
 #define TAG_FSD		'dSFX'
-#define NAME_CHARS	XC_NAME_MAX	/* un octet donne au plus un caractere */
+#define NAME_CHARS	XC_NAME_MAX	/* a byte gives at most one character */
 
 struct extent {
-	ULONGLONG	off;		/* dans le fichier */
+	ULONGLONG	off;		/* in the file */
 	ULONGLONG	len;
-	LONGLONG	disk;		/* ou XC_HOLE, ou DELAYED */
+	LONGLONG	disk;		/* or XC_HOLE, or DELAYED */
 };
 
-/* Partie ecrite dans le cache : place comptee, blocs pas encore choisis. */
+/* Part written to the cache: space is counted, blocks are not chosen yet. */
 #define DELAYED		(XC_HOLE - 1)
 
 enum fcb_kind { FCB_VOLUME, FCB_DIR, FCB_FILE, FCB_LINK, FCB_OTHER };
 
 struct vcb;
 
-/* Un des noms d'un fichier, tant qu'il est ouvert par ce nom. */
+/* One of the names of a file, as long as it is open by that name. */
 struct name {
 	LIST_ENTRY		link;		/* fcb->names */
 	LONG			refs, handles;
-	BOOLEAN			deleting;	/* a la fermeture de la derniere poignee */
+	BOOLEAN			deleting;	/* when the last handle is closed */
 	uint64_t		parent;
-	UNICODE_STRING		path;		/* noms tels qu'ils sont sur le disque */
-	ULONG			len;		/* dernier nom, en octets ; racine : 0 */
+	UNICODE_STRING		path;		/* names as they are on the disk */
+	ULONG			len;		/* last name, in bytes; root: 0 */
 	char			utf8[XC_NAME_MAX];
 };
 
 struct fcb {
-	FSRTL_ADVANCED_FCB_HEADER header;	/* en premier : lu par Windows */
+	FSRTL_ADVANCED_FCB_HEADER header;	/* first: read by Windows */
 	SECTION_OBJECT_POINTERS	section;
 	ERESOURCE		resource, paging;
 	FAST_MUTEX		mutex;
-	PFILE_LOCK		lock;		/* alloue par Windows : sa taille varie */
+	PFILE_LOCK		lock;		/* allocated by Windows: its size varies */
 	SHARE_ACCESS		share;
 	enum fcb_kind		kind;
 	ULONG			attributes;
 	struct vcb		*vcb;
 	LIST_ENTRY		link;		/* vcb->fcbs */
-	LONG			opens;		/* objets fichier */
-	LONG			handles;	/* sans IRP_MJ_CLEANUP */
+	LONG			opens;		/* file objects */
+	LONG			handles;	/* without IRP_MJ_CLEANUP */
 	LIST_ENTRY		names;
-	struct xc_inode		*ip;		/* NULL : volume ferme, ou supprime */
-	struct xc_stat		st;		/* vue de Windows : cache compris */
+	struct xc_inode		*ip;		/* NULL: volume closed, or deleted */
+	struct xc_stat		st;		/* as Windows sees it: cache included */
 	ULONG			tag;		/* FCB_LINK */
-	ULONGLONG		disk_size;	/* taille connue du coeur */
-	ERESOURCE		map_lock;	/* protege tout ce qui suit */
-	struct extent		*map;		/* memoire paginee, sans trou */
+	ULONGLONG		disk_size;	/* size known to the core */
+	ERESOURCE		map_lock;	/* protects everything below */
+	struct extent		*map;		/* paged memory, without gaps */
 	ULONG			nr_map, max_map;
 	BOOLEAN			mapped;
-	BOOLEAN			trimmed;	/* aucun bloc apres la fin */
-	BOOLEAN			new_times;	/* dates de st a enregistrer */
+	BOOLEAN			trimmed;	/* no block after the end */
+	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
 };
 
 struct ccb {
-	struct name		*name;		/* NULL : volume */
+	struct name		*name;		/* NULL: volume */
 	struct fcb		*fcb;
 	LIST_ENTRY		closing;	/* global.closes */
 	BOOLEAN			delete_on_close, wrote, keep_mtime;
-	UNICODE_STRING		pattern;	/* recherche en cours, en majuscules */
+	UNICODE_STRING		pattern;	/* current search, in upper case */
 	BOOLEAN			started, single, eof;
 	uint64_t		pos;
 };
@@ -110,12 +109,12 @@ struct dirindex;
 
 #define VCB_LOCKED	1	/* FSCTL_LOCK_VOLUME */
 #define VCB_DISMOUNTED	2
-#define VCB_REWRITTEN	4	/* ecrit par un outil de formatage */
-#define VCB_LOST	8	/* disque parti ou change : ne plus rien ecrire */
-#define VCB_HOTPLUG	16	/* disque qu'on peut arracher : ecrire sans attendre */
+#define VCB_REWRITTEN	4	/* written by a format tool */
+#define VCB_LOST	8	/* disk gone or changed: write nothing any more */
+#define VCB_HOTPLUG	16	/* disk that can be unplugged: write without waiting */
 
-struct vcb {				/* extension du peripherique de volume */
-	struct fcb	volume;			/* ouverture du volume lui-meme */
+struct vcb {				/* extension of the volume device */
+	struct fcb	volume;			/* open of the volume itself */
 	PDEVICE_OBJECT	device, target;
 	PVPB		vpb, spare_vpb;
 	ERESOURCE	lock;
@@ -126,17 +125,17 @@ struct vcb {				/* extension du peripherique de volume */
 	LIST_ENTRY	fcbs;
 	LIST_ENTRY	notify;
 	PNOTIFY_SYNC	notify_sync;
-	ULONG		sector;			/* octets par secteur du disque */
+	ULONG		sector;			/* bytes per sector of the disk */
 	ULONGLONG	size;
-	struct xc_vol	*vol;			/* NULL si bad */
+	struct xc_vol	*vol;			/* NULL if bad */
 	struct xc_info	info;
-	NTSTATUS	bad;			/* volume XFS illisible */
+	NTSTATUS	bad;			/* unreadable XFS volume */
 	BOOLEAN		writable;
 	BOOLEAN		has_trim, trim_on_delete;
-	BOOLEAN		dirty;			/* modifications a journaliser */
-	volatile LONG64	reserved;		/* blocs promis aux parties DELAYED */
-	PVOID		super;			/* premier secteur, pour verifier */
-	struct dirindex	*indexes;		/* sous le verrou du coeur */
+	BOOLEAN		dirty;			/* changes to be journaled */
+	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
+	PVOID		super;			/* first sector, for verification */
+	struct dirindex	*indexes;		/* under the core lock */
 };
 
 struct global {
@@ -147,12 +146,12 @@ struct global {
 	CACHE_MANAGER_CALLBACKS cache;
 	FAST_IO_DISPATCH fast_io;
 	PVOID		pnp;
-	LIST_ENTRY	vcbs;			/* sous global.lock */
+	LIST_ENTRY	vcbs;			/* under global.lock */
 	LIST_ENTRY	closes;
 	FAST_MUTEX	closes_lock;
 	KEVENT		wake;
 	BOOLEAN		read_only;
-	BOOLEAN		no_trim;		/* reglage de Windows, commun a NTFS */
+	BOOLEAN		no_trim;		/* setting of Windows, shared with NTFS */
 };
 extern struct global global;
 
@@ -161,10 +160,10 @@ extern struct global global;
 #define SP(irp)		IoGetCurrentIrpStackLocation(irp)
 #define ROUND_UP(x, unit)	(((ULONGLONG)(x) + (unit) - 1) & ~((ULONGLONG)(unit) - 1))
 
-PVOID	fsd_alloc(SIZE_T size);			/* pagine, a zero */
+PVOID	fsd_alloc(SIZE_T size);			/* paged, zeroed */
 void	fsd_free(PVOID p);
 
-/* core_call.c : fn s'execute seule, sur une pile agrandie */
+/* core_call.c: fn runs alone, on an expanded stack */
 NTSTATUS core_run(void (*fn)(void *), void *arg);
 NTSTATUS core_status(int error);
 
@@ -180,28 +179,28 @@ NTSTATUS lock_user_buffer(PIRP irp, ULONG len, LOCK_OPERATION op);
 
 /* names.c */
 ULONG	name_to_utf16(const char *name, ULONG len, WCHAR *out);
-LONG	name_to_utf8(const WCHAR *name, ULONG chars, char *out);	/* -1 : invalide */
+LONG	name_to_utf8(const WCHAR *name, ULONG chars, char *out);	/* -1: invalid */
 BOOLEAN	same_name(const WCHAR *a, const WCHAR *b, ULONG chars);
 struct lookup {
 	struct vcb		*vcb;
 	struct xc_inode		*dir;
 	uint64_t		dir_ino;
-	const WCHAR		*name;		/* un seul nom */
+	const WCHAR		*name;		/* one name only */
 	ULONG			chars;
 	BOOLEAN			exact;
-	uint64_t		ino;		/* resultat */
+	uint64_t		ino;		/* result */
 	WCHAR			found[NAME_CHARS];
 	ULONG			found_chars;
 };
-int	lookup_name(struct lookup *l);		/* dans core_run */
-void	free_indexes(struct vcb *vcb);		/* dans core_run */
-/* Un nom vient d'etre ajoute au dossier, ou retire. Dans core_run. */
+int	lookup_name(struct lookup *l);		/* in core_run */
+void	free_indexes(struct vcb *vcb);		/* in core_run */
+/* A name was just added to the directory, or removed. In core_run. */
 void	index_add(struct vcb *vcb, uint64_t dir, const char *name, ULONG len, uint64_t ino);
 void	index_remove(struct vcb *vcb, uint64_t dir, const char *name, ULONG len);
 
 /* info.c */
 ULONG	attributes_of(struct vcb *vcb, struct xc_inode *ip, const struct xc_stat *st,
-		uint64_t parent, ULONG *tag);	/* dans core_run */
+		uint64_t parent, ULONG *tag);	/* in core_run */
 LARGE_INTEGER nt_time(const struct xc_time *t);
 void	from_nt_time(LONGLONG nt, struct xc_time *t);
 void	time_now(struct xc_time *t);
@@ -212,48 +211,48 @@ void	fill_basic(const struct xc_stat *st, ULONG attributes, FILE_BASIC_INFORMATI
 /* link.c */
 #define REPARSE_MAX	(FIELD_OFFSET(REPARSE_DATA_BUFFER, \
 			SymbolicLinkReparseBuffer.PathBuffer) + 4 * XC_LINK_MAX)
-/* Dans core_run. r : REPARSE_MAX octets a zero. */
+/* In core_run. r: REPARSE_MAX zeroed bytes. */
 int	read_reparse(struct xc_inode *ip, REPARSE_DATA_BUFFER *r, ULONG *size);
 NTSTATUS set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r,
 		ULONG len);
 NTSTATUS delete_reparse(struct vcb *vcb, PFILE_OBJECT file, ULONG tag);
 
-/* map.c : emplacement des blocs. map_lock exclusif, sauf find_extent (partage). */
+/* map.c: location of the blocks. map_lock exclusive, except find_extent (shared). */
 struct extent *find_extent(struct fcb *fcb, ULONGLONG pos);
 NTSTATUS map_set(struct fcb *fcb, ULONGLONG off, ULONGLONG len, LONGLONG disk);
-/* Lire l'emplacement de [off, end[, aligne sur les blocs. Dans core_run. */
+/* Read the location of [off, end[, aligned to blocks. In core_run. */
 NTSTATUS map_load(struct fcb *fcb, struct xc_inode *ip, ULONGLONG off, ULONGLONG end);
-/* Oublier tout ce qui suit off, aligne sur les blocs. */
+/* Forget everything after off, aligned to blocks. */
 void	map_cut(struct fcb *fcb, ULONGLONG off);
 
 /* write.c */
 NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 void	set_sizes(struct fcb *fcb, ULONGLONG size);
-/* fcb->resource exclusif */
+/* fcb->resource exclusive */
 NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size);
 NTSTATUS flush_file(struct fcb *fcb);
-NTSTATUS flush_volume(struct vcb *vcb);		/* vcb->lock exclusif */
+NTSTATUS flush_volume(struct vcb *vcb);		/* vcb->lock exclusive */
 NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
-void	refresh_stat(struct fcb *fcb);		/* dans core_run */
-void	update_free(struct vcb *vcb);		/* dans core_run */
+void	refresh_stat(struct fcb *fcb);		/* in core_run */
+void	update_free(struct vcb *vcb);		/* in core_run */
 void	save_times(struct fcb *fcb);
 int	read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off);
 int	write_for_core(void *ctx, const void *buf, uint32_t len, uint64_t off);
 int	flush_for_core(void *ctx);
 NTSTATUS background_start(void);
 
-/* change.c : vcb->lock exclusif */
-struct make {			/* creer un fichier ou un dossier, dans core_run */
+/* change.c: vcb->lock exclusive */
+struct make {			/* create a file or a directory, in core_run */
 	struct vcb	*vcb;
 	uint64_t	dir;
 	const char	*name;
 	ULONG		len;
 	BOOLEAN		is_dir;
-	const char	*target;	/* lien symbolique */
-	struct xc_inode	*ip;		/* resultat */
+	const char	*target;	/* symbolic link */
+	struct xc_inode	*ip;		/* result */
 };
 int	make_inode(struct make *m);
-/* Le dossier, par sa propre poignee s'il est ouvert. Dans core_run. */
+/* The directory, through its own handle if it is open. In core_run. */
 int	get_inode(struct vcb *vcb, uint64_t ino, struct xc_inode **ip, struct fcb **fcb);
 void	put_inode(struct xc_inode *ip, struct fcb *fcb);
 ULONG	dos_attributes(struct xc_inode *ip);
@@ -262,31 +261,31 @@ NTSTATUS delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file);
 void	report(struct vcb *vcb, const UNICODE_STRING *path, ULONG filter, ULONG action);
 void	put_name(struct name *name);
 
-BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, dans core_run */
+BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, in core_run */
 
-/* volume.c : dans les trois premieres, vcb->lock est exclusif */
+/* volume.c: in the first three, vcb->lock is exclusive */
 NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
-void	put_fcb(struct fcb *fcb);		/* rend un fcb->opens */
+void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 NTSTATUS check_volume(struct vcb *vcb);
-void	dismount(struct vcb *vcb);		/* vcb->lock exclusif */
+void	dismount(struct vcb *vcb);		/* vcb->lock exclusive */
 BOOLEAN	try_delete_vcb(struct vcb *vcb, LONG busy);
 void	unlock_volume(struct vcb *vcb);
-void	finish_close(struct ccb *ccb);		/* create.c, vcb->lock exclusif */
+void	finish_close(struct ccb *ccb);		/* create.c, vcb->lock exclusive */
 
 NTSTATUS load_map(struct fcb *fcb);		/* create.c */
 
 /* space.c */
 BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
-void	trim_freed(struct vcb *vcb);		/* dans core_run */
+void	trim_freed(struct vcb *vcb);		/* in core_run */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
 /* automount.c */
 void	automount_start(void);
 
 /*
- * Une fonction par IRP. Si *sent est mis a TRUE, l'IRP est en attente ou deja
- * parti ailleurs : ne plus y toucher, rendre seulement le resultat.
+ * One function per IRP. If *sent is set to TRUE, the IRP is pending or already gone
+ * elsewhere: do not touch it any more, only return the result.
  */
 typedef NTSTATUS handler_t(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent);
 handler_t fsd_create, fsd_cleanup, fsd_close, fsd_read, fsd_write, fsd_directory,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Moteur du rejeu, commun a xfs_replay.exe et au coeur du driver : ce que le
- * code de Linux attend autour de lui, et les etapes qui suivent le rejeu.
+ * Replay engine, shared by xfs_replay.exe and the core of the driver: what the Linux code
+ * expects around it, and the steps that follow the replay.
  */
 #include "xfs_log_recover.h"
 #include "replay.h"
@@ -30,7 +30,7 @@ replay_rw_log(
 	return ret == (ssize_t)count ? 0 : -EIO;
 }
 
-/* Repris de xfs_log.c (Linux 6.6). */
+/* Taken from xfs_log.c (Linux 6.6). */
 __le32
 xlog_cksum(
 	struct xlog		*log,
@@ -57,7 +57,7 @@ xlog_cksum(
 	return xfs_end_cksum(crc);
 }
 
-/* Repris de xfs_buf_item.c (Linux 6.6). */
+/* Taken from xfs_buf_item.c (Linux 6.6). */
 bool
 xfs_buf_log_check_iovec(
 	struct xfs_log_iovec		*iovec)
@@ -70,7 +70,7 @@ xfs_buf_log_check_iovec(
 	       (char *)iovec->i_addr + iovec->i_len;
 }
 
-/* Repris de xfs_inode_item.c (Linux 6.6). */
+/* Taken from xfs_inode_item.c (Linux 6.6). */
 int
 xfs_inode_item_format_convert(
 	struct xfs_log_iovec		*buf,
@@ -117,7 +117,7 @@ replay_inode_free(
 	libxfs_irele(ip);
 }
 
-/* Ce que le rejeu ne sait pas faire ; NULL si le volume lui convient. */
+/* What the replay can't do; NULL if the volume suits it. */
 const char *
 replay_unsupported(
 	const struct xfs_sb	*csb)
@@ -125,24 +125,24 @@ replay_unsupported(
 	struct xfs_sb		*sb = (struct xfs_sb *)csb;
 
 	if (XFS_SB_VERSION_NUM(sb) != XFS_SB_VERSION_5)
-		return "ancien format XFS v4";
+		return "old XFS v4 format";
 	if (xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_UNKNOWN) ||
 	    xfs_sb_has_ro_compat_feature(sb, XFS_SB_FEAT_RO_COMPAT_UNKNOWN))
-		return "fonctions XFS plus recentes que cet outil";
+		return "XFS features newer than this tool";
 	if (xfs_sb_has_incompat_feature(sb, XFS_SB_FEAT_INCOMPAT_NEEDSREPAIR))
-		return "volume marque a reparer, lancer xfs_repair";
+		return "volume marked for repair, run xfs_repair";
 	if (sb->sb_features_log_incompat)
-		return "journal avec attributs etendus journalises";
+		return "journal with logged extended attributes";
 	if (sb->sb_logstart == 0)
-		return "journal externe";
+		return "external journal";
 	if (sb->sb_rblocks || sb->sb_rextents)
-		return "section temps reel";
+		return "realtime section";
 	if (sb->sb_qflags || (sb->sb_versionnum & XFS_SB_VERSION_QUOTABIT))
 		return "quotas";
 	return NULL;
 }
 
-/* Comme xlog_alloc_log() dans Linux. */
+/* Like xlog_alloc_log() in Linux. */
 void
 replay_init_log(
 	struct xlog		*log,
@@ -170,9 +170,9 @@ replay_init_log(
 }
 
 /*
- * Apres le rejeu des elements et la relecture du volume : terminer ce que
- * l'arret a laisse en suspens et ecrire le superbloc. Le journal n'est pas
- * vide ici. *what nomme l'etape en cas d'erreur.
+ * After the replay of the items and reading the volume again: finish what the shutdown left
+ * pending and write the superblock. The journal is not emptied here. *what names the step in
+ * case of an error.
  */
 int
 replay_finish(
@@ -187,26 +187,26 @@ replay_finish(
 	xfs_agnumber_t		agno;
 	int			error;
 
-	/* Les compteurs du superbloc ne sont pas journalises a chaque fois. */
-	*what = "lecture des groupes d'allocation";
+	/* The counters of the superblock are not journaled every time. */
+	*what = "reading the allocation groups";
 	error = libxfs_initialize_perag_data(mp, mp->m_sb.sb_agcount);
 	if (error)
 		return error;
 
-	*what = "operations inachevees";
+	*what = "unfinished operations";
 	error = replay_process_intents(mp, intents, nr);
 	if (!error)
 		error = replay_do_step(mp, true);
 	if (error)
 		return error;
 
-	*what = "fichiers supprimes";
+	*what = "deleted files";
 	error = replay_process_unlinked(mp, nr_unlinked);
 	if (error)
 		return error;
 
 	if (xfs_has_reflink(mp)) {
-		*what = "blocs de copie sur ecriture";
+		*what = "copy-on-write blocks";
 		for (agno = 0; agno < mp->m_sb.sb_agcount; agno++) {
 			pag = libxfs_perag_get(mp, agno);
 			error = xfs_refcount_recover_cow_leftovers(mp, pag);
@@ -218,11 +218,11 @@ replay_finish(
 		}
 	}
 
-	*what = "compteurs du superbloc";
+	*what = "superblock counters";
 	error = libxfs_initialize_perag_data(mp, mp->m_sb.sb_agcount);
 	if (error)
 		return error;
-	*what = "superbloc";
+	*what = "superblock";
 	error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_sb, 0, 0, 0, &tp);
 	if (error)
 		return error;
@@ -231,6 +231,6 @@ replay_finish(
 	if (error)
 		return error;
 
-	*what = "ecriture des metadonnees";
+	*what = "writing the metadata";
 	return libxfs_flush_mount(mp);
 }

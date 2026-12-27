@@ -1,14 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Coupures de courant pendant les ecritures de core/, puis rejeu par Linux seul, ou
-# par core/ (coupe a son tour une fois sur deux) avant Linux. En root, avec wine.
-# ESSAIS : coupures par format et par mode ; SEED ; CAS=n : un seul format.
+# Power cuts during the writes of core/, then replay by Linux alone, or by core/
+# (itself cut every other time) before Linux. As root, with wine.
+# ESSAIS: cuts per format and per mode; SEED; CAS=n: a single format.
 set -u
 cd "$(dirname "$0")/.."
 T=$PWD/tests/journal_cut.py; EXE=$PWD/build/journal_write.exe
 ESSAIS=${ESSAIS:-60}; SEED=${SEED:-1}
 W=$(mktemp -d /tmp/openxfs.XXXXXX); trap 'rm -rf "$W"' EXIT
-# mkfs refuse sinon les petits journaux, ou l'on fait vite le tour
+# otherwise mkfs refuses small journals, which wrap around quickly
 export TEST_DIR=1 TEST_DEV=1 QA_CHECK_FS=1
 cat >"$W/nous" <<FIN
 #!/bin/bash

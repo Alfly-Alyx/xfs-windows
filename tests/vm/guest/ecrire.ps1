@@ -1,4 +1,4 @@
-# Ecritures dans un vrai Windows, sur le disque ECRIRE. Appele par go.ps1.
+# Writes in a real Windows, on the disk ECRIRE. Called by go.ps1.
 $k = Disque 'ECRIRE'; Set-Disk $k.Number -IsOffline $false
 $x = Lettre 'ECRIRE'; Verdict $x "ECRIRE monte tout seul, lettre $x"
 if (!$x) { Etat $k.Number; return }
@@ -24,7 +24,7 @@ Essai 'ecriture par projection en memoire' {
 Essai 'programme lance depuis le volume' { Copy-Item C:\t\win_tree.exe "$v\prog.exe"; (Run 'programme' 60 "$v\prog.exe" 'Z:') -ne -1 }
 Remove-Item "$v\prog.exe"; Verdict (!(Test-Path "$v\prog.exe")) 'programme supprime ensuite'
 
-# une vraie arborescence
+# a real directory tree
 $t0 = Get-Date
 $r = Run 'robocopy' 600 robocopy.exe "C:\Windows\System32\drivers $v\copie /E /R:0 /W:0 /MT:8 /NFL /NDL /NP"; Verdict ($r -ge 0 -and $r -lt 8) "robocopy vers XFS : code $r"
 $r = Run 'robocopy' 600 robocopy.exe "C:\Windows\Fonts $v\polices /E /R:0 /W:0 /NFL /NDL /NP"
@@ -38,7 +38,7 @@ Essai 'archive zip creee et extraite' { Compress-Archive "$v\polices\a*" "$v\p.z
   Get-ChildItem "$v\extrait" -File | % { if ((Sha $_.FullName) -ne (Sha "$v\polices\$($_.Name)")) { $ok = $false } }; $ok -and @(Get-ChildItem "$v\extrait").Count -gt 5 }
 Essai 'suppression d''une arborescence' { Remove-Item "$v\polices" -Recurse -Force; !(Test-Path "$v\polices") }
 
-# liens
+# links
 New-Item -ItemType Directory "$v\liens", "$v\cible" | Out-Null; Set-Content "$v\cible\f" 'contenu'; $l = "$v\liens"
 function Mk($a) { $r = cmd /c "mklink $a" 2>&1; if ($LASTEXITCODE) { Note "  mklink $a : $r" } }
 Mk "$l\rel ..\cible\f"; Mk "$l\abs $v\cible\f"; Mk "/D $l\drel ..\cible"; Mk "/D $l\dabs $v\cible"; Mk "/J $l\jonc $v\cible"; Mk "/J $l\jc C:\t"; Mk "$l\casse ..\rien"; Mk "$l\boucle boucle"
@@ -61,7 +61,7 @@ Essai 'raccourci .lnk' { $s = New-Object -ComObject WScript.Shell; $c = $s.Creat
 
 Essai 'changer l''etiquette du volume' { cmd /c "label $v Etiq-xfs" | Out-Null; $e = (New-Object IO.DriveInfo $v).VolumeLabel; cmd /c "label $v ECRIRE" | Out-Null; $e -eq 'Etiq-xfs' -and (New-Object IO.DriveInfo $v).VolumeLabel -eq 'ECRIRE' }
 
-# defragmentation et TRIM. Modele : ce que Windows fait sur NTFS
+# defragmentation and TRIM. Model: what Windows does on NTFS
 Note "ScheduledDefrag : $((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join '')"
 $nous = [xml]((schtasks /query /tn openXFS\Optimisation /xml) -join "`n"); $w = [xml]((schtasks /query /tn \Microsoft\Windows\Defrag\ScheduledDefrag /xml) -join "`n")
 Note "tache openXFS : $($nous.Task.Settings.OuterXml)"
@@ -88,7 +88,7 @@ Verdict ((& C:\t\xfsdefrag.exe "${p}:" /O /S) -match 'mois|month') 'xfsdefrag : 
 Verdict ((Defrag 'C:', '/O') -eq 1) 'xfsdefrag refuse NTFS'
 Defrag '/C', '/A' | Out-Null
 
-# module chkdsk
+# chkdsk module
 function Verifie($a) { $o = & C:\t\uxfs_test.exe C:\t\uxfs.dll @a 2>&1; Note "  uxfs $a : $((@($o) | select -Last 8) -join ' ; ')"; return "$(@($o)[-1])" }
 Verdict ((Verifie $v) -like 'ChkdskEx 1 etat 0 *') 'chkdsk : lecture seule'
 Verdict ((Verifie $v, 'f') -match 'ChkdskEx 1 etat [01] ') 'chkdsk /f'
@@ -97,7 +97,7 @@ $h = [IO.File]::OpenRead("$v\cible\h"); Verdict ((Verifie $v, 'f') -like 'Chkdsk
 Verdict ((Verifie $v, 'f', 'x') -match 'ChkdskEx 1 etat [01] ') 'chkdsk /f /x'; try { $h.Close() } catch {}
 Verdict (Test-Path "$v\cible\h") 'le volume est de nouveau utilisable'
 
-# retrait logiciel et retour
+# removal by software and return
 Essai 'mise hors ligne puis en ligne' { $a = Sha "$v\projection"; Vide; Set-Disk $k.Number -IsOffline $true; Set-Disk $k.Number -IsOffline $false; Start-Sleep 3; $y = Lettre 'ECRIRE'; Note "  lettre $y"; $y -eq $x -and (Sha "$v\projection") -eq $a }
 Essai 'verrou et demontage (fsutil)' { fsutil volume dismount $v | Out-Null; (Test-Path "$v\cible\h") }
 $r = Run 'ECRIRE' 600 C:\t\win_tree.exe $v C:\t\out\avant.txt; Note "ECRIRE : code $r"

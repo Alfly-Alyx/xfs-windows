@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Ecritures par openxfs.sys sans Windows (voir fsd.sh), verifiees par Linux, puis
-# coupures de courant simulees. En root. NB : operations ; COUPURES ; GRAINE.
-# GARDE=dossier : y laisser les fichiers des echecs.
+# Writes by openxfs.sys without Windows (see fsd.sh), checked by Linux, then
+# simulated power cuts. As root. NB: operations; COUPURES: cuts; GRAINE: seed.
+# GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
@@ -13,7 +13,7 @@ WINE=/usr/lib/wine/wine64
 NB=${NB:-900} COUPURES=${COUPURES:-20} G=${GRAINE:-1}
 P="python3 $here/fsd_write.py"
 cp "$here/../build/fsd_test.exe" "$here/../build/openxfs.sys" "$T" || exit 1
-one()	# graine secteur externe place-libre options de mkfs
+one()	# seed sector external free-space mkfs options
 {
 	local g=$1 sector=$2 ext=$3 left=$4 code; shift 4
 	mkdir -p "$T/$g/mnt" "$T/$g/cut"; cd "$T/$g" || return 1

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Ecriture du journal XFS, au format de Linux 6.6 (xfs_log.c, xfs_log_cil.c et
- * xfs_buf_item.c). Principe dans journal.h.
+ * Writing the XFS journal, in the format of Linux 6.6 (xfs_log.c, xfs_log_cil.c and
+ * xfs_buf_item.c). The principle is in journal.h.
  */
 #include "xfs_log_recover.h"
 #include "disk.h"
@@ -14,20 +14,20 @@ extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
 
 #define BUCKETS		1024U
-#define HASH_SHIFT	7		/* un tampon fait au plus 128 secteurs */
+#define HASH_SHIFT	7		/* a buffer has at most 128 sectors */
 /*
- * Au plus tant d'enregistrements entre deux vidages : apres une coupure, Linux
- * n'accepte de trous que dans les XLOG_MAX_ICLOGS (8) derniers.
+ * At most this many records between two flushes: after a power cut, Linux only accepts holes
+ * in the last XLOG_MAX_ICLOGS (8) ones.
  */
 #define MAX_IN_FLIGHT	7
 
 struct logged {
 	struct logged	*next;
 	xfs_daddr_t	bno;
-	uint32_t	len;		/* secteurs de 512 octets */
+	uint32_t	len;		/* sectors of 512 bytes */
 	uint16_t	type;		/* enum xfs_blft */
-	bool		dirty;		/* a journaliser dans ce lot */
-	bool		cancelled;	/* blocs rendus */
+	bool		dirty;		/* to be journaled in this batch */
+	bool		cancelled;	/* freed blocks */
 };
 
 static struct logged **
@@ -77,7 +77,7 @@ fail(
 		j->error = error;
 }
 
-/* Le type permet au rejeu de recalculer la somme de controle du bloc. */
+/* The type lets the replay compute the checksum of the block again. */
 static uint16_t
 type_of(
 	const struct xfs_buf_ops *ops)
@@ -117,12 +117,12 @@ type_of(
 	return XFS_BLFT_UNKNOWN_BUF;
 }
 
-/* --- Appels de libxfs --- */
+/* --- Called by libxfs --- */
 
 /*
- * Avant le calcul de la somme de controle. Le rejeu saute un bloc dont le LSN
- * dit qu'il est deja a jour, meme si une coupure n'a ecrit que son debut. Le
- * journal contient toujours nos blocs entiers : un LSN nul les fait reecrire.
+ * Before the checksum is computed. The replay skips a block whose LSN says it is already up
+ * to date, even if a power cut only wrote its start. The journal always holds our whole
+ * blocks: a zero LSN has them written again.
  */
 static void
 before_write(
@@ -162,7 +162,7 @@ add(
 	note(j, l, false);
 }
 
-/* libxfs vient d'ecrire ce tampon en memoire (disk.c). */
+/* libxfs has just written this buffer to memory (disk.c). */
 static void
 after_write(
 	struct xfs_buf		*bp)
@@ -189,8 +189,8 @@ after_write(
 }
 
 /*
- * Blocs rendus : les copies qu'en contient le journal ne doivent plus etre
- * rejouees, le bloc pouvant recevoir ensuite le contenu d'un fichier.
+ * Freed blocks: the copies of them in the journal must not be replayed any more, since the
+ * block can then receive the content of a file.
  */
 static void
 cancel(
@@ -201,7 +201,7 @@ cancel(
 	xc_disk_drop(j->fd, BBTOB((uint64_t)l->bno), BBTOB(l->len));
 }
 
-/* TRIM n'est qu'un conseil au disque : au-dela de la place prevue, oublier. */
+/* TRIM is only advice to the disk: beyond the planned room, forget it. */
 static void
 remember_free(
 	struct journal		*j,
@@ -244,7 +244,7 @@ on_free(
 	first = (uint64_t)bno >> HASH_SHIFT;
 	last = (uint64_t)(bno + len - 1) >> HASH_SHIFT;
 	if (first)
-		first--;		/* un tampon qui commence avant bno */
+		first--;		/* a buffer that starts before bno */
 	if (last - first >= BUCKETS)
 		last = first + BUCKETS - 1;
 	for (i = first; i <= last; i++)
@@ -267,14 +267,14 @@ on_binval(
 				bp->b_maps[i].bm_len);
 }
 
-/* --- Enregistrements --- */
+/* --- Records --- */
 
 struct writer {
 	struct journal	*j;
-	uint8_t		*buf;		/* en-tete, puis donnees */
-	uint32_t	head;		/* octets de l'en-tete */
-	uint32_t	size;		/* octets d'un enregistrement plein */
-	uint32_t	used;		/* donnees presentes */
+	uint8_t		*buf;		/* header, then data */
+	uint32_t	head;		/* bytes of the header */
+	uint32_t	size;		/* bytes of a full record */
+	uint32_t	used;		/* data present */
 	uint32_t	ops;
 	xfs_lsn_t	tail;
 	int		in_flight;
@@ -308,7 +308,7 @@ flush_log(
 	return error;
 }
 
-/* Numero de cycle au debut de chaque secteur (xlog_pack_data). */
+/* Cycle number at the start of each sector (xlog_pack_data). */
 static void
 stamp(
 	struct writer		*w,
@@ -394,7 +394,7 @@ write_record(
 		w->error = flush_log(w);
 }
 
-/* Une operation, coupee si elle depasse l'enregistrement (xlog_write). */
+/* One operation, split if it goes beyond the record (xlog_write). */
 static void
 put_op(
 	struct writer		*w,
@@ -483,7 +483,7 @@ distance(
 	return blocks;
 }
 
-/* Tout ce que le journal contenait est sur le disque : l'oublier. */
+/* Everything the journal held is on the disk: forget it. */
 static void
 forget(
 	struct journal		*j)
@@ -521,7 +521,7 @@ write_batch(
 	uint32_t		i;
 	int			error;
 
-	/* Taille prudente : en-tetes d'operations, d'enregistrements, marges. */
+	/* Careful size: headers of operations and records, margins. */
 	need = j->dirty_bytes + (uint64_t)j->nr_dirty * 160 + 4096;
 	need += (need / (log->l_iclog_size / 2) + 2) *
 		(BBSIZE * 8 + sizeof(struct xlog_op_header)) +
@@ -529,7 +529,7 @@ write_batch(
 	need = BTOBB(need);
 	if (need > log->l_logBBsize / 2 ||
 	    (j->old_tail && distance(log, j->old_tail) + need > log->l_logBBsize))
-		return -ENOSPC;		/* rien n'est encore ecrit */
+		return -ENOSPC;		/* nothing is written yet */
 	lsn = xlog_assign_lsn(log->l_curr_cycle, log->l_curr_block);
 	if (j->tail && distance(log, j->tail) + need > log->l_logBBsize * 3ULL / 4) {
 		error = xc_disk_flush(j->fd);
@@ -540,7 +540,7 @@ write_batch(
 	if (!j->tail)
 		j->tail = lsn;
 
-	/* Tant que ce lot n'est pas complet, l'ancien journal reste a rejouer. */
+	/* As long as this batch is not complete, the old journal is still to be replayed. */
 	error = start_writer(&w, j, j->old_tail ? j->old_tail : j->tail);
 	if (error)
 		return error;
@@ -549,7 +549,7 @@ write_batch(
 		free(w.buf);
 		return -ENOMEM;
 	}
-	/* Different de celui d'un lot coupe, encore present dans le journal. */
+	/* Different from the one of a cut-off batch that is still in the journal. */
 	j->tid = (log->l_curr_cycle << 22) + log->l_curr_block + 1;
 	th.th_tid = j->tid;
 	th.th_num_items = j->nr_dirty;
@@ -559,7 +559,7 @@ write_batch(
 		for (l = j->table[i]; l && !w.error; l = l->next)
 			if (l->dirty)
 				put_buffer(&w, l, data);
-	/* Le contenu des nouveaux blocs doit etre acquis avant leur emplacement. */
+	/* The content of new blocks must be safe before their location. */
 	if (j->old_tail || j->fresh) {
 		write_record(&w);
 		if (!w.error)
@@ -577,7 +577,7 @@ write_batch(
 
 	j->old_tail = 0;
 
-	/* Le lot est acquis. Une annulation journalisee a rempli son role. */
+	/* The batch is safe. A journaled cancellation has done its job. */
 	for (i = 0; i < BUCKETS; i++) {
 		for (p = &j->table[i]; (l = *p); ) {
 			if (l->dirty && l->cancelled) {

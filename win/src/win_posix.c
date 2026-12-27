@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Fonctions POSIX utilisees par xfsprogs, hors acces aux fichiers. */
+/* POSIX functions used by xfsprogs, except file access. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
@@ -80,6 +80,6 @@ int getsubopt(char **optionp, char *const *tokens, char **valuep)
 			return i;
 		}
 	}
-	*valuep = opt;		/* comme glibc : l'option inconnue entiere */
+	*valuep = opt;		/* like glibc: the whole unknown option */
 	return -1;
 }

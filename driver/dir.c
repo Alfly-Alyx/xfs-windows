@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Liste des dossiers. */
+/* Directory listings. */
 #include "fsd.h"
 
 #define BATCH_BYTES	32768U
 #define MAX_OUTPUT	(256U << 10)
 
-struct dir_entry {		/* dans le lot, aligne sur 8 octets */
+struct dir_entry {		/* in the batch, aligned to 8 bytes */
 	uint64_t	ino, pos;
 	ULONG		len;
 	char		name[];
@@ -15,12 +15,12 @@ struct dir_job {
 	struct fcb	*fcb;
 	struct ccb	*ccb;
 	FILE_INFORMATION_CLASS class;
-	ULONG		head;		/* taille d'une entree sans son nom */
+	ULONG		head;		/* size of an entry without its name */
 	BOOLEAN		single;
-	/* lot de noms lus */
+	/* batch of names that were read */
 	PUCHAR		batch;
 	ULONG		batch_used, batch_nr, batch_max;
-	/* reponse */
+	/* reply */
 	PUCHAR		out;
 	ULONG		out_max, out_used, last;
 	ULONG		nr;
@@ -70,7 +70,7 @@ head_size(FILE_INFORMATION_CLASS class)
 	}
 }
 
-/* Rend FALSE si la reponse est pleine. */
+/* Returns FALSE if the reply is full. */
 static BOOLEAN
 put_entry(struct dir_job *job, const WCHAR *name, ULONG chars, uint64_t ino,
 	  const struct xc_stat *st, ULONG attributes)
@@ -83,7 +83,7 @@ put_entry(struct dir_job *job, const WCHAR *name, ULONG chars, uint64_t ino,
 	if (at > job->out_max || job->out_max - at < job->head + bytes) {
 		if (job->nr)
 			return FALSE;
-		/* le premier nom est coupe plutot que perdu */
+		/* the first name is truncated rather than lost */
 		if (job->out_max < job->head) {
 			job->status = STATUS_BUFFER_OVERFLOW;
 			return FALSE;
@@ -95,8 +95,10 @@ put_entry(struct dir_job *job, const WCHAR *name, ULONG chars, uint64_t ino,
 	if (job->class == FileNamesInformation) {
 		((FILE_NAMES_INFORMATION *)d)->FileNameLength = bytes;
 	} else {
-		/* debut commun a toutes les autres classes ; EaSize et les noms
-		   courts restent a zero */
+		/*
+		 * start common to all the other classes; EaSize and the short names stay
+		 * zero
+		 */
 		fill_basic(st, attributes, &b);
 		d->CreationTime = b.CreationTime;
 		d->LastAccessTime = b.LastAccessTime;
@@ -106,7 +108,7 @@ put_entry(struct dir_job *job, const WCHAR *name, ULONG chars, uint64_t ino,
 		d->AllocationSize.QuadPart = file_allocated(st);
 		d->FileAttributes = attributes;
 		d->FileNameLength = bytes;
-		/* pour un lien, EaSize contient sa nature */
+		/* for a link, EaSize holds its kind */
 		if (job->class != FileDirectoryInformation &&
 		    (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
 			d->EaSize = job->tag;
@@ -135,11 +137,11 @@ matches(struct dir_job *job, const WCHAR *name, ULONG chars)
 		return TRUE;
 	for (i = 0; i < chars; i++)
 		job->upper[i] = RtlUpcaseUnicodeChar(name[i]);
-	/* deja en majuscules des deux cotes */
+	/* already in upper case on both sides */
 	return FsRtlIsNameInExpression(&job->ccb->pattern, &upper, FALSE, NULL);
 }
 
-/* Un fichier abime ne doit pas cacher le reste du dossier. */
+/* A damaged file must not hide the rest of the directory. */
 static ULONG
 get_stat(struct dir_job *job, uint64_t ino, struct xc_stat *st)
 {
@@ -148,7 +150,7 @@ get_stat(struct dir_job *job, uint64_t ino, struct xc_stat *st)
 	ULONG		attributes;
 
 	fcb = find_fcb(job->fcb->vcb, ino);
-	if (fcb && fcb->ip) {		/* avec ce qui est encore dans le cache */
+	if (fcb && fcb->ip) {		/* with what is still in the cache */
 		*st = fcb->st;
 		job->tag = fcb->tag;
 		return fcb->attributes;
@@ -180,7 +182,7 @@ do_list(void *arg)
 		job->status = STATUS_VOLUME_DISMOUNTED;
 		return;
 	}
-	if (ccb->single) {			/* un nom precis, sans joker */
+	if (ccb->single) {			/* an exact name, without wildcards */
 		if (ccb->eof)
 			return;
 		ccb->eof = TRUE;
@@ -208,7 +210,7 @@ do_list(void *arg)
 		for (i = at = 0; i < job->batch_nr; i++) {
 			e = (PVOID)(job->batch + at);
 			at += (FIELD_OFFSET(struct dir_entry, name) + e->len + 7) & ~7U;
-			ccb->pos = e->pos;	/* a reprendre ici si c'est plein */
+			ccb->pos = e->pos;	/* to resume here if it is full */
 			if (root && e->name[0] == '.' &&
 			    (e->len == 1 || (e->len == 2 && e->name[1] == '.')))
 				continue;
@@ -287,7 +289,7 @@ list_directory(PIRP irp, PIO_STACK_LOCATION sp)
 	job->batch_max = job->single && !ccb->pattern.Length ? 4 : len / (head + 2) + 4;
 
 	ExAcquireResourceSharedLite(&fcb->vcb->lock, TRUE);	/* find_fcb() */
-	/* deux lectures du meme dossier par le meme objet : l'une apres l'autre */
+	/* two reads of the same directory by the same object: one after the other */
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 	first = !ccb->started;
 	status = STATUS_SUCCESS;
@@ -305,7 +307,7 @@ list_directory(PIRP irp, PIO_STACK_LOCATION sp)
 		job->lookup.dir_ino = fcb->st.ino;
 		job->lookup.name = ccb->pattern.Buffer;
 		job->lookup.chars = ccb->pattern.Length / sizeof(WCHAR);
-		/* le nom exact d'abord : pattern est en majuscules */
+		/* the exact name first: pattern is in upper case */
 		if (ccb->single && name && name->Length == ccb->pattern.Length)
 			job->lookup.name = name->Buffer;
 		status = core_run(do_list, job);

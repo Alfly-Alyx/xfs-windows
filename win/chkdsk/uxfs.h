@@ -4,43 +4,43 @@
 
 #include <windows.h>
 
-/* Options de XfsCheckVolume(). Sans XFSCHECK_FIX, rien n'est jamais ecrit. */
-#define XFSCHECK_FIX		1	/* reparer */
+/* Options of XfsCheckVolume(). Without XFSCHECK_FIX, nothing is ever written. */
+#define XFSCHECK_FIX		1	/* repair */
 #define XFSCHECK_VERBOSE	2	/* chkdsk /v */
-#define XFSCHECK_DISMOUNT	4	/* chkdsk /x : fermer les fichiers ouverts */
+#define XFSCHECK_DISMOUNT	4	/* chkdsk /x: close the open files */
 
-/* *status, comme chkdsk */
-#define XFSCHECK_OK		0	/* aucun probleme */
-#define XFSCHECK_FIXED		1	/* problemes repares */
-#define XFSCHECK_FAILED		3	/* verification impossible, ou problemes restants */
+/* *status, like chkdsk */
+#define XFSCHECK_OK		0	/* no problem */
+#define XFSCHECK_FIXED		1	/* problems repaired */
+#define XFSCHECK_FAILED		3	/* check impossible, or problems left */
 
 /*
- * Verifie ou repare un volume XFS avec xfs_repair, dans un processus a part
- * (xfs_check.exe, a cote de la DLL). Les messages vont sur la sortie standard.
+ * Checks or repairs an XFS volume with xfs_repair, in a separate process (xfs_check.exe,
+ * next to the DLL). The messages go to the standard output.
  *
- * volume : « X: », « \\?\Volume{...} », « \??\X: » ou « \Device\... ».
- * FALSE : la verification n'a pas pu se faire ; *status vaut 3 et GetLastError()
- * dit pourquoi. ERROR_UNRECOGNIZED_VOLUME : ce n'est pas de l'XFS, et le volume n'a
- * ete ni verrouille, ni ouvert en ecriture.
+ * volume: "X:", "\\?\Volume{...}", "\??\X:" or "\Device\...".
+ * FALSE: the check could not be done; *status is 3 and GetLastError() tells why.
+ * ERROR_UNRECOGNIZED_VOLUME: this is not XFS, and the volume was neither locked nor opened
+ * for writing.
  */
 BOOL WINAPI XfsCheckVolume(PCWSTR volume, DWORD flags, PULONG status);
 
 /*
- * Entree appelee par le chkdsk de Windows, PROVISOIRE : non documentee par
- * Microsoft, a adapter quand le module commun de VolFormat fixera la sienne.
+ * Entry point called by the chkdsk of Windows, PROVISIONAL: not documented by Microsoft, to
+ * be adapted when the common module of VolFormat settles its own.
  */
 typedef struct {
-	USHORT	Length;			/* octets */
+	USHORT	Length;			/* bytes */
 	USHORT	MaximumLength;
 	PWSTR	Buffer;
 } UXFS_STRING;
 
 typedef struct {
 	ULONG	Length;
-	ULONG	Flags;			/* 0x1 : /v ; 0x6 : /r ; 0x100 : /x */
+	ULONG	Flags;			/* 0x1: /v; 0x6: /r; 0x100: /x */
 } UXFS_CHKDSK_OPTIONS;
 
-/* message : objet de Windows, jamais utilise */
+/* message: object of Windows, never used */
 BOOL WINAPI ChkdskEx(const UXFS_STRING *volume, PVOID message, BOOLEAN fix,
 		     const UXFS_CHKDSK_OPTIONS *options, PULONG status);
 

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Controle xfsfmt.dll, la bibliotheque de VolFormat, sur des volumes simules par
-# des fichiers image (tests/volume_mock.c). Memes besoins que run.sh.
+# Checks xfsfmt.dll, the VolFormat library, on volumes simulated by image files
+# (tests/volume_mock.c). Same requirements as run.sh.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/openxfs.XXXXXX") || exit 1
@@ -14,7 +14,7 @@ cd "$T" || exit 1
 pass=0 fail=0
 QUICK=1 FORCE=2 FULL=0
 
-# fmt "VAR=valeur ..." etiquette bloc drapeaux [annulation] [repetitions]
+# fmt "VAR=value ..." label block flags [cancel] [repetitions]
 fmt()
 {
 	local e=$1; shift
@@ -41,7 +41,7 @@ usable()
 no_fs() { [ -n "$code" ] && [ -z "$(blkid -p -o value -s TYPE v.img)" ]; }
 field() { [ "$(xfs_db -f -r -c 'sb 0' -c "p $1" v.img)" = "$1 = $2" ]; }
 
-good()	# taille env etiquette bloc drapeaux secteur-attendu
+good()	# size env label block flags expected-sector
 {
 	local n="$1 bloc=$4 ${2:-secteur 512} drapeaux=$5"
 	fresh "$1"; fmt "$2" "$3" "$4" "$5"
@@ -61,8 +61,8 @@ good 1G "" "full" 0 $FULL 512
 good 8T "" "grand" 0 $QUICK 512
 good 1073742336 "" "impair" 0 $QUICK 512
 
-# --- volumes qui contenaient un autre systeme de fichiers
-over()	# nom commande...
+# --- volumes that contained another filesystem
+over()	# name command...
 {
 	local n=$1; shift
 	fresh 1G; "$@" v.img >log 2>&1 || { ko "ancien $n"; return; }
@@ -77,24 +77,24 @@ command -v mkfs.ntfs >/dev/null && over NTFS mkfs.ntfs -F -Q
 over ext4 mkfs.ext4 -q -F
 over swap mkswap
 over XFS mkfs.xfs -q -f -b size=1024 -d agcount=8
-# un ancien XFS a secteurs de 512 sur un disque a secteurs de 4096
+# an old XFS with 512-byte sectors on a disk with 4096-byte sectors
 fresh 1G; mkfs.xfs -q -s size=512 -b size=1024 -d agcount=7 v.img
 fmt MOCK_SECTOR=4096 x 0 $QUICK
 check "sur XFS 512, secteur 4096" code_is 0
 check "sur XFS 512, secteur 4096 : utilisable" usable
-# un ancien XFS plus grand que le volume actuel
+# an old XFS larger than the current volume
 fresh 4G; mkfs.xfs -q v.img; truncate -s 1G v.img
 fmt "" x 0 $QUICK
 check "sur XFS tronque" code_is 0
 check "sur XFS tronque : utilisable" usable
 
-# --- formatage complet : rien ne reste de l'ancien contenu
+# --- full format: nothing remains of the old content
 fresh 320M; tr '\0' 'Z' </dev/zero | dd of=v.img bs=1M count=320 iflag=fullblock conv=notrunc status=none
 fmt "" x 0 $FULL
 check "complet : ancien contenu efface" eval 'code_is 0 && ! grep -qa ZZZZZZZZ v.img'
 
-# --- refus sans rien ecrire
-refuse()	# nom code env etiquette bloc drapeaux
+# --- refusals without writing anything
+refuse()	# name code env label block flags
 {
 	local n=$1 want=$2 before; shift 2
 	before=$(sum); fmt "$@"
@@ -114,10 +114,10 @@ fmt MOCK_BUSY=1 x 0 $((QUICK | FORCE))
 check "volume utilise, force : code 0" code_is 0
 fresh 299M; refuse "volume de 299 Mio" 112 "" x 0 $QUICK
 
-# --- interruptions : jamais un volume qui ressemble a XFS
+# --- interruptions: never a volume that looks like XFS
 for p in 1 50 90 96; do
 	for f in $QUICK $FULL; do
-		# un formatage rapide de 1 Gio finit avant 96 %
+		# a quick format of 1 GiB ends before 96 %
 		[ $p = 96 ] && [ $f = $QUICK ] && continue
 		fresh 1G; mkfs.xfs -q -f v.img; fmt "" x 0 $f $p
 		check "annule a $p %, drapeaux=$f : code 1223, aucun systeme de fichiers" \
@@ -128,7 +128,7 @@ fresh 1G; fmt "" x 0 $QUICK
 last=$(sed -n 's/^ecritures=\([0-9]*\).*/\1/p' log)
 for w in 1 2 3 10 $((last / 2)) $((last - 1)) $last; do
 	fresh 1G; mkfs.ext4 -q -F v.img; fmt MOCK_FAIL=$w x 0 $QUICK
-	# l'ecriture 1 echoue avant tout changement : l'ancien contenu reste
+	# write 1 fails before any change: the old content remains
 	[ $w = 1 ] && t='code_is 29' || t='code_is 29 && no_fs'
 	check "panne a l'ecriture $w/$last : code 29" eval "$t"
 done

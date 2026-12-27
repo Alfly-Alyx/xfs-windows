@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Volume : montage, verification, verrouillage, demontage, retrait du disque. */
+/* Volume: mount, verification, locking, dismount, removal of the disk. */
 #include "fsd.h"
 #include "openxfs_ioctl.h"
 
@@ -13,7 +13,7 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	ExInitializeResourceLite(&fcb->resource);
 	ExInitializeResourceLite(&fcb->paging);
 	ExInitializeFastMutex(&fcb->mutex);
-	fcb->header.NodeTypeCode = 0x5846;	/* « XF » */
+	fcb->header.NodeTypeCode = 0x5846;	/* "XF" */
 	fcb->header.NodeByteSize = sizeof(*fcb);
 	fcb->header.Resource = &fcb->resource;
 	fcb->header.PagingIoResource = &fcb->paging;
@@ -50,7 +50,7 @@ put_fcb(struct fcb *fcb)
 	if (--fcb->opens || fcb->kind == FCB_VOLUME)
 		return;
 	RemoveEntryList(&fcb->link);
-	map_cut(fcb, 0);		/* rend la place promise */
+	map_cut(fcb, 0);		/* gives back the promised space */
 	if (fcb->ip)
 		core_run(do_iput, fcb->ip);
 	fsd_free(fcb->map);
@@ -72,7 +72,7 @@ find_fcb(struct vcb *vcb, uint64_t ino)
 	return NULL;
 }
 
-/* --- Montage --- */
+/* --- Mount --- */
 
 struct mount_job {
 	struct vcb	*vcb;
@@ -108,14 +108,14 @@ do_umount(void *arg)
 
 	free_indexes(vcb);
 	if (vcb->vol)
-		xc_umount(vcb->vol);		/* journalise, puis le laisse vide */
+		xc_umount(vcb->vol);		/* writes the journal, then leaves it empty */
 	vcb->vol = NULL;
 	vcb->dirty = FALSE;
 }
 
 /*
- * Rendre le volume : apres cela, le coeur n'ecrira plus rien sur ce disque, et les
- * fichiers encore ouverts ne sont plus lisibles. vcb->lock exclusif.
+ * Give the volume back: after this, the core writes nothing more to this disk, and the files
+ * that are still open can't be read any more. vcb->lock exclusive.
  */
 static void
 close_core(struct vcb *vcb)
@@ -139,7 +139,7 @@ close_core(struct vcb *vcb)
 static PVPB
 alloc_vpb(void)
 {
-	/* etiquette de Windows : c'est lui qui le liberera */
+	/* Windows tag: Windows is the one that frees it */
 	PVPB	vpb = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(VPB), ' bpV');
 
 	if (vpb)
@@ -170,7 +170,7 @@ set_label(struct vcb *vcb)
 	WCHAR	label[NAME_CHARS];
 	ULONG	chars, *uuid = (ULONG *)vcb->info.uuid;
 
-	/* l'etiquette XFS (12 octets) tient toujours dans celle du VPB (32) */
+	/* the XFS label (12 bytes) always fits in the one of the VPB (32) */
 	chars = name_to_utf16(vcb->info.label, (ULONG)strlen(vcb->info.label), label);
 	vcb->vpb->VolumeLabelLength = (USHORT)(chars * sizeof(WCHAR));
 	RtlCopyMemory(vcb->vpb->VolumeLabel, label, chars * sizeof(WCHAR));
@@ -195,7 +195,7 @@ do_label(void *arg)
 	job->vcb->dirty = TRUE;
 }
 
-/* Renommer le volume : la seule chose qui se change ici */
+/* Rename the volume: the only thing that can be changed here */
 NTSTATUS
 fsd_set_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 {
@@ -240,7 +240,7 @@ fsd_set_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	return NT_SUCCESS(status) ? commit(vcb, TRUE) : status;
 }
 
-/* Le disque et le driver savent-ils tous deux ecrire ce volume ? */
+/* Can both the disk and the driver write this volume? */
 static BOOLEAN
 can_write(struct vcb *vcb, const UCHAR *super)
 {
@@ -251,7 +251,7 @@ can_write(struct vcb *vcb, const UCHAR *super)
 	       NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0));
 }
 
-/* Une cle ou un disque externe peut partir a tout moment. */
+/* A USB key or an external disk can leave at any time. */
 static BOOLEAN
 can_vanish(struct vcb *vcb)
 {
@@ -330,7 +330,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	if (NT_SUCCESS(status) && !vcb->spare_vpb)
 		status = STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status)) {
-		__try {			/* leve une exception faute de memoire */
+		__try {			/* raises an exception when out of memory */
 			FsRtlNotifyInitializeSync(&vcb->notify_sync);
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
 			vcb->notify_sync = NULL;
@@ -351,8 +351,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 		vcb->volume.header.ValidDataLength.QuadPart = vcb->size;
 
 	/*
-	 * XFS, mais illisible : monter quand meme, sans contenu. Sinon Windows
-	 * proposerait de formater le volume.
+	 * XFS, but unreadable: mount it anyway, without content. Otherwise Windows would
+	 * offer to format the volume.
 	 */
 	if (job.error) {
 		vcb->bad = core_status(job.error);
@@ -371,7 +371,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InsertTailList(&global.vcbs, &vcb->link);
 	ExReleaseResourceLite(&global.lock);
 
-	/* une reference de plus : le VPB nous appartient jusqu'a la fin */
+	/* one more reference: the VPB is ours until the end */
 	IoAcquireVpbSpinLock(&irql);
 	vpb->DeviceObject = device;
 	vpb->ReferenceCount++;
@@ -381,7 +381,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	return STATUS_SUCCESS;
 }
 
-/* --- Demontage --- */
+/* --- Dismount --- */
 
 static void
 purge(struct vcb *vcb)
@@ -391,7 +391,7 @@ purge(struct vcb *vcb)
 
 	for (e = vcb->fcbs.Flink; e != &vcb->fcbs; e = next) {
 		fcb = CONTAINING_RECORD(e, struct fcb, link);
-		fcb->opens++;		/* la purge peut fermer des fichiers */
+		fcb->opens++;		/* the purge can close files */
 		if (fcb->section.ImageSectionObject)
 			MmFlushImageSection(&fcb->section, MmFlushForWrite);
 		if (fcb->section.DataSectionObject)
@@ -401,7 +401,7 @@ purge(struct vcb *vcb)
 	}
 }
 
-/* Plus aucun acces par ce volume ; la suite passera par un nouveau montage. */
+/* No more access through this volume; what follows goes through a new mount. */
 void
 dismount(struct vcb *vcb)
 {
@@ -430,13 +430,13 @@ dismount(struct vcb *vcb)
 		CONTAINING_RECORD(e, struct fcb, link)->header.IsFastIoPossible =
 			FastIoIsNotPossible;
 	purge(vcb);
-	/* avant qu'un nouveau montage lise le disque */
+	/* before a new mount reads the disk */
 	close_core(vcb);
 }
 
 /*
- * Libere un volume demonte dont plus rien ne se sert. busy : references au VPB
- * tenues par l'operation en cours (1 pour une ouverture ou une fermeture).
+ * Free a dismounted volume that nothing uses any more. busy: references to the VPB held by
+ * the current operation (1 for an open or a close).
  */
 BOOLEAN
 try_delete_vcb(struct vcb *vcb, LONG busy)
@@ -454,7 +454,7 @@ try_delete_vcb(struct vcb *vcb, LONG busy)
 		vpb->DeviceObject = NULL;
 		vpb->ReferenceCount--;
 		if (vpb->RealDevice->Vpb != vpb) {
-			/* sinon Windows le liberera avec la derniere reference */
+			/* otherwise Windows frees it with the last reference */
 			free_vpb = !vpb->ReferenceCount;
 			vpb->Flags &= ~VPB_PERSISTENT;
 		}
@@ -470,7 +470,7 @@ try_delete_vcb(struct vcb *vcb, LONG busy)
 	return gone;
 }
 
-/* Le disque est-il toujours celui qui a ete monte ? Sans verrou. */
+/* Is the disk still the one that was mounted? Without locks. */
 NTSTATUS
 check_volume(struct vcb *vcb)
 {
@@ -486,8 +486,8 @@ check_volume(struct vcb *vcb)
 }
 
 /*
- * Tout le superbloc : Linux le modifie a chaque montage, et un disque revenu avec
- * un autre contenu doit etre relu.
+ * The whole superblock: Linux changes it at each mount, and a disk that comes back with
+ * another content must be read again.
  */
 BOOLEAN
 same_disk(struct vcb *vcb)
@@ -542,7 +542,7 @@ verify_volume(struct vcb *vcb)
 	return status;
 }
 
-/* --- Verrouillage --- */
+/* --- Locking --- */
 
 static NTSTATUS
 lock_volume(struct vcb *vcb, PFILE_OBJECT file)
@@ -550,11 +550,11 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	NTSTATUS	status;
 	KIRQL		irql;
 
-	/* file : seul fichier ouvert permis */
+	/* file: the only open file allowed */
 	if ((vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)) ||
 	    vcb->handles > (file ? 1 : 0))
 		return STATUS_ACCESS_DENIED;
-	/* un outil doit trouver le disque a jour, journal vide */
+	/* a tool must find the disk up to date, with an empty journal */
 	status = flush_volume(vcb);
 	if (!NT_SUCCESS(status))
 		return status;
@@ -581,7 +581,7 @@ unlock_volume(struct vcb *vcb)
 	IoReleaseVpbSpinLock(irql);
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
-	/* autre contenu, ou fichiers encore tenus par le cache : tout reprendre */
+	/* another content, or files still held by the cache: start all over */
 	if ((vcb->flags & VCB_REWRITTEN) || !IsListEmpty(&vcb->fcbs)) {
 		dismount(vcb);
 		return;
@@ -689,7 +689,7 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_OPENXFS_TRIM:
 		return space_fsctl(vcb, irp, sp);
 	case FSCTL_SET_SPARSE:
-		/* un fichier XFS peut toujours avoir des trous */
+		/* an XFS file can always have holes */
 		return !vcb->writable ? STATUS_MEDIA_WRITE_PROTECTED :
 		       fcb->kind == FCB_FILE ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 	case FSCTL_SET_COMPRESSION:
@@ -707,7 +707,7 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 
 	if (fcb->kind != FCB_VOLUME)
 		return STATUS_INVALID_PARAMETER;
-	/* previent les programmes qui gardent un dossier ouvert ; sans verrou */
+	/* tells the programs that keep a directory open; without locks */
 	if (code == FSCTL_LOCK_VOLUME)
 		FsRtlNotifyVolumeEvent(file, FSRTL_VOLUME_LOCK);
 	else if (code == FSCTL_DISMOUNT_VOLUME)
@@ -765,7 +765,7 @@ fsd_fsctl(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	}
 }
 
-/* --- IRP_MJ_PNP : le disque part, ou Windows demande s'il peut partir --- */
+/* --- IRP_MJ_PNP: the disk leaves, or Windows asks whether it can leave --- */
 
 static NTSTATUS NTAPI
 pnp_done(PDEVICE_OBJECT dev, PIRP irp, PVOID event)
@@ -799,7 +799,7 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return STATUS_INVALID_DEVICE_REQUEST;
 
 	switch (SP(irp)->MinorFunction) {
-	case IRP_MN_QUERY_REMOVE_DEVICE:	/* « Ejecter » */
+	case IRP_MN_QUERY_REMOVE_DEVICE:	/* "Eject" */
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		status = vcb->flags & VCB_DISMOUNTED ? STATUS_SUCCESS :
 				lock_volume(vcb, NULL);
@@ -816,11 +816,11 @@ fsd_pnp(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		try_delete_vcb(vcb, 0);
 		return status;
 
-	case IRP_MN_SURPRISE_REMOVAL:		/* disque arrache */
+	case IRP_MN_SURPRISE_REMOVAL:		/* disk unplugged */
 	case IRP_MN_REMOVE_DEVICE:
 		status = send_and_wait(vcb->target, irp);
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		vcb->flags |= VCB_LOST;		/* il n'y a plus ou ecrire */
+		vcb->flags |= VCB_LOST;		/* there is nowhere left to write */
 		dismount(vcb);
 		ExReleaseResourceLite(&vcb->lock);
 		try_delete_vcb(vcb, 0);

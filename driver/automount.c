@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Lettre de lecteur. Windows n'en donne pas aux partitions de type Linux, et
- * personne ne monte un volume sans lettre : a l'arrivee d'un volume, lire son
- * debut et, si c'est de l'XFS, demander une lettre au gestionnaire de montage.
+ * Drive letters. Windows gives none to partitions of a Linux type, and nobody mounts a
+ * volume without a letter: when a volume arrives, read its start and, if it is XFS, ask the
+ * mount manager for a letter.
  */
 #include "fsd.h"
 
@@ -17,10 +17,10 @@ struct arrival {
 	UNICODE_STRING	name;
 };
 
-/* Reponse a taille variable du gestionnaire de montage. */
+/* Reply of variable size from the mount manager. */
 union device_name {
 	MOUNTDEV_NAME			name;
-	MOUNTMGR_DRIVE_LETTER_TARGET	target;		/* meme disposition */
+	MOUNTMGR_DRIVE_LETTER_TARGET	target;		/* same layout */
 	UCHAR				space[1024];
 };
 
@@ -67,7 +67,7 @@ ask_letter(PDEVICE_OBJECT dev)
 		status = IoGetDeviceObjectPointer(&path, FILE_READ_ATTRIBUTES, &file,
 						  &manager);
 	if (NT_SUCCESS(status)) {
-		/* respecter « mountvol /N » */
+		/* honour "mountvol /N" */
 		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT, NULL, 0,
 				    &automount, sizeof(automount));
 		if (!NT_SUCCESS(status) || automount.CurrentState != Disabled)
@@ -78,7 +78,7 @@ ask_letter(PDEVICE_OBJECT dev)
 	}
 	if (!NT_SUCCESS(status))
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
-			   "openxfs: pas de lettre de lecteur, erreur %x\n", status);
+			   "openxfs: no drive letter, error %x\n", status);
 	fsd_free(name);
 }
 
@@ -90,7 +90,7 @@ look_at_volume(PDEVICE_OBJECT unused, PVOID context)
 	PDEVICE_OBJECT	dev;
 
 	UNREFERENCED_PARAMETER(unused);
-	/* acces aux attributs seulement : n'entraine aucun montage */
+	/* access to the attributes only: causes no mount */
 	if (NT_SUCCESS(IoGetDeviceObjectPointer(&a->name, FILE_READ_ATTRIBUTES,
 						&file, &dev))) {
 		if (starts_with_xfs(dev))
@@ -111,7 +111,7 @@ on_interface(PVOID notification, PVOID context)
 	if (RtlCompareMemory(&n->Event, &volume_arrival,
 			     sizeof(GUID)) != sizeof(GUID))
 		return STATUS_SUCCESS;
-	/* rien ne peut etre ouvert depuis cette fonction */
+	/* nothing can be opened from this function */
 	a = fsd_alloc(sizeof(*a) + n->SymbolicLinkName->Length);
 	if (!a)
 		return STATUS_SUCCESS;
@@ -131,12 +131,12 @@ automount_start(void)
 {
 	NTSTATUS	status;
 
-	/* avec les volumes deja presents */
+	/* with the volumes that are already there */
 	status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange,
 			PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
 			(PVOID)&volume_interface, global.driver, on_interface, NULL,
 			&global.pnp);
 	if (!NT_SUCCESS(status))
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
-			   "openxfs: pas de lettres automatiques, erreur %x\n", status);
+			   "openxfs: no automatic letters, error %x\n", status);
 }

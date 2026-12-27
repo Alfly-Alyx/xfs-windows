@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Inclus de force dans tout le code de xfsprogs lie a xfsfmt.dll. La DLL
- * tourne dans le processus de VolFormat : exit() le fermerait.
+ * Force-included in all the xfsprogs code linked to xfsfmt.dll. The DLL runs in the process
+ * of VolFormat: exit() would close it.
  */
 #ifndef OPENXFS_DLL_COMPAT_H
 #define OPENXFS_DLL_COMPAT_H
@@ -23,7 +23,7 @@ int		vol_write(int fd, const void *buf, unsigned int len);
 #undef lseek
 #define lseek(fd, o, w)		vol_lseek((fd), (o), (w))
 #define write(fd, b, n)		vol_write((fd), (b), (n))
-/* les reglages regionaux sont ceux de VolFormat */
+/* the regional settings are those of VolFormat */
 #define setlocale(c, l)		((void)0)
 
 #endif

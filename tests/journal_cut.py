@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Coupures de courant pendant les ecritures de core/ (tests/journal_write.c).
+"""Power cuts during the writes of core/ (tests/journal_write.c).
 
-journal_cut.py ops graine nombre taille-de-bloc >operations
-journal_cut.py cut base trace operations dossier graine essais [--nous commande...]
+journal_cut.py ops seed count block-size >operations
+journal_cut.py cut base trace operations directory seed tries [--nous command...]
 
-Chaque essai reconstruit le disque tel qu'une coupure l'aurait laisse : tout ce
-qui precede le dernier vidage, et une partie au hasard de ce qui le suit. Linux le
-monte, donc rejoue le journal. L'arbre doit etre celui d'apres une operation
-entiere, pas plus ancienne que le dernier lot termine, et xfs_repair ne doit rien
-trouver. --nous : faire rejouer d'abord par core/, coupe lui aussi une fois sur deux.
+Each try rebuilds the disk as a power cut would have left it: everything before
+the last flush, and a random part of what follows it. Linux mounts it, and thus
+replays the journal. The tree must be the one after a whole operation, not older
+than the last finished batch, and xfs_repair must find nothing. --nous: replay
+first with core/, itself cut every other time.
 """
 import hashlib
 import os
@@ -21,7 +21,7 @@ import sys
 
 
 def make_ops(seed, count, bs):
-    """Le modele suit chaque operation : elles sont donc toujours permises."""
+    """The model follows each operation: they are thus always allowed."""
     r = random.Random(seed)
     m, n = Model(), 0
 
@@ -77,7 +77,7 @@ def make_ops(seed, count, bs):
                 out("rm", r.choice(free))
         else:
             out("commit")
-        if r.random() < .02:       # rafale dans un seul dossier
+        if r.random() < .02:       # burst in a single directory
             d = r.choice([""] + dirs)
             for j in range(r.choice((30, 300))):
                 n += 1
@@ -90,9 +90,9 @@ DIR = "dossier"
 
 class Model:
     def __init__(self, other=None):
-        self.t = dict(other.t) if other else {}     # chemin : DIR, ("lien", cible) ou numero
-        self.f = dict(other.f) if other else {}     # numero : (taille, morceaux, droits, attribut)
-        self.x = dict(other.x) if other else {}     # dossier : attribut
+        self.t = dict(other.t) if other else {}     # path: DIR, ("lien", target) or number
+        self.f = dict(other.f) if other else {}     # number: (size, pieces, rights, attribute)
+        self.x = dict(other.x) if other else {}     # directory: attribute
         self.n = other.n if other else 0
 
     def drop(self, p):
@@ -148,7 +148,7 @@ class Model:
         return cache[v]
 
     def same(self, tree):
-        """tree : read_tree() ; les fichiers y ont leur numero d'inode."""
+        """tree: read_tree(); the files have their inode number there."""
         if tree.keys() != self.t.keys():
             return False
         inos = {}
@@ -220,7 +220,7 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
     os.makedirs(mnt, exist_ok=True)
     places = [i for i, e in enumerate(trace) if e[0] in b"WF"]
     bad = replays = 0
-    # cumul : avancer une seule fois dans la trace
+    # cumulative: go through the trace only once
     cuts = sorted(r.choice(places) + 1 for _ in range(tries))
     subprocess.check_call(["cp", "--sparse=always", base, work + "/cumul.img"])
     cumul, done = open(work + "/cumul.img", "r+b", 0), 0
@@ -246,7 +246,7 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
         what = f"coupure {c}/{len(trace)}, operations {low} a {high}, {keep:.0%} conserve"
         if ours:
             again = r.random() < .5
-            if again:           # deuxieme coupure, pendant le rejeu
+            if again:           # second cut, during the replay
                 run("cp", "--sparse=always", img, work + "/rejeu.img")
             x = run(*ours, img, "/dev/null", work + "/rejeu.trace")
             if not x.returncode and again and "rejoue" in x.stdout:

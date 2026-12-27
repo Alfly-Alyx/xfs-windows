@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Operations differees (« intents ») du journal XFS.
+ * Deferred operations ("intents") of the XFS journal.
  *
- * Linux garde les intents recuperes dans son AIL, puis termine ceux dont la fin
- * (« done ») n'est pas dans le journal. Ici, une simple liste les remplace. Les
- * fonctions *_recover reprennent celles de Linux 6.6 : xfs_extfree_item.c,
- * xfs_rmap_item.c, xfs_refcount_item.c, xfs_bmap_item.c et xfs_log_recover.c.
+ * Linux keeps the recovered intents in its AIL, then finishes those whose end ("done") is
+ * not in the journal. Here, a simple list replaces them. The *_recover functions are taken
+ * from Linux 6.6: xfs_extfree_item.c, xfs_rmap_item.c, xfs_refcount_item.c, xfs_bmap_item.c
+ * and xfs_log_recover.c.
  * Copyright (c) 2000-2005 Silicon Graphics, Inc.
  * Copyright (C) 2016 Oracle.
  */
@@ -19,7 +19,7 @@ struct replay_intent {
 	unsigned int		nextents;
 	union {
 		struct xfs_extent	*efi;
-		struct xfs_map_extent	*map;	/* RUI et BUI */
+		struct xfs_map_extent	*map;	/* RUI and BUI */
 		struct xfs_phys_extent	*phys;	/* CUI */
 		void			*extents;
 	};
@@ -29,11 +29,11 @@ static int
 replay_corrupt(
 	const char		*what)
 {
-	xfs_alert(NULL, "journal : element %s invalide\n", what);
+	xfs_alert(NULL, "journal: invalid %s item\n", what);
 	return -EFSCORRUPTED;
 }
 
-/* Les intents arrivent dans l'ordre du journal : la liste reste triee. */
+/* The intents arrive in journal order: the list stays sorted. */
 static struct replay_intent *
 replay_intent_add(
 	struct xlog		*log,
@@ -67,7 +67,7 @@ replay_intent_free(
 	free(ri);
 }
 
-/* Un element « done » annule l'intent de meme type et de meme numero. */
+/* A "done" item cancels the intent of the same type and number. */
 static void
 replay_intent_done(
 	struct xlog		*log,
@@ -84,7 +84,7 @@ replay_intent_done(
 	}
 }
 
-/* Liberation d'extents (EFI, EFD) */
+/* Freeing of extents (EFI, EFD) */
 
 static int
 replay_efi_pass2(
@@ -201,7 +201,7 @@ abort_error:
 	return error;
 }
 
-/* Correspondance inverse (RUI, RUD) */
+/* Reverse mapping (RUI, RUD) */
 
 static int
 replay_rui_pass2(
@@ -349,7 +349,7 @@ abort_error:
 	return error;
 }
 
-/* Compteurs de references (CUI, CUD) */
+/* Reference counts (CUI, CUD) */
 
 static int
 replay_cui_pass2(
@@ -451,7 +451,7 @@ replay_cui_recover(
 		if (error)
 			goto abort_error;
 
-		/* Remettre en file ce qui n'est pas termine. */
+		/* Queue again what is not finished. */
 		if (!fake.ri_blockcount)
 			continue;
 		irec.br_startblock = fake.ri_startblock;
@@ -483,7 +483,7 @@ abort_error:
 	return error;
 }
 
-/* Correspondance des fichiers (BUI, BUD) */
+/* File mapping (BUI, BUD) */
 
 static int
 replay_bui_pass2(
@@ -612,7 +612,7 @@ err_rele:
 	return error;
 }
 
-/* Terminer les operations differees capturees, dans l'ordre. */
+/* Finish the captured deferred operations, in order. */
 static int
 replay_finish_defer_ops(
 	struct xfs_mount	*mp,
@@ -685,8 +685,8 @@ replay_process_intents(
 }
 
 /*
- * Elements non pris en charge : refuses des la premiere passe, avant toute
- * ecriture sur le systeme de fichiers.
+ * Unsupported items: refused in the first pass, before anything is written to the
+ * filesystem.
  */
 static int
 replay_unsupported_pass1(
@@ -694,7 +694,7 @@ replay_unsupported_pass1(
 	struct xlog_recover_item	*item)
 {
 	xfs_alert(log->l_mp,
-		"journal : element de type 0x%x non pris en charge\n",
+		"journal: unsupported item type 0x%x\n",
 		ITEM_TYPE(item));
 	return -EOPNOTSUPP;
 }

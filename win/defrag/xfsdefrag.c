@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * xfsdefrag : TRIM ou defragmentation d'un volume XFS monte par openxfs.sys.
+ * xfsdefrag: TRIM or defragmentation of an XFS volume mounted by openxfs.sys.
  *
- * defrag.exe refuse tout systeme de fichiers qu'il ne connait pas. Celui-ci suit
- * les memes regles que lui pour NTFS : un disque sans temps de recherche (SSD)
- * recoit TRIM, un disque dur est analyse, puis defragmente s'il en a besoin ; une
- * partie de 64 Mio ou plus ne compte pas comme un fragment.
+ * defrag.exe refuses any filesystem it does not know. This one follows the same rules as it
+ * does for NTFS: a disk without seek time (SSD) gets TRIM, a hard disk is analysed, then
+ * defragmented if it needs it; a part of 64 MiB or more does not count as a fragment.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,14 +13,14 @@
 #include "../../driver/openxfs_ioctl.h"
 
 #define BIG_FRAGMENT	(64LL << 20)
-#define NEEDS_DEFRAG	10			/* pour cent */
-#define MOVE_BYTES	(16LL << 20)		/* par requete : Ctrl+C reste rapide */
+#define NEEDS_DEFRAG	10			/* percent */
+#define MOVE_BYTES	(16LL << 20)		/* per request: Ctrl+C stays quick */
 
 #ifndef FSCTL_MOVE_FILE
 #error winioctl.h trop ancien
 #endif
 
-/* Codes de retour, stables : d'autres programmes lancent celui-ci. Voir README. */
+/* Exit codes, stable: other programs start this one. See the README. */
 enum { NOT_XFS = 1, BAD_USAGE, NO_ACCESS, FAILED, STOPPED, BUSY };
 
 static BOOL		french, verbose, scheduled;
@@ -54,12 +53,12 @@ struct run {
 struct volume {
 	WCHAR		letter;
 	HANDLE		h;
-	LONGLONG	cluster;		/* octets */
+	LONGLONG	cluster;		/* bytes */
 	struct run	*free;
 	size_t		nr_free, max_free;
-	/* analyse */
+	/* analysis */
 	ULONGLONG	files, fragmented, fragments;
-	ULONGLONG	bytes, loose;		/* loose : dans des morceaux de moins de 64 Mio */
+	ULONGLONG	bytes, loose;		/* loose: in pieces of less than 64 MiB */
 	ULONGLONG	moved, skipped;
 };
 
@@ -117,7 +116,7 @@ static BOOL read_free(struct volume *v)
 				   in.StartingLcn.QuadPart - from);
 }
 
-/* La plus petite place ou len tient, sinon la plus grande. */
+/* The smallest place where len fits, otherwise the largest one. */
 static struct run *find_room(struct volume *v, LONGLONG len)
 {
 	struct run	*best = NULL, *biggest = NULL;
@@ -134,7 +133,7 @@ static struct run *find_room(struct volume *v, LONGLONG len)
 	return best ? best : biggest;
 }
 
-/* --- Fichiers --- */
+/* --- Files --- */
 
 struct extent {
 	LONGLONG	vcn, len, lcn;
@@ -191,7 +190,7 @@ static BOOL read_extents(HANDLE h, struct extents *x)
 	return TRUE;
 }
 
-/* Une partie sans trou du fichier, de *i a la fin rendue dans *i ; nombre de morceaux. */
+/* A part of the file without holes, from *i to the end returned in *i; number of pieces. */
 static size_t next_part(const struct extents *x, size_t *i, LONGLONG *vcn, LONGLONG *len)
 {
 	size_t	pieces = 0;
@@ -208,7 +207,7 @@ static size_t next_part(const struct extents *x, size_t *i, LONGLONG *vcn, LONGL
 
 static BOOL needs_moving(struct volume *v, const struct extents *x, size_t first, size_t last)
 {
-	/* deux petits morceaux voisins, au moins */
+	/* two small neighbouring pieces, at least */
 	for (; first + 1 < last; first++)
 		if (x->e[first].len * v->cluster < BIG_FRAGMENT ||
 		    x->e[first + 1].len * v->cluster < BIG_FRAGMENT)
@@ -248,7 +247,7 @@ static void defragment(struct volume *v, HANDLE h, const struct extents *x, cons
 		for (tries = 0; len && !stop; vcn += part, len -= part) {
 			part = 0;
 			room = find_room(v, len);
-			/* autant de morceaux qu'avant : inutile d'y toucher */
+			/* as many pieces as before: no use touching it */
 			if (!room || (room->len < len && room->len * v->cluster < BIG_FRAGMENT)) {
 				v->skipped++;
 				return;
@@ -259,7 +258,7 @@ static void defragment(struct volume *v, HANDLE h, const struct extents *x, cons
 				room->len -= part;
 				continue;
 			}
-			/* la place a ete prise par un autre programme : relire la carte */
+			/* the place was taken by another program: read the map again */
 			if (GetLastError() == ERROR_NOT_SUPPORTED || tries++ == 3 || !read_free(v)) {
 				if (verbose)
 					explain(path, GetLastError());
@@ -312,7 +311,7 @@ static void one_file(struct volume *v, const WCHAR *path, BOOL work)
 	CloseHandle(h);
 }
 
-/* path : prefixe \\?\, sans \ a la fin ; il y a la place d'ajouter un nom */
+/* path: \\?\ prefix, without a final \; there is room to add a name */
 static void walk(struct volume *v, WCHAR *path, size_t len, BOOL work)
 {
 	WIN32_FIND_DATAW	*d = malloc(sizeof(*d));
@@ -330,7 +329,7 @@ static void walk(struct volume *v, WCHAR *path, size_t len, BOOL work)
 			n = wcslen(d->cFileName);
 			path[len] = L'\\';
 			wcscpy(path + len + 1, d->cFileName);
-			/* ne jamais suivre un lien : sa cible sera vue a sa vraie place */
+			/* never follow a link: its target will be seen at its real place */
 			if (d->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
 				continue;
 			if (d->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
@@ -403,11 +402,11 @@ static int trim_volume(struct volume *v)
 	return 0;
 }
 
-/* -1 : le disque ne le dit pas */
+/* -1: the disk does not tell */
 static int property(HANDLE h, STORAGE_PROPERTY_ID id)
 {
 	STORAGE_PROPERTY_QUERY	q = { id, PropertyStandardQuery };
-	struct { DWORD version, size; BOOLEAN value; } out = { 0 };	/* memes deux descripteurs */
+	struct { DWORD version, size; BOOLEAN value; } out = { 0 };	/* both descriptors are the same */
 	DWORD			got;
 
 	if (!DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), &out, sizeof(out), &got,
@@ -417,8 +416,8 @@ static int property(HANDLE h, STORAGE_PROPERTY_ID id)
 }
 
 /*
- * La tache de Windows passe chaque semaine, mais ne refait le TRIM d'un SSD qu'une fois
- * par mois : celui des fichiers supprimes est deja parti a leur suppression.
+ * The Windows task runs every week, but only repeats the TRIM of an SSD once a month: the
+ * one of deleted files was already sent when they were deleted.
  */
 #define TRIM_DATES	L"SOFTWARE\\openXFS\\Trim"
 #define TRIM_PERIOD	(30 * 24 * 3600 * 10000000ULL)
@@ -429,7 +428,7 @@ static BOOL trimmed_lately(const WCHAR *serial)
 	DWORD		size = sizeof(last);
 
 	GetSystemTimeAsFileTime((FILETIME *)&now);
-	/* une date a venir vient d'une horloge remise a l'heure : elle ne compte pas */
+	/* a future date comes from a clock that was set: it does not count */
 	return !RegGetValueW(HKEY_LOCAL_MACHINE, TRIM_DATES, serial, RRF_RT_REG_QWORD, NULL, &last,
 			     &size) && last <= now && now - last < TRIM_PERIOD;
 }
@@ -443,9 +442,9 @@ static void remember_trim(const WCHAR *serial)
 }
 
 /*
- * Une seule optimisation a la fois par disque physique. Le nom est commun aux drivers
- * qui s'ajoutent a VolFormat : ne pas le changer. Windows rend le verrou d'un programme
- * arrete.
+ * Only one optimization at a time per physical disk. The name is shared by the drivers that
+ * plug into VolFormat: do not change it. Windows releases the lock of a program that was
+ * stopped.
  */
 #define MAX_DISKS	32
 
@@ -469,7 +468,7 @@ static int by_number(const void *a, const void *b)
 	return (x > y) - (x < y);
 }
 
-/* 0, ou l'erreur : ERROR_BUSY si l'un des disques est pris */
+/* 0, or the error: ERROR_BUSY if one of the disks is taken */
 static DWORD take_turn(HANDLE volume, struct turn *t)
 {
 	union {
@@ -484,7 +483,7 @@ static DWORD take_turn(HANDLE volume, struct turn *t)
 	if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &d, sizeof(d), &got,
 			     NULL))
 		return GetLastError();
-	/* meme ordre pour tous, et une seule fois chaque disque */
+	/* same order for all, and each disk only once */
 	qsort(d.e.Extents, d.e.NumberOfDiskExtents, sizeof(DISK_EXTENT), by_number);
 	for (i = 0; i < d.e.NumberOfDiskExtents; i++) {
 		if (i && d.e.Extents[i].DiskNumber == d.e.Extents[i - 1].DiskNumber)
@@ -545,7 +544,7 @@ static int one_volume(WCHAR letter, WCHAR action)
 		CloseHandle(v.h);
 		if (a != ERROR_BUSY)
 			return FAILED;
-		return scheduled ? 0 : BUSY;	/* la tache repassera */
+		return scheduled ? 0 : BUSY;	/* the task will come back */
 	}
 	seek = property(v.h, StorageDeviceSeekPenaltyProperty);
 	trim = property(v.h, StorageDeviceTrimProperty);
@@ -553,8 +552,8 @@ static int one_volume(WCHAR letter, WCHAR action)
 		wprintf(L"%lc: seek penalty %d, TRIM %d\n", letter, seek, trim);
 	if (action == L'O') {
 		/*
-		 * Comme Windows : un disque dur est defragmente, meme s'il accepte TRIM. Sans
-		 * temps de recherche, l'ordre des morceaux ne change rien : TRIM seulement.
+		 * Like Windows: a hard disk is defragmented, even if it accepts TRIM.
+		 * Without seek time, the order of the pieces changes nothing: TRIM only.
 		 */
 		if (seek != 1 && trim == 1 && scheduled && trimmed_lately(serial)) {
 			wprintf(T("%lc: already trimmed less than a month ago\n",
@@ -604,7 +603,7 @@ int wmain(int argc, wchar_t **argv)
 				verbose = TRUE;
 			else if (c == L'S')
 				scheduled = TRUE;
-			else if (c == L'B')	/* tache planifiee : disque et processeur au plus bas */
+			else if (c == L'B')	/* scheduled task: lowest disk and processor priority */
 				SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
 			else
 				bad = TRUE;

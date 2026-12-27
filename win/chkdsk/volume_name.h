@@ -1,3 +1,3 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Nom donne par uxfs.dll a xfs_check.exe : poignee heritee, taille, secteur, ecriture. */
+/* Name given by uxfs.dll to xfs_check.exe: inherited handle, size, sector, writing. */
 #define VOLUME_NAME	"openxfs-volume:%llx:%llu:%u:%u"

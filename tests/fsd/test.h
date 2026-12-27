@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Requetes communes aux essais. */
+/* Requests shared by the tests. */
 #ifndef TEST_H
 #define TEST_H
 
@@ -8,12 +8,12 @@
 int	atoi(const char *);
 int	sscanf(const char *, const char *, ...);
 
-/* Ouvert comme par le gestionnaire d'E/S. */
+/* Opened as by the I/O manager. */
 struct open {
 	FILE_OBJECT	file;
 	PVPB		vpb;
 	ULONG_PTR	info;
-	WCHAR		*reparse;	/* nouveau chemin complet */
+	WCHAR		*reparse;	/* new full path */
 };
 
 NTSTATUS mount(void);
