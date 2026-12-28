@@ -320,7 +320,7 @@ void announce_volume(void)
 	run_work_items();
 }
 
-static DEVICE_OBJECT	manager;
+static DEVICE_OBJECT	manager, under;		/* under: the disk below BitLocker */
 static FILE_OBJECT	some_file;
 static LONG		file_refs;
 
@@ -329,7 +329,12 @@ NTSTATUS NTAPI my_IoGetDeviceObjectPointer(PUNICODE_STRING name, ACCESS_MASK a, 
 	(void)a;
 	*file = &some_file;
 	file_refs++;
-	*dev = name->Buffer[1] == L'D' ? &manager : &disk.dev;
+	if (name->Length > 32 && !memcmp(name->Buffer, L"\\Device\\Harddisk", 32)) {
+		check(name->Length == 58 && !memcmp(name->Buffer, L"\\Device\\Harddisk12\\Partition0", 58), "nom du disque");
+		*dev = &under;
+	} else {
+		*dev = name->Buffer[1] == L'D' ? &manager : &disk.dev;
+	}
 	return STATUS_SUCCESS;
 }
 /* A handle is the address of the file object. */
@@ -394,6 +399,56 @@ static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 }
 
 
+/*
+ * BITLOCKER="off off off off:len": the disk shows the first sector of an encrypted partition,
+ * with the three places of the keys, and the one of the first sectors of the volume.
+ */
+#define PARTITION	1048576
+static BOOLEAN bitlocker(uint64_t *place, ULONG *len)
+{
+	char	*p = getenv("BITLOCKER");
+	int	i;
+
+	if (!p || !*p)
+		return FALSE;
+	for (i = 0; i < 4; i++)
+		place[i] = strtoull(p, &p, 10);
+	*len = strtoul(p + 1, &p, 10);
+	return TRUE;
+}
+
+static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
+{
+	uint64_t	place[4] = { 0 };
+	ULONG		size;
+
+	memset(buf, 0xDB, len);
+	if (!bitlocker(place, &size) || len < 512)
+		return;
+	if (off == PARTITION) {
+		memcpy(buf + 3, "-FVE-FS-", 8);
+		memcpy(buf + 176, place, 24);
+	} else if (off == (LONGLONG)(PARTITION + place[0])) {
+		memcpy(buf, "-FVE-FS-", 8);
+		buf[10] = 2;
+		size /= 512;
+		memcpy(buf + 28, &size, 4);
+		memcpy(buf + 56, &place[3], 8);
+	}
+}
+
+/* a write to a place of BitLocker is a fault of the driver */
+static void spared(LONGLONG off, ULONG len)
+{
+	uint64_t	place[4];
+	ULONG		size, i;
+
+	if (bitlocker(place, &size))
+		for (i = 0; i < 4; i++)
+			check((uint64_t)off + len <= place[i] || (uint64_t)off >= place[i] + (i < 3 ? 65536 : size),
+			      "ecriture dans une zone de BitLocker");
+}
+
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 {
 	PIO_STACK_LOCATION	sp = IoGetCurrentIrpStackLocation(irp);
@@ -416,6 +471,12 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		}
 		return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
 	}
+	if (dev == &under) {
+		if (sp->MajorFunction != IRP_MJ_READ || !len || ((off | len) & (disk.sector - 1)))
+			fatal("seule la lecture du disque est permise");
+		read_under(mdl_va(irp->MdlAddress), len, off);
+		return finish(irp, STATUS_SUCCESS, len);
+	}
 	if (disk.gone && sp->MajorFunction != IRP_MJ_PNP)
 		return finish(irp, STATUS_NO_SUCH_DEVICE, 0);
 	switch (sp->MajorFunction) {
@@ -426,6 +487,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		if (!irp->MdlAddress || irp->MdlAddress->ByteCount < len)
 			fatal("transfert sans MDL suffisant");
 		if (sp->MajorFunction == IRP_MJ_WRITE) {
+			spared(off, len);
 			disk.writes++;
 			disk.written += len;
 			if (!disk.writable)
@@ -448,6 +510,18 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		case IOCTL_DISK_GET_LENGTH_INFO:
 			((PGET_LENGTH_INFORMATION)irp->UserBuffer)->Length.QuadPart = disk.size;
 			return finish(irp, STATUS_SUCCESS, 8);
+		case IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: {
+			PVOLUME_DISK_EXTENTS	e = irp->UserBuffer;
+
+			if (!getenv("BITLOCKER"))
+				break;
+			memset(e, 0, sizeof(*e));
+			e->NumberOfDiskExtents = 1;
+			e->Extents[0].DiskNumber = 12;
+			e->Extents[0].StartingOffset.QuadPart = PARTITION;
+			e->Extents[0].ExtentLength.QuadPart = disk.size;
+			return finish(irp, STATUS_SUCCESS, sizeof(*e));
+		}
 		case IOCTL_DISK_IS_WRITABLE:
 			return finish(irp, disk.writable ? STATUS_SUCCESS : STATUS_MEDIA_WRITE_PROTECTED, 0);
 		case IOCTL_STORAGE_GET_HOTPLUG_INFO: {
@@ -494,6 +568,7 @@ void insert_disk(void)
 	disk.gone = FALSE;
 	disk.refs = 0;
 	manager = disk.dev;
+	under = disk.dev;
 	disk.vpb = my_ExAllocatePoolWithTag(NonPagedPool, sizeof(VPB), ' bpV');
 	memset(disk.vpb, 0, sizeof(VPB));
 	disk.vpb->Type = IO_TYPE_VPB;

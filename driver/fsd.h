@@ -15,6 +15,7 @@
 #include <ntifs.h>
 #include <ntdddisk.h>
 #include <ntddstor.h>
+#include <ntddvol.h>
 #include <mountmgr.h>
 #include <mountdev.h>
 #pragma clang diagnostic pop
@@ -138,6 +139,9 @@ struct vcb {				/* extension of the volume device */
 	LONG		told, logged;		/* Windows knows that it is damaged */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
 	PVOID		super;			/* first sector, for verification */
+	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
+	ULONG		nr_areas;
+	BOOLEAN		exposed;		/* and that XFS could use: never written */
 	struct dirindex	*indexes;		/* under the core lock */
 };
 
@@ -169,6 +173,9 @@ void	fsd_free(PVOID p);
 /* core_call.c: fn runs alone, on an expanded stack */
 NTSTATUS core_run(void (*fn)(void *), void *arg);
 NTSTATUS core_status(int error);
+
+/* bitlocker.c */
+BOOLEAN	find_areas(struct vcb *vcb);
 
 /* disk.c */
 void		log_damaged(struct vcb *vcb);

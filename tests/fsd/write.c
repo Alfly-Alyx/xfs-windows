@@ -370,7 +370,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		*a2 = *b2 = 0;
 		sscanf(text, "%*s %19s %4999s %4999s", op2, a2, b2);
 		s = one(op2, a2, b2, text + 7);
-		return s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE ? STATUS_SUCCESS :
+		return s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE || s == STATUS_MEDIA_WRITE_PROTECTED ? STATUS_SUCCESS :
 		       NT_SUCCESS(s) ? STATUS_UNSUCCESSFUL : s;
 	}
 	if (!strcmp(op, "create") || !strcmp(op, "mkdir")) {

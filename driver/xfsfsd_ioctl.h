@@ -19,4 +19,11 @@ typedef struct {
 	ULONGLONG	Trimmed;	/* output: bytes reported to the disk */
 } XFSWIN_TRIM;
 
+/*
+ * Can a repair write to this volume? ERROR_WRITE_PROTECT: no, BitLocker keeps parts of it
+ * that XFS does not know. Without data.
+ */
+#define FSCTL_XFSWIN_CAN_REPAIR	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF59, METHOD_BUFFERED, \
+					 FILE_ANY_ACCESS)
+
 #endif

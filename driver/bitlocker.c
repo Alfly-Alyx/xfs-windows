@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * BitLocker keeps a few places of the volume for itself: they read as zeros, and what is
+ * written there is refused, or forgotten. xfsfmt.dll puts them in a file that nobody can
+ * change. A volume formatted by another program has no such file: it must not be written.
+ *
+ * Only the first sector of the partition, read from the disk under BitLocker, tells the
+ * places. Layout: https://github.com/libyal/libbde, "BitLocker Drive Encryption (BDE) format".
+ */
+#include "fsd.h"
+
+#define AREA_SIZE	65536
+#define SECTOR_MAX	4096
+#define SIGNATURE	"-FVE-FS-"
+
+static const UCHAR	to_go[16] = { 0x3b, 0xd6, 0x67, 0x49, 0x29, 0x2e, 0xd8, 0x4a,
+				      0x83, 0x99, 0xf6, 0xa3, 0x39, 0xe3, 0xd0, 0x01 };
+
+static BOOLEAN
+same(const void *a, const void *b, SIZE_T len)
+{
+	return RtlCompareMemory(a, b, len) == len;
+}
+
+static BOOLEAN
+add(struct vcb *vcb, ULONGLONG off, ULONGLONG len)
+{
+	if (!off || off % 512 || !len || off >= vcb->size || len > vcb->size - off)
+		return FALSE;
+	vcb->areas[vcb->nr_areas].off = off;
+	vcb->areas[vcb->nr_areas++].len = len;
+	return TRUE;
+}
+
+/* start: place of the partition on the disk. FALSE: encrypted, but the places are not known. */
+static BOOLEAN
+read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
+{
+	ULONGLONG	place;
+	ULONG		sectors, at, i;
+
+	if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start)))
+		return TRUE;
+	if (same(buf + 3, SIGNATURE, 8))
+		at = 176;
+	else if (same(buf + 424, to_go, 16))
+		at = 440;
+	else
+		return TRUE;
+	for (i = 0; i < 3; i++) {
+		RtlCopyMemory(&place, buf + at + 8 * i, 8);
+		if (!add(vcb, place, AREA_SIZE))
+			return FALSE;
+	}
+	/* the first sectors of the volume are kept somewhere else, under this encryption */
+	if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start + vcb->areas[0].off)) ||
+	    !same(buf, SIGNATURE, 8) || buf[10] != 2)
+		return FALSE;
+	RtlCopyMemory(&sectors, buf + 28, 4);
+	RtlCopyMemory(&place, buf + 56, 8);
+	return add(vcb, place, (ULONGLONG)sectors * 512);
+}
+
+/* Fills vcb->areas. FALSE: this volume must not be written. */
+BOOLEAN
+find_areas(struct vcb *vcb)
+{
+	VOLUME_DISK_EXTENTS	where;
+	WCHAR			text[48], digits[12];
+	UNICODE_STRING		name = { 0, sizeof(text), text }, number = { 0, sizeof(digits), digits };
+	PDEVICE_OBJECT		disk;
+	PFILE_OBJECT		file;
+	PUCHAR			buf;
+	BOOLEAN			known = TRUE;
+
+	vcb->nr_areas = 0;
+	/* BitLocker does not accept a volume made of several parts */
+	if (vcb->sector > SECTOR_MAX ||
+	    !NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0,
+				   &where, sizeof(where))) || where.NumberOfDiskExtents != 1)
+		return TRUE;
+	RtlIntegerToUnicodeString(where.Extents[0].DiskNumber, 10, &number);
+	RtlAppendUnicodeToString(&name, L"\\Device\\Harddisk");
+	RtlAppendUnicodeStringToString(&name, &number);
+	RtlAppendUnicodeToString(&name, L"\\Partition0");
+	buf = ExAllocatePoolWithTag(NonPagedPoolNx, SECTOR_MAX, TAG_FSD);
+	if (!buf)
+		return FALSE;
+	/* access to the attributes only: causes no mount */
+	if (NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, &file, &disk))) {
+		known = read_places(vcb, disk, where.Extents[0].StartingOffset.QuadPart, buf);
+		ObDereferenceObject(file);
+	}
+	ExFreePoolWithTag(buf, TAG_FSD);
+	trace("places of BitLocker", vcb->nr_areas);
+	return known;
+}

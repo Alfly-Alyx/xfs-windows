@@ -15,6 +15,7 @@
 #include "uxfs.h"
 #include "volume_name.h"
 #include "../../core/other_system.h"
+#include "../../driver/xfsfsd_ioctl.h"
 
 #define T(en, fr)	(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH ? fr : en)
 #define MAX_PATH_CHARS	600
@@ -278,6 +279,13 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 				OPEN_EXISTING, 0, NULL);
 	if (h == INVALID_HANDLE_VALUE)
 		return GetLastError();
+	if (fix && !DeviceIoControl(h, FSCTL_XFSWIN_CAN_REPAIR, NULL, 0, NULL, 0, &i, NULL) &&
+	    GetLastError() == ERROR_WRITE_PROTECT) {
+		CloseHandle(h);
+		say(T("This volume was not formatted for BitLocker, which keeps parts of it: it is read-only. Copy its files, then format it again.",
+		      "Ce volume n'a pas ete formate pour BitLocker, qui en garde des parties : il est en lecture seule. Copiez ses fichiers, puis formatez-le a nouveau."));
+		return ERROR_WRITE_PROTECT;
+	}
 	FlushFileBuffers(h);
 	damaged = is_damaged(h);
 	locked = control(h, FSCTL_LOCK_VOLUME, NULL, 0);

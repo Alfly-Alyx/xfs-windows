@@ -103,7 +103,7 @@ $(B)/xfs_check.exe: $(call obj,$(REPAIR_SRC) $(filter-out %/win_image.c,$(WIN_SR
 $(call obj,win/chkdsk/volume_file.c): $(B)/obj/%.o: %.c win/chkdsk/volume_name.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Iwin/include -c -o $@ $<
-$(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h third_party/volformat/volchk.h win/chkdsk/volume_name.h core/other_system.h
+$(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h third_party/volformat/volchk.h win/chkdsk/volume_name.h core/other_system.h driver/xfsfsd_ioctl.h
 	$(CC) -std=gnu11 -O2 -Wall -static -s -shared -D_WIN32_WINNT=0x0A00 -o $@ $< win/chkdsk/uxfs.def
 $(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<

@@ -119,7 +119,9 @@ partitions LUKS sont ignorées.
 - **BitLocker** : chiffrer d'abord le volume en NTFS, le déverrouiller, puis le formater en XFS
   avec VolFormat. BitLocker garde ses clés à trois endroits du volume, où rien ne peut être
   écrit : ils sont réservés dans le fichier `.bitlocker-reserved`, qui ne peut être ni modifié ni
-  supprimé. Un outil qui ne le fait pas, comme `mkfs.xfs` sous Linux, ne doit pas formater ce volume.
+  supprimé. Un volume formaté là par un outil qui ne le fait pas, comme `mkfs.xfs` sous Linux, est
+  en lecture seule : XFS pourrait perdre des fichiers à ces endroits. Copiez ses fichiers, puis
+  formatez-le à nouveau.
 
 ## Liens
 

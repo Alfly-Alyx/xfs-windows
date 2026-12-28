@@ -67,16 +67,52 @@ Disk OFF detach
 Title 'XFS sans zones reservees dans BitLocker (copie d''une image de Linux)'
 New-Disk SANS 700 V; New-BitLocker -used; "  $(Wait-BitLocker 'FullyEncrypted*')"
 $e = ''; try { [Raw]::Copy("$Files\linux.img", 0, '\\.\V:', 0, (Get-Item $Files\linux.img).Length) } catch { $e = "$_" }; "  copie : $e"
-$bitlocker = $true; $u = Lock V; $t = Get-Date; $u = Unlock bitlocker V; Start-Sleep 2; "  monte : $(Fs)"
-foreach ($flush in $true, $false) {
-  $h = [Security.Cryptography.SHA256]::Create(); $g = New-Object Random 9; $b = New-Object byte[] 1048576; $n = 0; $why = ''
-  try { $f = [IO.File]::Create("V:\plein$flush"); try { while ($n -lt 250) { $g.NextBytes($b); $f.Write($b, 0, $b.Length); if ($flush) { $f.Flush($true) }; $h.TransformBlock($b, 0, $b.Length, $null, 0) | Out-Null; $n++ } } finally { $f.Close() } } catch { $why = "$($_.Exception.InnerException.Message)" }
-  $h.TransformFinalBlock($b, 0, 0) | Out-Null; Start-Sleep 10
-  "  ecriture, vidage a chaque Mio = $flush : $n Mio, erreur <$why>, etat $(State V)"
-  $u = Lock V /force; $u = Unlock bitlocker V; Start-Sleep 2; $s = try { Sha "V:\plein$flush" } catch { 'illisible' }
-  "  relu apres verrouillage : $(if ($s -eq [BitConverter]::ToString($h.Hash)) { 'intact' } else { "different, $((Get-Item "V:\plein$flush" -EA 0).Length) octets" })" }
-"  signale : $(Told $t)"
+$bitlocker = $true; $u = Lock V; $sum = [Raw]::Look("\\.\PhysicalDrive$(Number SANS)", $MiB, 698 * $MiB)[0]; $u = Unlock bitlocker V; Start-Sleep 2
+Check 'monte' (Fs) XFS; Check 'lecture seule' "$(fsutil fsinfo volumeinfo V:)" '*Read-Only*'
+Check 'ecriture refusee' "$(try { [IO.File]::WriteAllText('V:\essai', 'x'); 'acceptee' } catch { '{0:x}' -f $_.Exception.InnerException.HResult })" 80070013
+Check 'reparation refusee' (Uxfs $uxfs V: f) '*ChkdskEx 0 *erreur 19*'
+$u = Lock V; Check 'rien n''est ecrit' ([Raw]::Look("\\.\PhysicalDrive$(Number SANS)", $MiB, 698 * $MiB)[0] -eq $sum) True; $u = Unlock bitlocker V
+Format-Xfs; Fill; $u = Lock V; $u = Unlock bitlocker V; Check 'formate a nouveau, fichiers differents' (Different) 0
 $u = Lock V /force; $bitlocker = $false; Disk SANS detach
+
+Title 'BitLocker de 20 Gio : zones retrouvees sur le disque, puis entourees de fichiers'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Big {
+  static byte[] At(FileStream f, long at) { var b = new byte[4096]; f.Position = at; f.Read(b, 0, 4096); return b; }
+  // "place length" of each part that BitLocker keeps: header, then each of the three copies
+  public static long[][] Places(string disk, long start) {
+    using (var f = new FileStream(new SafeFileHandle(CreateFileW(disk, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero), true), FileAccess.Read, 4096)) {
+      var h = At(f, start); var r = new long[6][];
+      for (int i = 0; i < 3; i++) { long p = BitConverter.ToInt64(h, 176 + 8 * i); r[i] = new long[] { p, 65536 };
+        var c = At(f, start + p); if (System.Text.Encoding.ASCII.GetString(c, 0, 8) != "-FVE-FS-") throw new IOException("copie " + i);
+        r[3 + i] = new long[] { BitConverter.ToInt64(c, 56), BitConverter.ToInt32(c, 28) * 512L }; }
+      return r; } }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  static void Stamp(byte[] b, int n) { for (int i = 0; i < b.Length; i += 4096) BitConverter.GetBytes((long)n << 32 | (uint)i | 1).CopyTo(b, i); }
+  static byte[] Base() { var b = new byte[4 << 20]; new Random(3).NextBytes(b); return b; }
+  public static int Fill(string dir, int max) { var b = Base(); int n = 0;
+    try { for (; n < max; n++) { Stamp(b, n); using (var f = File.Create(Path.Combine(dir, "g" + n))) f.Write(b, 0, b.Length); } } catch (IOException) { File.Delete(Path.Combine(dir, "g" + n)); } return n; }
+  public static int Bad(string dir, int count) { var b = Base(); int bad = 0;
+    for (int n = 0; n < count; n++) { Stamp(b, n); var r = File.ReadAllBytes(Path.Combine(dir, "g" + n)); bool same = r.Length == b.Length;
+      for (int i = 0; same && i < b.Length; i += 8) same = BitConverter.ToInt64(r, i) == BitConverter.ToInt64(b, i); if (!same) bad++; } return bad; }
+}
+'@
+"create vdisk file=C:\GRAND.vhdx maximum=20500 type=expandable", 'attach vdisk', 'create partition primary offset=1024', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+New-BitLocker -used; "  $(Wait-BitLocker 'FullyEncrypted*')"; Format-Xfs; $bitlocker = $true
+$n = (Get-DiskImage C:\GRAND.vhdx).Number; $z = [Big]::Places("\\.\PhysicalDrive$n", (Get-Partition -DiskNumber $n | select -First 1).Offset)
+"  zones (position longueur) : $(@($z | % { "$($_[0]) $($_[1])" }) -join ' ; ')"
+function Extents($f) { @(fsutil file queryextents $f | % { if ($_ -match 'Clusters: 0x(\w+)\s+LCN: 0x(\w+)') { , @([Convert]::ToInt64($matches[2], 16), [Convert]::ToInt64($matches[1], 16)) } }) }
+function Holder($files, $c) { foreach ($k in $files.Keys) { foreach ($x in $files[$k]) { if ($c -ge $x[0] -and $c -lt $x[0] + $x[1]) { return $k } } } }
+New-Item -ItemType Directory V:\plein | Out-Null; $count = [Big]::Fill('V:\plein', 1500); "  $($count * 4) Mio ecrits ($([int]((Get-Date) - $begin).TotalSeconds) s)"
+$reserved = @{ zone = @(Extents V:\.bitlocker-reserved) }; "  .bitlocker-reserved : $(@($reserved.zone | % { "$($_[0]) $($_[1])" }) -join ' ; ')"
+$all = @{}; Get-ChildItem V:\plein | % { $all[$_.Name] = @(Extents $_.FullName) }
+foreach ($p in $z) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
+  Check "zone $($p[0]) reservee" "$(Holder $reserved $first) $(Holder $reserved $last) $(Holder $all $first)$(Holder $all $last)" 'zone zone '
+  "    fichier avant : $(Holder $all ($first - 1)) ; apres : $(Holder $all ($last + 1))" }
+Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0
+Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $u = Lock V; $bitlocker = $false
+"select vdisk file=C:\GRAND.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item C:\GRAND.vhdx
 
 $p = Start-Process "$vc\VeraCrypt Format.exe" "/create $Files\petit.hc /size 300M /password $pass /encryption AES /hash sha512 /filesystem None /pim 1 /silent" -PassThru
 if (!$p.WaitForExit(120000)) { $p.Kill(); 'sans fin' }; $size = (Get-Item $Files\petit.hc).Length
@@ -87,7 +123,7 @@ $device = { "\Device\Harddisk$(Number PART)\Partition$((Get-Partition -DiskNumbe
 
 Title 'TRIM dans une partition VeraCrypt, option laissee desactivee'
 $u = Unlock (& $device) V; Format-Xfs; Fill
-$z = [Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]; "  xfsdefrag /L : $(Defrag V: /L /V)"; "  fsutil : $(fsutil behavior query disabledeletenotify)"
+$z = [Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]; Check 'TRIM : option de VeraCrypt demandee' (Defrag V: /L) '4, *VeraCrypt*'; Check 'ce qui convient au disque' (Defrag V: /O) '0, *'; "  fsutil : $(fsutil behavior query disabledeletenotify)"
 "  morceaux de 64 Kio a zero sur le disque : $z avant, $([Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]) apres"; $u = Lock V
 function Ntfs { $o = cmd /c 'format V: /FS:NTFS /Q /Y /V:LIMITES 2>&1'; Start-Sleep 1; "  NTFS : $LASTEXITCODE $(Fs)" }
 

@@ -95,6 +95,22 @@ set_damaged(void *ctx)
 	vcb->damaged = TRUE;
 }
 
+/* Mounts the volume without writing, to see if XFS knows the parts that BitLocker keeps. */
+static BOOLEAN
+is_exposed(struct vcb *vcb, struct xc_disk disk)
+{
+	struct xc_vol	*vol;
+	int		replayed, known;
+
+	disk.write = NULL;
+	disk.flush = NULL;
+	if (xc_mount(&disk, &vol, &replayed))
+		return FALSE;		/* the real mount gives the error */
+	known = xc_reserved(vol, vcb->areas, vcb->nr_areas);
+	xc_umount(vol);
+	return known != 1;
+}
+
 static void
 do_mount(void *arg)
 {
@@ -108,6 +124,15 @@ do_mount(void *arg)
 		.damaged = set_damaged,
 	};
 
+	if (job->vcb->writable && (job->vcb->exposed ||
+				   (job->vcb->nr_areas && is_exposed(job->vcb, disk)))) {
+		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+			   "xfsfsd: not made for BitLocker, read-only\n");
+		job->vcb->exposed = TRUE;
+		job->vcb->writable = FALSE;
+		disk.write = NULL;
+		disk.flush = NULL;
+	}
 	job->error = xc_mount(&disk, &job->vcb->vol, &job->replayed);
 	if (job->error) {
 		job->vcb->vol = NULL;
@@ -376,6 +401,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InitializeListHead(&vcb->notify);
 	InitializeListHead(&vcb->link);
 	vcb->writable = can_write(vcb, super);
+	vcb->exposed = vcb->writable && !find_areas(vcb);
 	if (can_vanish(vcb))
 		vcb->flags |= VCB_HOTPLUG;
 	vcb->has_trim = disk_has_trim(target);
@@ -789,6 +815,8 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 				vcb->damaged ? VOLUME_IS_DIRTY : 0;
 		irp->IoStatus.Information = sizeof(ULONG);
 		return STATUS_SUCCESS;
+	case FSCTL_XFSWIN_CAN_REPAIR:
+		return vcb->exposed ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
 	case FSCTL_SET_REPARSE_POINT:
 		return change_reparse(vcb, irp, sp, TRUE);
 	case FSCTL_DELETE_REPARSE_POINT:

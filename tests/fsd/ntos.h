@@ -7,6 +7,7 @@
 #include <ntifs.h>
 #include <ntdddisk.h>
 #include <mountmgr.h>
+#include <ntddvol.h>
 #include "host.h"
 
 struct disk {

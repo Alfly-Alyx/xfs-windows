@@ -531,6 +531,22 @@ static DWORD take_turn(HANDLE volume, struct turn *t, LONG *disk)
 	return r;
 }
 
+/*
+ * VeraCrypt answers that a TRIM is done, even when its options tell it to drop it: they are
+ * the only way to know. Bit 0x80: "Allow TRIM operation for non-system SSD partition/drive".
+ */
+static BOOL dropped_by_veracrypt(WCHAR letter)
+{
+	WCHAR	drive[] = { letter, L':', 0 }, dev[300];
+	DWORD	options = 0, len = sizeof(options);
+
+	if (!QueryDosDeviceW(drive, dev, 300) || _wcsnicmp(dev, L"\\Device\\VeraCrypt", 17))
+		return FALSE;
+	RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\veracrypt",
+		     L"VeraCryptConfig", RRF_RT_REG_DWORD, NULL, &options, &len);
+	return !(options & 0x80);
+}
+
 /* An encrypted volume may not say whether the disk under it is a hard disk: ask the disk. */
 static int disk_seeks(LONG disk)
 {
@@ -594,6 +610,14 @@ static int one_volume(WCHAR letter, WCHAR action)
 	if (seek < 0)
 		seek = disk_seeks(disk);
 	trim = property(v.h, StorageDeviceTrimProperty);
+	if (trim == 1 && dropped_by_veracrypt(letter)) {
+		trim = 0;
+		if (action != L'A' && action != L'D')
+			wprintf(T("%lc: VeraCrypt drops TRIM. To accept it: Settings > Performance/Driver Configuration\n",
+				  "%lc: VeraCrypt ignore TRIM. Pour l'accepter : Parametres > Performance / Configuration du pilote\n"), letter);
+		if (action == L'L')
+			code = FAILED;
+	}
 	if (verbose)
 		wprintf(L"%lc: seek penalty %d, TRIM %d\n", letter, seek, trim);
 	if (action == L'O') {
@@ -618,7 +642,8 @@ static int one_volume(WCHAR letter, WCHAR action)
 			wprintf(T("%lc: nothing to do for this kind of disk\n",
 				  "%lc: rien a faire pour ce type de disque\n"), letter);
 	} else if (action == L'L') {
-		code = trim_volume(&v);
+		if (!code)
+			code = trim_volume(&v);
 	} else {
 		analyse(&v);
 		if (action == L'D' && !stop && v.fragmented) {

@@ -12,12 +12,12 @@ trap 'umount "$T/mnt" 2>/dev/null; rm -rf "${T:?}"' EXIT
 export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-xfs}
 WINE=/usr/lib/wine/wine64
 [ -x $WINE ] || WINE=$(command -v wine64 || command -v wine)
-cp "$here/../build/fsd_test.exe" "$here/../build/xfsfsd.sys" "$T" || exit 1
+cp "$here/../build/fsd_test.exe" "$here/../build/xfsfsd.sys" "$here"/../build/{xfsfmt_test.dll,volfmt_test.exe} "$T" || exit 1
 cd "$T" || exit 1
 pass=0 fail=0
 fsd()	# test [4 KiB sectors]
 {
-	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
+	env -i LANG=C.UTF-8 PATH="$PATH" ${BITLOCKER:+BITLOCKER="$BITLOCKER"} HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe xfsfsd.sys v.img "$@" >win.raw 2>err
 	code=$?
 	tr -d '\r' <win.raw >win.log
@@ -127,7 +127,24 @@ printf '%s\n' commit remount "write nouveau 0 100 1 n" "rm nouveau 0" >>ops
 fsd ecrire ops trace 512; mount -o loop v.img mnt
 (cd mnt; find . -type f -exec sha256sum {} +; stat -c '%n %h %s %y' i j fixe fixe/f) | sort >apres; chattr -ia mnt/i mnt/j mnt/fixe; umount mnt
 [ $code = 0 ] && cmp avant apres && ok "fichiers proteges par chattr : intacts" || ko "fichiers proteges par chattr (code $code)"
-cp sain.img v.img
+# BitLocker keeps places of the volume: without their file, or with a wrong one, nothing is written
+Z="67043328 145338368 223633408" H=67108864:8192
+zones() { BITLOCKER="$Z $H" fsd ecrire ops trace 512; }
+rm -f v.img; truncate -s 300M v.img; env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" \
+	MOCK_AREAS=67043328:73728,145338368:65536,223633408:65536 "$WINE" volfmt_test.exe "Z:${T//\//\\}\\xfsfmt_test.dll" v.img ZONES 0 1 >/dev/null 2>&1
+cp v.img zones.img
+{ for i in {1..12}; do echo "write f$i 0 25000000 $i n"; done; echo commit; echo remount; echo "hash f1"; } >ops
+zones; r=$code; n=$(grep -ac "BitLocker, read-only" win.log); mount -o loop v.img mnt; u=$(du -sm mnt | cut -f1); umount mnt
+[ "$n" = 0 ] && ! grep -aq "ecriture dans une zone" win.log && [ "$u" -gt 200 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "BitLocker, zones reservees : $u Mio ecrits, zones intactes" || ko "BitLocker, zones reservees (code $r, $u Mio)"
+printf 'refuse %s\n' "create n" "write A 0 100 1 n" "rm A 0" >ops
+for n in absentes decalees modifiable; do
+	cp sain.img v.img
+	[ $n = absentes ] || cp zones.img v.img
+	mount -o loop v.img mnt; case $n in modifiable) chattr -i mnt/.bitlocker-reserved;; esac; [ -e mnt/A ] || echo A >mnt/A; umount mnt
+	cp v.img avant.img; Z0=$Z; [ $n != decalees ] || Z="67043328 145338368 223702944"
+	zones; Z=$Z0; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && cmp -s v.img avant.img && ok "BitLocker, zones $n : lecture seule, rien n'est ecrit" || ko "BitLocker, zones $n (code $code)"
+done
+cp sain.img v.img; rm zones.img avant.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"
 [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/regles.img"

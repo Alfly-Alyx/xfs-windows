@@ -200,3 +200,78 @@ xc_freed(
 	vol->journal.nr_ranges = 0;
 	return nr;
 }
+
+/* This part of the volume belongs to the file. */
+static int
+holds(
+	struct xfs_inode	*ip,
+	uint64_t		off,
+	uint64_t		end)
+{
+	struct xfs_mount	*mp = ip->i_mount;
+	xfs_fileoff_t		at = 0, last = XFS_B_TO_FSB(mp, ip->i_disk_size);
+	struct xfs_bmbt_irec	map;
+	uint64_t		start;
+	int			nr, error;
+
+	while (off < end && at < last) {
+		nr = 1;
+		error = libxfs_bmapi_read(ip, at, last - at, &map, &nr, 0);
+		if (error)
+			return error;
+		if (nr != 1 || !map.br_blockcount)
+			break;
+		at = map.br_startoff + map.br_blockcount;
+		if (map.br_startblock == HOLESTARTBLOCK || map.br_startblock == DELAYSTARTBLOCK)
+			continue;
+		start = BBTOB(XFS_FSB_TO_DADDR(mp, map.br_startblock));
+		if (off >= start && off < start + XFS_FSB_TO_B(mp, map.br_blockcount)) {
+			off = start + XFS_FSB_TO_B(mp, map.br_blockcount);
+			at = 0;		/* the end can be in any other piece */
+		}
+	}
+	return off >= end;
+}
+
+static NOINLINE int
+do_reserved(
+	struct xc_inode		*xip,
+	const struct xc_range	*list,
+	unsigned int		nr)
+{
+	struct xfs_inode	*ip = XI(xip);
+	int			known = 1;
+
+	if (!S_ISREG(VFS_I(ip)->i_mode) || !(ip->i_diflags & XFS_DIFLAG_IMMUTABLE))
+		return 0;
+	for (; nr && known == 1; nr--, list++)
+		known = holds(ip, list->off, list->off + list->len);
+	return known;
+}
+
+int
+xc_reserved(
+	struct xc_vol		*vol,
+	const struct xc_range	*list,
+	unsigned int		nr)
+{
+	static const char	name[] = ".bitlocker-reserved";
+	struct xc_info		info;
+	struct xc_inode		*dir, *ip;
+	uint64_t		ino;
+	int			error;
+
+	xc_get_info(vol, &info);
+	error = xc_iget(vol, info.root_ino, &dir);
+	if (error)
+		return error;
+	error = xc_lookup(dir, name, sizeof(name) - 1, &ino);
+	xc_iput(dir);
+	if (!error)
+		error = xc_iget(vol, ino, &ip);
+	if (error)
+		return error;
+	error = GUARD(vol, do_reserved(ip, list, nr));
+	xc_iput(ip);
+	return error;
+}

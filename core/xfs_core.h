@@ -199,4 +199,10 @@ struct xc_range {
  */
 unsigned int xc_freed(struct xc_vol *vol, struct xc_range *list);
 
+/*
+ * 1 if all these parts of the volume belong to the protected file made for them by the format
+ * (win/volformat/reserve.c): XFS will never write there.
+ */
+int xc_reserved(struct xc_vol *vol, const struct xc_range *list, unsigned int nr);
+
 #endif

@@ -113,7 +113,8 @@ nothing is mounted, checked or written there. LUKS partitions are ignored.
 - **BitLocker**: encrypt the volume with NTFS first, unlock it, then format it as XFS with
   VolFormat. BitLocker keeps its keys in three places inside the volume, where nothing can be
   written: they are reserved in the file `.bitlocker-reserved`, which can't be changed or deleted.
-  A tool that does not do this, such as `mkfs.xfs` on Linux, must not format this volume.
+  A volume formatted there by a tool that does not do this, such as `mkfs.xfs` on Linux, is
+  read-only: XFS could lose files in these places. Copy its files, then format it again.
 
 ## Links
 
