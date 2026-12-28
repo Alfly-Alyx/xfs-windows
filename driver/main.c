@@ -118,12 +118,11 @@ log_damaged(struct vcb *vcb)
 }
 
 /*
- * Once per mount, tell Windows that the volume is there (BitLocker waits for this before it
- * decrypts a volume for good) and, if it does, that it needs chkdsk, as NTFS does. The events
- * need an open file, and no lock held: they are sent at the end of an ordinary request.
+ * Once per mount, tell Windows that the volume needs chkdsk, as NTFS does. The event needs an
+ * open file, and no lock held: it is sent at the end of an ordinary request.
  */
 static void
-tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+tell_damaged(PDEVICE_OBJECT dev, PIRP irp)
 {
 	PIO_STACK_LOCATION	sp = SP(irp);
 	struct vcb		*vcb = dev->DeviceExtension;
@@ -147,12 +146,8 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
 		return;
 	}
 	/* the open file keeps the volume in memory */
-	if (!sp->FileObject || !FCB(sp->FileObject) ||
+	if (!sp->FileObject || !FCB(sp->FileObject) || !vcb->damaged || vcb->told ||
 	    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
-		return;
-	if (!vcb->announced && !InterlockedExchange(&vcb->announced, 1))
-		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_MOUNT);
-	if (!vcb->damaged || vcb->told)
 		return;
 	if (!InterlockedExchange(&vcb->told, 1))
 		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_NEEDS_CHKDSK);
@@ -174,7 +169,7 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		irp->IoStatus.Information = 0;
 	}
 	if (!sent) {
-		tell_windows(dev, irp);
+		tell_damaged(dev, irp);
 		irp->IoStatus.Status = status;
 		IoCompleteRequest(irp, NT_SUCCESS(status) ? IO_DISK_INCREMENT :
 				  IO_NO_INCREMENT);

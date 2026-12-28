@@ -461,6 +461,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 	IoReleaseVpbSpinLock(irql);
 	vpb->RealDevice->Flags &= ~DO_VERIFY_VOLUME;
 	device->Flags &= ~DO_DEVICE_INITIALIZING;
+	/* the I/O manager took a reference for us, given back only by itself if a mount fails */
+	ObDereferenceObject(target);
 	trace("mounted", vcb->bad);
 	return STATUS_SUCCESS;
 }
@@ -789,28 +791,6 @@ change_reparse(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN set)
 			delete_reparse(vcb, sp->FileObject, r->ReparseTag);
 }
 
-/*
- * XFS has none of these states: no short names, no files kept in a WIM image... BitLocker
- * asks before it decrypts a volume for good, and gives up without an answer.
- */
-static NTSTATUS
-persistent_state(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
-{
-	PFILE_FS_PERSISTENT_VOLUME_INFORMATION	p = irp->AssociatedIrp.SystemBuffer;
-
-	if (vcb->flags & (VCB_DISMOUNTED | VCB_LOST))
-		return STATUS_VOLUME_DISMOUNTED;
-	if (!p || sp->Parameters.FileSystemControl.InputBufferLength < sizeof(*p) ||
-	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*p))
-		return STATUS_BUFFER_TOO_SMALL;
-	if (p->Version != 1)
-		return STATUS_NOT_SUPPORTED;
-	p->VolumeFlags = p->FlagMask & PERSISTENT_VOLUME_STATE_SHORT_NAME_CREATION_DISABLED;
-	p->Reserved = 0;
-	irp->IoStatus.Information = sizeof(*p);
-	return STATUS_SUCCESS;
-}
-
 static NTSTATUS
 user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
@@ -837,15 +817,6 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 				vcb->damaged ? VOLUME_IS_DIRTY : 0;
 		irp->IoStatus.Information = sizeof(ULONG);
 		return STATUS_SUCCESS;
-	case FSCTL_GET_RETRIEVAL_POINTER_BASE:
-		/* cluster 0 is the start of the volume; BitLocker asks this too */
-		if (max < sizeof(RETRIEVAL_POINTER_BASE) || !irp->AssociatedIrp.SystemBuffer)
-			return STATUS_BUFFER_TOO_SMALL;
-		RtlZeroMemory(irp->AssociatedIrp.SystemBuffer, sizeof(RETRIEVAL_POINTER_BASE));
-		irp->IoStatus.Information = sizeof(RETRIEVAL_POINTER_BASE);
-		return STATUS_SUCCESS;
-	case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
-		return persistent_state(vcb, irp, sp);
 	case FSCTL_XFSWIN_CAN_REPAIR:
 		return vcb->exposed ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
 	case FSCTL_SET_REPARSE_POINT:

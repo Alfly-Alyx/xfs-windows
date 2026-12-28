@@ -23,10 +23,13 @@ NTSTATUS mount(void)
 
 	sp->Parameters.MountVolume.Vpb = disk.dev.Vpb;
 	sp->Parameters.MountVolume.DeviceObject = &disk.dev;
+	disk.refs++;			/* the I/O manager only takes it back after a failure */
 	s = send(fs_device, irp);
 	free_irp(irp);
 	if (NT_SUCCESS(s))
 		disk.dev.Vpb->Flags |= VPB_MOUNTED;
+	else
+		disk.refs--;
 	return s;
 }
 
@@ -613,19 +616,15 @@ static void rules(void)
 	PIRP		irp;
 	NTSTATUS	s;
 	FILE_FS_PERSISTENT_VOLUME_INFORMATION state = { 9, ~0u, 1, 0 };
-	LARGE_INTEGER	base;
 
-	/* what BitLocker asks, on the root, before it decrypts a volume for good */
+	/*
+	 * With these answers, or once a mount is announced, BitLocker moves the parts that it
+	 * keeps into files that the driver does not protect.
+	 */
 	if (open_path(&o, L"\\", FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0) == STATUS_SUCCESS) {
-		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_SUCCESS, "etat permanent");
-		check(got == sizeof(state) && state.VolumeFlags == 1, "seulement : pas de noms courts");
-		check(mount_events == 1, "montage annonce une fois");
-		base.QuadPart = 9;
-		expect(fsctl(&o, FSCTL_GET_RETRIEVAL_POINTER_BASE, &base, sizeof(base), &got), STATUS_SUCCESS, "debut des clusters");
-		check(got == sizeof(base) && !base.QuadPart, "cluster 0 au debut du volume");
-		state.Version = 2;
-		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_NOT_SUPPORTED, "etat permanent, version inconnue");
-		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, 8, &got), STATUS_BUFFER_TOO_SMALL, "etat permanent, trop court");
+		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_INVALID_DEVICE_REQUEST, "etat permanent");
+		expect(fsctl(&o, FSCTL_GET_RETRIEVAL_POINTER_BASE, &state, sizeof(state), &got), STATUS_INVALID_DEVICE_REQUEST, "debut des clusters");
+		check(!mount_events, "montage pas annonce");
 		close(&o);
 	} else {
 		check(FALSE, "racine");

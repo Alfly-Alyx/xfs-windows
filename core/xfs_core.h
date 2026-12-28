@@ -153,6 +153,8 @@ int xc_truncate(struct xc_inode *ip, uint64_t size);
 int xc_symlink(struct xc_inode *dir, const char *name, unsigned int len,
 		const char *target, const struct xc_owner *owner,
 		struct xc_inode **ipp);
+/* 0 if a file, directory or link with a name of this length can be created. */
+int xc_has_room(struct xc_inode *dir, unsigned int len);
 /* One more name for a file or a link. */
 int xc_link(struct xc_inode *ip, struct xc_inode *dir, const char *name,
 		unsigned int len);

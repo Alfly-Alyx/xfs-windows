@@ -264,8 +264,10 @@ do_swap(void *arg)
 	if (job->error)
 		return;
 	vcb->dirty = TRUE;
-	/* a directory that is not empty is refused here, unchanged */
-	job->error = xc_remove(dir, job->name->utf8, job->name->len);
+	/* on a full disk, keep what is there; a directory that is not empty also stays */
+	job->error = xc_has_room(dir, job->name->len);
+	if (!job->error)
+		job->error = xc_remove(dir, job->name->utf8, job->name->len);
 	if (!job->error)
 		index_remove(vcb, job->name->parent, job->name->utf8, job->name->len);
 	put_inode(dir, dir_fcb);

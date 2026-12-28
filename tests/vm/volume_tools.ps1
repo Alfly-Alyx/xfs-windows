@@ -52,6 +52,14 @@ public static class Raw {
       int o = (int)(at - start); if (b[o] != 'I' || b[o + 1] != 'N') throw new IOException("inode absent a " + at);
       b[o + 5] = 7; SetFilePointerEx(h, start, IntPtr.Zero, 0);
       if (!WriteFile(h, b, 4096, out n, IntPtr.Zero)) throw new IOException("ecriture : " + Marshal.GetLastWin32Error()); } }
+  // where BitLocker keeps its three areas, then the first sectors of the volume
+  public static string Places(string disk, long at) {
+    int n; var b = new byte[4096]; var r = "";
+    using (var i = Open(disk, false)) {
+      SetFilePointerEx(i, at, IntPtr.Zero, 0); if (!ReadFile(i, b, 4096, out n, IntPtr.Zero)) throw new IOException("lecture");
+      long[] p = { BitConverter.ToInt64(b, 176), BitConverter.ToInt64(b, 184), BitConverter.ToInt64(b, 192) };
+      foreach (long o in p) { SetFilePointerEx(i, at + o, IntPtr.Zero, 0); if (!ReadFile(i, b, 4096, out n, IntPtr.Zero)) throw new IOException("lecture"); r += o + " (" + BitConverter.ToInt64(b, 56) + ") "; } }
+    return r; }
   // VeraCrypt reads its options again
   public static void Reread() { int n; using (var h = Open(@"\\.\VeraCrypt", false)) if (!DeviceIoControl(h, 0x222094, null, 0, null, 0, out n, IntPtr.Zero)) throw new IOException("options : " + Marshal.GetLastWin32Error()); }
   // "sum of the bytes ; number of 64 KiB pieces full of zeros"
@@ -63,6 +71,19 @@ public static class Raw {
         bool z = true; foreach (byte c in b) if (c != 0) { z = false; break; }
         if (z) zero++; s.TransformBlock(b, 0, n, null, 0); } }
     s.TransformFinalBlock(b, 0, 0); return new[] { BitConverter.ToString(s.Hash), zero.ToString() }; }
+}
+// devices that the kernel keeps in memory, for all drivers
+public static class Devices {
+  [DllImport("ntdll.dll")] static extern int NtQueryObject(IntPtr h, int c, IntPtr b, int l, out int n);
+  public static int Count() {
+    int n, size = 1 << 18; IntPtr b = Marshal.AllocHGlobal(size);
+    try { int s = NtQueryObject(IntPtr.Zero, 3, b, size, out n); if (s != 0) throw new IOException("NtQueryObject " + s.ToString("x"));
+      long at = b.ToInt64() + 8;
+      for (int i = Marshal.ReadInt32(b); i > 0; i--) {
+        var t = new IntPtr(at); int len = Marshal.ReadInt16(t), max = Marshal.ReadInt16(t, 2);
+        if (Marshal.PtrToStringUni(Marshal.ReadIntPtr(t, 8), len / 2) == "Device") return Marshal.ReadInt32(t, 16);
+        at += 104 + ((max + 7) & ~7); }
+      throw new IOException("type Device absent"); } finally { Marshal.FreeHGlobal(b); } }
 }
 '@
 $MiB = 1MB

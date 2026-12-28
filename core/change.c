@@ -623,6 +623,24 @@ do_symlink(
 	return error;
 }
 
+/* Room for any new name with its target and its attributes; nothing is changed. */
+static NOINLINE int
+do_has_room(
+	struct xc_inode		*xdir,
+	unsigned int		len)
+{
+	struct xfs_mount	*mp = XI(xdir)->i_mount;
+	struct xfs_trans	*tp;
+	int			error;
+
+	error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_symlink, XFS_MKDIR_SPACE_RES(mp, len) +
+			XFS_SYMLINK_SPACE_RES(mp, len, libxfs_symlink_blocks(mp, XFS_SYMLINK_MAXLEN)) +
+			XFS_DAENTER_SPACE_RES(mp, XFS_ATTR_FORK), 0, 0, &tp);
+	if (!error)
+		libxfs_trans_cancel(tp);
+	return error;
+}
+
 static NOINLINE int
 do_link(
 	struct xc_inode		*xip,
@@ -928,6 +946,14 @@ xc_symlink(
 {
 	return CHANGE(VOL(dir), FIRST(fixed(dir),
 		      do_symlink(dir, name, len, target, owner, ipp)));
+}
+
+int
+xc_has_room(
+	struct xc_inode		*dir,
+	unsigned int		len)
+{
+	return CHANGE(VOL(dir), do_has_room(dir, len));
 }
 
 int

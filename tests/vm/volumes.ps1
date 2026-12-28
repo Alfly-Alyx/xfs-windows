@@ -106,10 +106,26 @@ foreach ($x in 'tout le volume', 'espace utilise seulement') {
   Check 'encore verrouille : pas de systeme de fichiers' "$((Get-Volume -DriveLetter V).FileSystem)$(Test-Path V:\)" 'False'
   Check 'verification refusee' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V: f) '*ChkdskEx 0 *'; Check 'defragmentation refusee' (Defrag V: /O) '1, *'
   Check 'rien n''est ecrit' ([Raw]::Look($raw, $part.Offset, $size)[0] -eq $sum) True
+  $places = [Raw]::Places($raw, $part.Offset)
   Volume "BitLocker, $x" bitlocker partition
+  Check 'BitLocker n''a pas deplace ses zones' ([Raw]::Places($raw, $part.Offset)) $places
+  Check 'BitLocker n''a pas cree de fichiers' "$(& { Unlock bitlocker V | Out-Null; @(cmd /c 'dir /a /s /b V:\ 2>nul' | ? { $_ -match 'FVE2' }).Count })" 0
   Check 'zones reservees' "$(& { Unlock bitlocker V | Out-Null; $f = Get-Item V:\.bitlocker-reserved -Force; "$($f.Length) $($f.Attributes)" })" '* ReadOnly, Hidden, System'
   Remove-Item V:\.bitlocker-reserved -Force -EA 0; Check 'et protegees' (Test-Path V:\.bitlocker-reserved) True
   manage-bde -status V: | select -Last 12; Disk $name detach; $bitlocker = $false }
+
+Title 'peripheriques gardes en memoire apres le demontage'
+# mounts and dismounts several times; returns the number of devices that stay
+function Kept($open, $close) {
+  foreach ($i in 0..6) { & $open; Set-Content V:\tour $i; if ((Get-Content V:\tour) -ne "$i") { return "tour $i : volume absent" }; & $close; Start-Sleep 2; if (!$i) { $count = [Devices]::Count() } }
+  Start-Sleep 3; [Devices]::Count() - $count }
+$coffre = { $u = Unlock $Files\coffre.hc V }; $ferme = { $u = Lock V }
+$xfs = Kept $coffre $ferme; & $coffre; "  $(cmd /c 'format V: /FS:NTFS /Q /Y 2>&1' | select -Last 1)"; & $ferme; $ntfs = Kept $coffre $ferme
+"  VeraCrypt, 6 montages : XFS $xfs, NTFS $ntfs"; Check 'pas plus avec XFS qu''avec NTFS, VeraCrypt' ($xfs -is [int] -and $ntfs -is [int] -and $xfs -le [Math]::Max($ntfs, 0) + 1) True
+"create vdisk file=$Files\TOURS.vhdx maximum=400 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
+$branche = { Disk TOURS attach; foreach ($i in 1..20) { if (Test-Path V:\) { break }; Start-Sleep -Milliseconds 300 } }; $retire = { Disk TOURS detach }
+& $retire; $ntfs = Kept $branche $retire; & $branche; Check 'formatage en XFS' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' TOURS 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; & $retire; $xfs = Kept $branche $retire
+"  disque branche et retire 6 fois : XFS $xfs, NTFS $ntfs"; Check 'pas plus avec XFS qu''avec NTFS, disque' ($xfs -is [int] -and $ntfs -is [int] -and $xfs -le [Math]::Max($ntfs, 0) + 1) True
 
 Title 'partition LUKS : ignoree'
 Disk LUKS attach; $l = Letter LUKS; $raw = "\\.\PhysicalDrive$(Number LUKS)"; $sum = [Raw]::Look($raw, $MiB, 320 * $MiB)[0]

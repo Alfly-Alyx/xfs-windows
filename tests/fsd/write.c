@@ -217,6 +217,13 @@ static NTSTATUS make_link(const char *target, const char *path, char kind)
 	if (!NT_SUCCESS(s))
 		return s;
 	s = set_reparse(&o, &u, 8 + u.r.ReparseDataLength, FSCTL_SET_REPARSE_POINT);
+	if (!NT_SUCCESS(s)) {			/* like CreateSymbolicLink() and mklink */
+		FILE_DISPOSITION_INFORMATION	d = { TRUE };
+
+		set(&o, FileDispositionInformation, &d, sizeof(d), NULL, FALSE);
+		close(&o);
+		return s;
+	}
 	if (NT_SUCCESS(s) && rnd(2)) {		/* read back through the same handle, or another one */
 		close(&o);
 		s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
