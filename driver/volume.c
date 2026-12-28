@@ -837,6 +837,13 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 				vcb->damaged ? VOLUME_IS_DIRTY : 0;
 		irp->IoStatus.Information = sizeof(ULONG);
 		return STATUS_SUCCESS;
+	case FSCTL_GET_RETRIEVAL_POINTER_BASE:
+		/* cluster 0 is the start of the volume; BitLocker asks this too */
+		if (max < sizeof(RETRIEVAL_POINTER_BASE) || !irp->AssociatedIrp.SystemBuffer)
+			return STATUS_BUFFER_TOO_SMALL;
+		RtlZeroMemory(irp->AssociatedIrp.SystemBuffer, sizeof(RETRIEVAL_POINTER_BASE));
+		irp->IoStatus.Information = sizeof(RETRIEVAL_POINTER_BASE);
+		return STATUS_SUCCESS;
 	case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
 		return persistent_state(vcb, irp, sp);
 	case FSCTL_XFSWIN_CAN_REPAIR:

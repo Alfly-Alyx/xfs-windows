@@ -1049,7 +1049,8 @@ VOID NTAPI my_FsRtlNotifyCleanup(PNOTIFY_SYNC s, PLIST_ENTRY l, PVOID ctx)
 	}
 }
 LONG chkdsk_events;
-NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
+LONG	mount_events;
+NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; mount_events += e == FSRTL_VOLUME_MOUNT; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
 
 LONG logged_events;
 NTSTATUS NTAPI my_ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG max, PULONG used)

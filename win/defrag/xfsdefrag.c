@@ -239,22 +239,25 @@ static BOOL move(struct volume *v, HANDLE h, LONGLONG vcn, LONGLONG lcn, LONGLON
 static void defragment(struct volume *v, HANDLE h, const struct extents *x, const WCHAR *path)
 {
 	LONGLONG	vcn = 0, len, part;
-	size_t		i = 0, first;
+	size_t		i = 0, first, pieces;
+	LONGLONG	enough;
 	struct run	*room;
 	int		tries;
 
 	while (i < x->nr && !stop) {
 		first = i;
-		if (next_part(x, &i, &vcn, &len) < 2 || !needs_moving(v, x, first, i))
+		pieces = next_part(x, &i, &vcn, &len);
+		if (pieces < 2 || !needs_moving(v, x, first, i))
 			continue;
+		/* without a place for all: at least four pieces in one, or a big one */
+		enough = min(len * 4 / (LONGLONG)pieces, BIG_FRAGMENT / v->cluster);
 		for (tries = 0; len && !stop; vcn += part, len -= part) {
 			part = 0;
 			room = find_room(v, len);
-			if (!room || (room->len < len && room->len * v->cluster < BIG_FRAGMENT)) {
+			if (!room || (room->len < len && room->len < enough)) {
 				/* the files moved so far left room behind them */
 				if (v->stale && read_free(v))
 					continue;
-				/* as many pieces as before: no use touching it */
 				v->skipped++;
 				return;
 			}
@@ -264,9 +267,9 @@ static void defragment(struct volume *v, HANDLE h, const struct extents *x, cons
 				room->len -= part;
 				continue;
 			}
-			/* XFS keeps the rest of this group for itself: another place */
+			/* XFS keeps a part of this group for itself: less, or another place */
 			if (GetLastError() == ERROR_DISK_FULL) {
-				room->len = 0;
+				room->len = part / 2;
 				part = 0;
 				continue;
 			}

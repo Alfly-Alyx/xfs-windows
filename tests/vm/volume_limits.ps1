@@ -128,14 +128,15 @@ Check 'les trois copies donnent la meme zone' @($z[3..5] | % { "$_" } | select -
 Check 'ecriture permise : le driver a trouve toutes les zones dans le fichier reserve' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*'
 # a file moved right before each place, and another one that must not go into it
 New-Item -ItemType Directory V:\bord | Out-Null; $g = New-Object Random 4; $b = New-Object byte[] 65536; $edge = @{}
-foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $f = "V:\bord\$first"; $g.NextBytes($b); foreach ($k in $f, "$f.non") { $o = [IO.File]::Create($k); $o.Write($b, 0, $b.Length); $o.Flush($true); $o.Close() }; $edge[$f] = Sha $f
+foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $f = "V:\bord\$first"; $g.NextBytes($b); foreach ($k in $f, "$f.non", "$f.apres") { $o = [IO.File]::Create($k); $o.Write($b, 0, $b.Length); $o.Flush($true); $o.Close() }; $edge[$f] = Sha $f
   Check "zone $($p[0]) : fichier place juste avant" ([Big]::Move('\\.\V:', $f, $first - 16, 16)) 0
+  Check '  et juste apres, ou place deja prise' ([Big]::Move('\\.\V:', "$f.apres", $first + $p[1] / 4096, 16)) '[05]'
   Check '  deplacement dans la zone refuse' ([Big]::Move('\\.\V:', "$f.non", $first, 16)) 5 }
 $all = @{}; Get-ChildItem V:\plein, V:\bord | % { $all[$_.Name] = @(Extents $_.FullName) }
 foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
   Check "zone $($p[0]) : aucun fichier dedans" "$(foreach ($c in $first..$last) { Holder $all $c })" ''
   Check '  fichiers juste avant et juste apres' "$(Holder $all ($first - 1)) $(Holder $all ($last + 1))" '?* ?*' }
-Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0; Check 'fichiers du bord abimes' @($edge.Keys | ? { (Sha $_) -ne $edge[$_] -or (Sha "$_.non") -ne $edge[$_] }).Count 0
+Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0; Check 'fichiers du bord abimes' @($edge.Keys | ? { (Sha $_) -ne $edge[$_] -or (Sha "$_.non") -ne $edge[$_] -or (Sha "$_.apres") -ne $edge[$_] }).Count 0
 Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $u = Lock V; $bitlocker = $false
 "select vdisk file=C:\GRAND.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item C:\GRAND.vhdx
 }
