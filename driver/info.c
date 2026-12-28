@@ -242,6 +242,8 @@ is_cmd(PIRP irp)
 	return yes;
 }
 
+extern ULONG probe_mode;
+
 NTSTATUS
 fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 {
@@ -286,7 +288,8 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		head = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
 		if (max < head)
 			return STATUS_INFO_LENGTH_MISMATCH;
-		fs_name = is_cmd(irp) ? L"NTFS" : L"XFS";
+		fs_name = is_cmd(irp) || (probe_mode & 2) ? L"NTFS" :
+				probe_mode & 8 ? L"ReFS" : L"XFS";
 		len = (ULONG)(wcslen(fs_name) * sizeof(WCHAR));
 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
 			FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |

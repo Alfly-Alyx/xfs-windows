@@ -185,20 +185,137 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
 	log_damaged(vcb);
 }
 
+/* --- study of the resizing, never to be merged: what Windows asks a mounted volume --- */
+
+static char		*probe_text;
+static ULONG		probe_len;
+static FAST_MUTEX	probe_lock;
+ULONG			probe_mode;
+#define PROBE_MAX	(256 << 10)
+#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+struct probe { char line[256]; ULONG n; };
+
+static void
+probe_text_add(struct probe *p, const char *s)
+{
+	while (*s && p->n < sizeof(p->line) - 1)
+		p->line[p->n++] = *s++;
+}
+
+static void
+probe_hex(struct probe *p, ULONGLONG v, int digits)
+{
+	while (digits-- > 0 && p->n < sizeof(p->line) - 1)
+		p->line[p->n++] = "0123456789abcdef"[v >> (digits * 4) & 15];
+}
+
+/* before the request: the buffer is shared with the answer */
+static BOOLEAN
+probe_begin(PDEVICE_OBJECT dev, PIRP irp, struct probe *p)
+{
+	PIO_STACK_LOCATION	sp = SP(irp);
+	UNICODE_STRING		*name;
+	PUCHAR			in = irp->AssociatedIrp.SystemBuffer;
+	ULONG			i, start, len = 0, code;
+
+	p->n = 0;
+	if (dev == global.device || !probe_text)
+		return FALSE;
+	if (sp->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
+	    sp->MinorFunction != IRP_MN_USER_FS_REQUEST)
+		return FALSE;
+	if (sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL &&
+	    sp->MajorFunction != IRP_MJ_DEVICE_CONTROL &&
+	    sp->MajorFunction != IRP_MJ_QUERY_VOLUME_INFORMATION)
+		return FALSE;
+	if (NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name))) {
+		for (start = i = name->Length / sizeof(WCHAR); i && name->Buffer[i - 1] != '\\'; i--)
+			start = i - 1;
+		for (i = start; i < name->Length / sizeof(WCHAR) && p->n < 40; i++)
+			p->line[p->n++] = (char)name->Buffer[i];
+		ExFreePool(name);
+	}
+	if (sp->MajorFunction == IRP_MJ_QUERY_VOLUME_INFORMATION) {
+		probe_text_add(p, " info ");
+		probe_hex(p, sp->Parameters.QueryVolume.FsInformationClass, 2);
+		return TRUE;
+	}
+	code = sp->Parameters.DeviceIoControl.IoControlCode;
+	probe_text_add(p, sp->MajorFunction == IRP_MJ_DEVICE_CONTROL ? " ioctl " : " fsctl ");
+	probe_hex(p, code, 8);
+	probe_text_add(p, " in ");
+	if (in && (code & 3) == METHOD_BUFFERED)
+		len = min(sp->Parameters.DeviceIoControl.InputBufferLength, 48);
+	for (i = 0; i < len; i++)
+		probe_hex(p, in[i], 2);
+	return TRUE;
+}
+
+static void
+probe_end(struct probe *p, NTSTATUS status, BOOLEAN sent)
+{
+	probe_text_add(p, sent ? " below " : " = ");
+	probe_hex(p, (ULONG)status, 8);
+	probe_text_add(p, "\n");
+	ExAcquireFastMutex(&probe_lock);
+	if (probe_len + p->n <= PROBE_MAX) {
+		RtlCopyMemory(probe_text + probe_len, p->line, p->n);
+		probe_len += p->n;
+	}
+	ExReleaseFastMutex(&probe_lock);
+}
+
+/* on \Xfs. TRUE: it was for the study */
+static BOOLEAN
+probe_control(PDEVICE_OBJECT dev, PIRP irp, NTSTATUS *status)
+{
+	PIO_STACK_LOCATION	sp = SP(irp);
+	ULONG			code = sp->Parameters.FileSystemControl.FsControlCode, len;
+
+	if (dev != global.device || sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL ||
+	    sp->MinorFunction != IRP_MN_USER_FS_REQUEST ||
+	    (code != FSCTL_PROBE_READ && code != FSCTL_PROBE_MODE))
+		return FALSE;
+	*status = STATUS_INVALID_PARAMETER;
+	if (!irp->AssociatedIrp.SystemBuffer)
+		return TRUE;
+	if (code == FSCTL_PROBE_MODE) {
+		if (sp->Parameters.FileSystemControl.InputBufferLength != sizeof(ULONG))
+			return TRUE;
+		probe_mode = *(PULONG)irp->AssociatedIrp.SystemBuffer;
+	} else {
+		ExAcquireFastMutex(&probe_lock);
+		len = min(probe_len, sp->Parameters.FileSystemControl.OutputBufferLength);
+		RtlCopyMemory(irp->AssociatedIrp.SystemBuffer, probe_text, len);
+		probe_len = 0;
+		ExReleaseFastMutex(&probe_lock);
+		irp->IoStatus.Information = len;
+	}
+	*status = STATUS_SUCCESS;
+	return TRUE;
+}
+
 static NTSTATUS NTAPI
 dispatch(PDEVICE_OBJECT dev, PIRP irp)
 {
-	BOOLEAN		sent = FALSE;
+	BOOLEAN		sent = FALSE, seen = FALSE;
+	struct probe	probe;
 	NTSTATUS	status;
 
 	FsRtlEnterFileSystem();
+	seen = probe_begin(dev, irp, &probe);
 	irp->IoStatus.Information = 0;
 	__try {
-		status = handle(dev, irp, &sent);
+		if (!probe_control(dev, irp, &status))
+			status = handle(dev, irp, &sent);
 	} __except (filter(GetExceptionCode())) {
 		status = GetExceptionCode();
 		irp->IoStatus.Information = 0;
 	}
+	if (seen)
+		probe_end(&probe, status, sent);
 	if (!sent) {
 		tell_windows(dev, irp);
 		irp->IoStatus.Status = status;
@@ -278,6 +395,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	int		i, error = 0;
 
 	global.driver = driver;
+	ExInitializeFastMutex(&probe_lock);
+	probe_text = ExAllocatePoolWithTag(NonPagedPoolNx, PROBE_MAX, TAG_FSD);
 	read_settings(registry);
 	InitializeListHead(&global.vcbs);
 	InitializeListHead(&global.closes);

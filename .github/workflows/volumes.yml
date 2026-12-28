@@ -2,7 +2,7 @@ name: Encrypted and damaged volumes
 # XFS inside volumes unlocked by VeraCrypt, and damaged disks, on the machines of GitHub.
 on:
   workflow_dispatch:
-  push: { branches: [ 'volumes/**' ] }
+  push: { branches: [ 'alyx/project-thread-jiftr3' ] }
 permissions: { contents: read }
 env: { VERACRYPT: 1.26.24 }
 jobs:
@@ -15,12 +15,12 @@ jobs:
           sudo apt-get update >/dev/null
           sudo apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk qemu-utils xfsprogs cryptsetup-bin >/dev/null
           make -j"$(nproc)" driver setup build/uxfs_test.exe build/volfmt_test.exe >build.log 2>&1 || { tail -30 build.log; exit 1; }
-          mkdir files; cp build/XFS-for-Windows-setup.exe build/uxfs_test.exe build/volfmt_test.exe files; sudo tests/vm/${{ github.ref_name == 'volumes/luks' && 'volume_luks.sh' || 'volume_disks.sh' }} files; ls -l files
+          mkdir files; cp build/XFS-for-Windows-setup.exe build/uxfs_test.exe build/volfmt_test.exe files; sudo bash tests/vm/resize_disk.sh files; ls -l files
       - uses: actions/cache/save@v4
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
-    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ] } }
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ sans, driver, chiffre ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -29,7 +29,4 @@ jobs:
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
       - shell: powershell
         run: |
-          curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
-          $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } default { 'volumes' } }
-          $more = @{}; if ($env:GITHUB_REF_NAME -eq 'volumes/unplug') { $more.Unplug = $true }
-          & "./tests/vm/$test.ps1" -Files $pwd\files -VeraCrypt $pwd\vc.msi @more
+          & ./tests/vm/volume_resize.ps1 -Files $pwd\files -Part ${{ matrix.part }}

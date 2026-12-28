@@ -856,6 +856,31 @@ pin_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	return status;
 }
 
+/*
+ * Study of the resizing: 1 says yes to Windows and does NOTHING (the content past the new end is
+ * lost); 2 and 8 change the name of the filesystem; 4 answers like NTFS about its numbers.
+ */
+extern ULONG probe_mode;
+
+static NTSTATUS
+probe_ntfs_data(struct vcb *vcb, PIRP irp, ULONG max)
+{
+	NTFS_VOLUME_DATA_BUFFER	*d = irp->AssociatedIrp.SystemBuffer;
+
+	if (!d || max < sizeof(*d))
+		return STATUS_BUFFER_TOO_SMALL;
+	RtlZeroMemory(d, sizeof(*d));
+	d->VolumeSerialNumber.QuadPart = vcb->vpb->SerialNumber;
+	d->NumberSectors.QuadPart = vcb->size / vcb->sector;
+	d->TotalClusters.QuadPart = vcb->info.total_blocks;
+	d->FreeClusters.QuadPart = vcb->info.free_blocks;
+	d->BytesPerSector = vcb->sector;
+	d->BytesPerCluster = vcb->info.block_size;
+	d->BytesPerFileRecordSegment = 1024;
+	irp->IoStatus.Information = sizeof(*d);
+	return STATUS_SUCCESS;
+}
+
 static NTSTATUS
 user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
@@ -867,6 +892,10 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 
 	if (!fcb)
 		return STATUS_INVALID_PARAMETER;
+	if ((code == FSCTL_SHRINK_VOLUME || code == FSCTL_EXTEND_VOLUME) && (probe_mode & 1))
+		return STATUS_SUCCESS;
+	if (code == FSCTL_GET_NTFS_VOLUME_DATA && (probe_mode & 4))
+		return probe_ntfs_data(vcb, irp, max);
 	switch (code) {
 	case FSCTL_GET_REPARSE_POINT:
 		return get_reparse(fcb, irp, max);
