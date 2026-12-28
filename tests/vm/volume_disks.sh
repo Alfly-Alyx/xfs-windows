@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 # volume_disks.sh directory: virtual disks for tests/vm/volumes.ps1. As root.
-#   DOSSIER: one bad folder; RACINE: bad root, and a journal to replay; LUKS: XFS inside LUKS
+#   DOSSIER: one bad folder; RACINE: bad root, and a journal to replay; LUKS: XFS inside LUKS;
+#   linux.img: an empty XFS made by Linux
 set -eu
 out=$(cd "$1" && pwd); T=$(mktemp -d); trap 'umount "$T/m" 2>/dev/null || :; rm -rf "${T:?}"' EXIT; mkdir "$T/m"
 for n in DOSSIER RACINE LUKS; do
@@ -22,4 +23,5 @@ for n in DOSSIER RACINE LUKS; do
 	dd if="$T/f" of="$T/d" bs=1M seek=1 conv=notrunc status=none
 	qemu-img convert -f raw -O vhdx -o subformat=dynamic "$T/d" "$out/$n.vhdx"; rm "$T/f" "$T/d"
 done
-chmod a+rw "$out"/*.vhdx
+truncate -s 600M "$out/linux.img"; mkfs.xfs -q -L LINUX "$out/linux.img"
+chmod a+rw "$out"/*.vhdx "$out/linux.img"
