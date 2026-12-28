@@ -62,7 +62,7 @@ foreach ($used in $true, $false) {
   $name = "TOGO$([int]$used)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary offset=1024', 'format fs=fat32 quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
   # as for a USB key: Windows 7 and older can read the start of the disk. Enable-BitLocker has no such choice
   $w = Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume | ? DriveLetter -eq V:
-  function Wmi($m, $a) { $r = Invoke-CimMethod $w $m $a; Write-Host "  $m : 0x$('{0:x8}' -f $r.ReturnValue)"; $r }
+  function Wmi($m, $a) { $r = Invoke-CimMethod -InputObject $w -MethodName $m -Arguments $a; Write-Host "  $m : 0x$('{0:x8}' -f $r.ReturnValue)"; $r }
   $r = Wmi PrepareVolume @{ DiscoveryVolumeType = 'FAT32'; ForceEncryptionType = [uint32]1 }; $r = Wmi ProtectKeyWithPassphrase @{ FriendlyName = 'essai'; Passphrase = $pass }
   $r = Wmi Encrypt @{ EncryptionMethod = [uint32]6; EncryptionFlags = [uint32][int]$used }; $r = Wmi EnableKeyProtectors @{}
   $s = Wait-BitLocker 'FullyEncrypted*'; "  espace utilise seulement : $used ; $s"
