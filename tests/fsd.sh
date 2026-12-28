@@ -75,6 +75,7 @@ cp v.img sain.img; fsd arbre; sain && ok "volume sain : rien a reparer" || ko "v
 ino=$(xfs_db -r -c 'sb 0' -c 'p rootino' v.img | sed 's/.*= //')
 xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd arbre
 abime && ok "racine illisible : reparation proposee" || ko "racine illisible (code $code)"
+grep -aq "unreadable XFS volume" win.log && ok "racine illisible : monte vide" || ko "racine illisible, montage"
 cp sain.img v.img; ino=$(xfs_db -r -c 'path /dossier' -c 'inode' v.img | sed -n 's/.*inode number is \([0-9]*\).*/\1/p')
 xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd arbre
 abime && ok "dossier illisible : reparation proposee" || ko "dossier illisible (code $code)"

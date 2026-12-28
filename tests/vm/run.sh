@@ -70,7 +70,7 @@ damaged()	# name path: this folder becomes unreadable
 	(cd "$W/mnt" && mkdir casse && touch casse/{1..50} && echo bon >bon); ino=$(stat -c %i "$W/mnt$2"); umount "$W/mnt"
 	xfs_db -x -c "inode $ino" -c 'write -c core.format 7' "$W/fs.img"
 	dd if="$W/fs.img" of="$W/$1.raw" bs=1M seek=1 conv=notrunc,sparse status=none; rm "$W/fs.img"
-	sha256sum <"$W/$1.raw" >"$W/$1.sha"
+	sha256sum <"$W/$1.raw" >"$W/$1.sha"; cp --sparse=always "$W/$1.raw" "$W/$1.avant"
 }
 disk ABIME 512 512; damaged ABIME /
 disk BLESSE 512 512; damaged BLESSE /casse
@@ -163,7 +163,7 @@ for n in ECRIRE USB; do
 	xfs_repair -n "$dev" >"$out/repair" 2>&1 && echo "OK     $n : xfs_repair" || { echo "ECHEC  $n : xfs_repair"; grep -v "^ *- \|^Phase" "$out/repair" | head -20; fail=1; }
 	losetup -d "$dev"
 done
-[ "$(sha256sum <"$W/ABIME.raw")" = "$(cat "$W/ABIME.sha")" ] && echo "OK     ABIME : disque abime laisse intact, redemarrage compris" || { echo "ECHEC  ABIME : disque modifie"; fail=1; }
+[ "$(sha256sum <"$W/ABIME.raw")" = "$(cat "$W/ABIME.sha")" ] && echo "OK     ABIME : disque abime laisse intact, redemarrage compris" || { echo "ECHEC  ABIME : disque modifie (secteur de 512, octets)"; cmp -l "$W/ABIME.avant" "$W/ABIME.raw" | awk '{n[int(($1-1)/512)]++} END {for (s in n) print s, n[s]}' | sort -n | head -40; fail=1; }
 dev=$(losetup -f --show -o 1M "$W/BLESSE.raw")
 xfs_repair -n "$dev" >"$out/repair" 2>&1 && echo "OK     BLESSE : repare a la demande" || { echo "ECHEC  BLESSE : xfs_repair"; tail -20 "$out/repair"; fail=1; }
 losetup -d "$dev"

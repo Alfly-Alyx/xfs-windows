@@ -274,6 +274,23 @@ mount_super(
 	return 0;
 }
 
+/* Like Linux, no mount without a root: nothing is written to a volume this damaged. */
+static int
+check_root(
+	struct xfs_mount	*mp)
+{
+	struct xfs_inode	*ip;
+	int			error;
+
+	error = libxfs_iget(mp, NULL, mp->m_sb.sb_rootino, 0, &ip);
+	if (error)
+		return error;
+	if (!S_ISDIR(VFS_I(ip)->i_mode))
+		error = -EFSCORRUPTED;
+	libxfs_irele(ip);
+	return error;
+}
+
 /*
  * Like xfs_fs_reserve_ag_blocks() of Linux: each allocation group keeps the room that its
  * trees may need. Without it, freeing a file can fail on a nearly full disk, too late to go
@@ -370,6 +387,9 @@ replay_in_memory(
 		if (error)
 			return error;
 	}
+	error = check_root(mp);
+	if (error)
+		return error;
 	error = replay_finish(mp, &intents, &nr, &nr_unlinked, &what);
 	return error ? error : journal_commit(&vol->journal);
 }
@@ -458,8 +478,10 @@ do_mount(
 		else
 			error = replay_in_memory(vol, &log, size, &mounted);
 		*replayed = !error;
-	} else if (!error && vol->writable) {
-		error = start_clean(vol, &log);
+	} else if (!error) {
+		error = check_root(mp);
+		if (!error && vol->writable)
+			error = start_clean(vol, &log);
 	}
 	if (error && mounted)
 		libxfs_umount(mp);

@@ -6,9 +6,13 @@ function Repare([string[]]$a) { $o = & C:\t\uxfs_test.exe C:\t\uxfs.dll @a 2>&1;
 foreach ($n in 'ABIME', 'BLESSE') { $k = Disque $n; if ($k.IsOffline) { Set-Disk $k.Number -IsOffline $false }; if ((Get-Disk $k.Number).IsReadOnly) { Set-Disk $k.Number -IsReadOnly $false } }
 if (!$apres) { $s = Lettre 'ARBRE'; Verdict ((Sale $s) -eq 0) 'disque sain : rien a reparer' }
 $s = Lettre 'DEBRANCHE'; Verdict ((Sale $s) -eq 0) 'disque debranche sans demontage : rien a reparer'
-$s = Lettre 'ABIME'; Verdict ($s -and (Sale $s) -eq 1) "disque illisible, lettre $s : signale a Windows"
+# not "ready" for .NET: its letter comes from the partition
+$k = Disque 'ABIME'; $s = "$((Get-Partition -DiskNumber $k.Number | ? DriveLetter | select -First 1).DriveLetter)"
+Note "  Get-Volume : $((Get-Volume -DriveLetter $s | select HealthStatus, OperationalStatus) -join ' ')"
+Verdict ($s -and (Sale $s) -eq 1) "disque illisible, lettre $s : signale a Windows"
 if (!$s) { Etat (Disque 'ABIME').Number }
-$s = Lettre 'BLESSE'; Verdict ($s -and (Sale $s) -eq 0) "dossier abime pas encore lu, lettre $s"
+# Windows itself can already have read the bad folder
+$s = Lettre 'BLESSE'; Verdict $s "dossier abime, lettre $s"; $null = Sale $s
 $o = (cmd /c "dir ${s}:\casse" 2>&1) -join ' '; Note "  dir casse : $o"
 Verdict ((Sale $s) -eq 1) 'dossier abime lu : signale a Windows'
 Verdict ((Get-Content "${s}:\bon") -eq 'bon') 'le reste du disque abime se lit'
