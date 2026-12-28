@@ -56,6 +56,7 @@ struct volume {
 	LONGLONG	cluster;		/* bytes */
 	struct run	*free;
 	size_t		nr_free, max_free;
+	BOOL		stale;			/* files moved since the map was read */
 	/* analysis */
 	ULONGLONG	files, fragmented, fragments;
 	ULONGLONG	bytes, loose;		/* loose: in pieces of less than 64 MiB */
@@ -89,6 +90,7 @@ static BOOL read_free(struct volume *v)
 	BOOL				more;
 
 	v->nr_free = 0;
+	v->stale = FALSE;
 	do {
 		more = FALSE;
 		if (!DeviceIoControl(v->h, FSCTL_GET_VOLUME_BITMAP, &in, sizeof(in), &map,
@@ -229,6 +231,7 @@ static BOOL move(struct volume *v, HANDLE h, LONGLONG vcn, LONGLONG lcn, LONGLON
 		if (!DeviceIoControl(v->h, FSCTL_MOVE_FILE, &m, sizeof(m), NULL, 0, &got, NULL))
 			return FALSE;
 		v->moved += part * v->cluster;
+		v->stale = TRUE;
 	}
 	return TRUE;
 }
@@ -247,8 +250,11 @@ static void defragment(struct volume *v, HANDLE h, const struct extents *x, cons
 		for (tries = 0; len && !stop; vcn += part, len -= part) {
 			part = 0;
 			room = find_room(v, len);
-			/* as many pieces as before: no use touching it */
 			if (!room || (room->len < len && room->len * v->cluster < BIG_FRAGMENT)) {
+				/* the files moved so far left room behind them */
+				if (v->stale && read_free(v))
+					continue;
+				/* as many pieces as before: no use touching it */
 				v->skipped++;
 				return;
 			}

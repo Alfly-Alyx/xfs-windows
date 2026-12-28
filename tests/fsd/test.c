@@ -612,6 +612,19 @@ static void rules(void)
 	ULONG		got;
 	PIRP		irp;
 	NTSTATUS	s;
+	FILE_FS_PERSISTENT_VOLUME_INFORMATION state = { 9, ~0u, 1, 0 };
+
+	/* what BitLocker asks, on the root, before it decrypts a volume for good */
+	if (open_path(&o, L"\\", FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0) == STATUS_SUCCESS) {
+		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_SUCCESS, "etat permanent");
+		check(got == sizeof(state) && state.VolumeFlags == 1, "seulement : pas de noms courts");
+		state.Version = 2;
+		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_NOT_SUPPORTED, "etat permanent, version inconnue");
+		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, 8, &got), STATUS_BUFFER_TOO_SMALL, "etat permanent, trop court");
+		close(&o);
+	} else {
+		check(FALSE, "racine");
+	}
 
 	/* paths */
 	expect(try_open(L"\\absent", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_OBJECT_NAME_NOT_FOUND, "nom absent");

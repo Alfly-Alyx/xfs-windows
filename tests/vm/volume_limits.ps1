@@ -59,14 +59,22 @@ $Error.Clear(); New-BitLocker -used 2>$null; $e = $Error[0]; $o = "$(manage-bde 
 Check 'toujours en XFS' (Fs) XFS; Check 'fichiers differents' (Different) 0; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'
 Disk DEJA detach
 
-Title 'formatage pendant le chiffrement, puis BitLocker desactive'
-New-Disk OFF 700 V; New-BitLocker; "  au formatage : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"
-Format-Xfs; Fill; Check 'chiffre' (Wait-BitLocker 'FullyEncrypted') FullyEncrypted; Check 'fichiers differents' (Different) 0
+foreach ($used in $false, $true) {
+$name = "OFF$([int]$used)"; Title "formatage pendant le chiffrement, puis BitLocker desactive ; espace utilise seulement : $used"
+New-Disk $name 700 V; New-BitLocker -used:$used; "  au formatage : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"
+Format-Xfs; Fill; Check 'chiffre' (Wait-BitLocker 'FullyEncrypted*') 'FullyEncrypted*'; Check 'fichiers differents' (Different) 0
 $bitlocker = $true; Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers differents' (Different) 0; $bitlocker = $false
-"  manage-bde -off : $(manage-bde -off V: 2>&1)"; Check 'dechiffre' (Wait-BitLocker 'FullyDecrypted') FullyDecrypted
-Check 'fichiers differents' (Different) 0; Disk OFF detach; Disk OFF attach; Start-Sleep 3
-Check 'XFS en clair, rebranche' (Fs) XFS; Check 'fichiers differents' (Different) 0; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'
-Disk OFF detach
+"  manage-bde -off : $(manage-bde -off V: 2>&1)"
+# files written, moved and deleted while Windows decrypts
+$during = "$((Get-BitLockerVolume V:).VolumeStatus)"; $b = New-Object byte[] 1048576; $g = New-Object Random 9; $sums = @{}
+foreach ($i in 0..39) { $g.NextBytes($b); [IO.File]::WriteAllBytes("V:\pendant$i", $b); $sums[$i] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)); if ($i % 4 -eq 3) { Remove-Item "V:\pendant$($i - 1)"; $sums.Remove($i - 1) } }
+"  ecriture pendant : $during, puis $((Get-BitLockerVolume V:).VolumeStatus)"
+function During { @($sums.Keys | ? { (Sha "V:\pendant$_") -ne $sums[$_] }).Count }
+Check 'dechiffre' (Wait-BitLocker 'FullyDecrypted') FullyDecrypted; Check 'fichiers ecrits pendant, differents' (During) 0
+Check 'fichiers differents' (Different) 0; Disk $name detach; Disk $name attach; Start-Sleep 3
+Check 'XFS en clair, rebranche' (Fs) XFS; Check 'fichiers differents' (Different) 0; Check 'fichiers ecrits pendant, differents' (During) 0; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'
+Check 'ecriture en clair' "$(Set-Content V:\apres bonjour; Get-Content V:\apres)" bonjour
+Disk $name detach }
 
 Title 'XFS sans zones reservees dans BitLocker (copie d''une image de Linux)'
 New-Disk SANS 700 V; New-BitLocker -used; "  $(Wait-BitLocker 'FullyEncrypted*')"
