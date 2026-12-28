@@ -15,6 +15,7 @@ contenu peut être perdu.
 | `xfsfmt.dll` | ajoute XFS à [VolFormat](https://github.com/Alfly-Alyx/VolFormat), l'utilitaire de formatage |
 | `xfsdefrag.exe` | TRIM et défragmentation |
 | `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour `chkdsk` et la fenêtre de réparation |
+| `xfsunlock.exe` | demande le mot de passe d'un volume LUKS, pour le driver ([LUKS](#luks)) |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | les outils de Linux, pour des fichiers image seulement ; non installés |
 
 Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pas WinFsp.
@@ -113,8 +114,7 @@ modifications faites avant le débranchement peuvent être perdues.
 
 XFS fonctionne dans un volume qu'un autre programme a déverrouillé : VeraCrypt ou BitLocker. Le
 montage, l'écriture, la réparation et la défragmentation sont les mêmes que sur un disque
-ordinaire. Tant que le volume est verrouillé, rien n'y est monté, vérifié ni écrit. Les
-partitions LUKS sont ignorées.
+ordinaire. Tant que le volume est verrouillé, rien n'y est monté, vérifié ni écrit.
 
 - **VeraCrypt** : créer le volume sans système de fichiers, le déverrouiller, puis le formater
   avec VolFormat. TRIM ne marche que sur une partition ou un disque chiffré, si les options de
@@ -129,6 +129,46 @@ partitions LUKS sont ignorées.
   BitLocker peut aussi les déplacer dans ses propres fichiers, `FVE2.*` dans `System Volume
   Information` : seul Windows peut les modifier. Windows peut désactiver BitLocker : les fichiers
   restent, et le volume devient un volume XFS ordinaire.
+
+### LUKS
+
+XFS for Windows déverrouille lui-même les volumes LUKS et lit le XFS qu'ils contiennent. **Ils sont
+en lecture seule** : rien n'est jamais écrit sur un volume LUKS.
+
+Un programme est nécessaire : un driver n'a pas de fenêtre pour demander un mot de passe.
+`xfsunlock.exe` est une pièce du driver, installée et retirée avec lui. Il n'a pas d'interface à lui
+ni d'entrée dans le menu Démarrer : il montre seulement la fenêtre de mot de passe de Windows et de
+courts messages. Il fait trois choses : calculer la clé du volume à partir du mot de passe, vérifier
+qu'il contient du XFS et donner la clé au driver. Il demande les droits d'administrateur.
+
+- **Déverrouiller** : clic droit sur le lecteur dans l'Explorateur, puis « Déverrouiller avec XFS ».
+  Windows ne donne pas de lettre à une partition créée par Linux : clic droit sur « Ce PC », puis
+  « Volumes LUKS (XFS) », qui les montre tous, avec ou sans lettre. La lettre donnée à ce moment
+  dure jusqu'au débranchement ou au verrouillage. Sous Windows 11, ces entrées sont dans « Afficher
+  plus d'options ».
+- **Verrouiller** : « Verrouiller avec XFS », aux mêmes endroits. Débrancher le disque ou redémarrer
+  le verrouille aussi.
+- Un volume LUKS verrouillé n'est jamais monté ni modifié. S'il ne contient pas de XFS, le programme
+  dit ce qu'il a vu, quand il le reconnaît, efface la clé et laisse le volume comme il était.
+- `chkdsk X:` vérifie un volume déverrouillé. `chkdsk X: /f`, la défragmentation et TRIM sont refusés.
+- Pris en charge : LUKS1 et LUKS2, sur une partition, avec AES-XTS ou AES-CBC (`plain`, `plain64`, `essiv:sha256`),
+  et des mots de passe de 255 caractères au plus (PBKDF2, Argon2i ou Argon2id). Refusés, avec un
+  message : Serpent, Twofish et les autres chiffrements, LVM, un en-tête séparé, dm-integrity, un
+  rechiffrement pas terminé. Les fichiers de clé et les jetons ne sont pas pris en charge.
+
+Le mot de passe et la clé ne sont jamais écrits dans un fichier ni dans un journal. La clé reste
+seulement dans une mémoire que Windows n'écrit pas dans son fichier d'échange ; elle est effacée au
+verrouillage, au retrait du disque et à l'arrêt de Windows. Deux limites :
+
+- **Veille et hibernation** : l'hibernation écrit la mémoire du PC sur le disque. Avant chaque mise
+  en veille, hibernation ou arrêt, le driver verrouille tous les volumes LUKS et efface leurs clés ;
+  Windows ne lui dit pas si le PC va en veille ou en hibernation, il le fait donc dans les deux cas.
+  Il faut ensuite les déverrouiller de nouveau, et un programme qui y lisait un fichier reçoit une
+  erreur.
+- Ce que les programmes lisent sur le volume est dans la mémoire de Windows, comme pour tout fichier :
+  une partie peut se retrouver dans le fichier d'échange, le fichier d'hibernation ou un vidage après un
+  écran bleu. Un vidage complet, ou du noyau, contient aussi la clé si un volume était déverrouillé.
+  Pour l'éviter, chiffrez le disque de Windows ou choisissez l'image mémoire partielle.
 
 ## Liens
 
@@ -200,6 +240,7 @@ Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 - `core/` : accès à un volume XFS, utilisé par le driver ; `driver/` : la partie Windows.
 - `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
 - `third_party/volformat` : interface de VolFormat (MIT), sans modification.
+- `luks/` : en-têtes LUKS, clés et déchiffrement ; `win/luks` : `xfsunlock.exe`.
 - `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
 - `win/` : couche d'adaptation Windows.
 

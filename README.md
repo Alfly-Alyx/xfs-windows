@@ -14,6 +14,7 @@ test mode. Try it in a virtual machine first, with disks whose content you can l
 | `xfsfmt.dll` | adds XFS to [VolFormat](https://github.com/Alfly-Alyx/VolFormat), the formatting tool |
 | `xfsdefrag.exe` | TRIM and defragmentation |
 | `uxfs.dll`, `xfs_check.exe` | check and repair, for `chkdsk` and the repair window |
+| `xfsunlock.exe` | asks for the password of a LUKS volume, for the driver ([LUKS](#luks)) |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | the Linux tools, for image files only; not installed |
 
 The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use WinFsp.
@@ -107,7 +108,7 @@ made before the disk was unplugged can be lost.
 
 XFS works inside a volume that another program unlocked: VeraCrypt or BitLocker. Mount, writes,
 repair and defragmentation are the same as on an ordinary disk. While the volume is locked,
-nothing is mounted, checked or written there. LUKS partitions are ignored.
+nothing is mounted, checked or written there.
 
 - **VeraCrypt**: create the volume without a filesystem, unlock it, then format it with VolFormat.
   TRIM only works on an encrypted partition or disk, if it is allowed in the options of VeraCrypt.
@@ -120,6 +121,42 @@ nothing is mounted, checked or written there. LUKS partitions are ignored.
   BitLocker can also move them into its own files, `FVE2.*` in `System Volume Information`: only
   Windows can change those. Windows can turn BitLocker off: the files stay, and the volume becomes
   an ordinary XFS volume.
+
+### LUKS
+
+XFS for Windows unlocks LUKS volumes by itself and reads the XFS inside. **They are read-only**:
+nothing is ever written to a LUKS volume.
+
+A program can't be avoided: a driver has no window to ask for a password. `xfsunlock.exe` is a
+piece of the driver, installed and removed with it. It has no window of its own and no entry in the
+Start menu: it only shows the password window of Windows and short messages. It does three things:
+it turns the password into the key of the volume, checks that there is XFS inside, and gives the
+key to the driver. It asks for administrator rights.
+
+- **Unlock**: right-click the drive in the Explorer, then "Unlock with XFS". Windows gives no letter
+  to a partition made by Linux: right-click "This PC", then "LUKS volumes (XFS)", which shows all of them,
+  with or without a letter. The letter given then lasts until the disk is unplugged or locked.
+  On Windows 11, these entries are under "Show more options".
+- **Lock**: "Lock with XFS", at the same places. Unplugging the disk or restarting also locks it.
+- A locked LUKS volume is never mounted or changed. If it does not contain XFS, the program says
+  what it saw, when it knows it, erases the key and leaves the volume as it was.
+- `chkdsk X:` checks an unlocked volume. `chkdsk X: /f`, defragmentation and TRIM are refused.
+- Supported: LUKS1 and LUKS2, on a partition, with AES-XTS or AES-CBC (`plain`, `plain64`, `essiv:sha256`),
+  and passwords of at most 255 characters (PBKDF2, Argon2i or Argon2id). Refused, with a message:
+  Serpent, Twofish and other ciphers, LVM, a detached header, dm-integrity, a reencryption that
+  is not finished. Key files and tokens are not supported.
+
+The password and the key are never written to a file or a log. The key only stays in memory that
+Windows does not write to its paging file, and is erased when the volume is locked, when the disk
+is removed and when Windows stops. Two limits:
+
+- **Sleep and hibernation**: hibernation writes the memory of the PC to the disk. Before each sleep,
+  hibernation or shutdown, the driver locks all LUKS volumes and erases their keys; Windows does
+  not tell it whether the PC will sleep or hibernate, so both do it. They must be unlocked again
+  after, and a program that was reading a file from them gets an error.
+- What programs read from the volume is in the memory of Windows, like any file: a part of it can end up in
+  the paging file, the hibernation file or a crash dump. A complete crash dump, or a kernel dump, also
+  contains the key if a volume was unlocked. To avoid it, encrypt the disk of Windows, or choose the small memory dump.
 
 ## Links
 
@@ -190,6 +227,7 @@ These tests do not replace a trial on Windows 10 or 11.
 - `core/`: access to an XFS volume, used by the driver; `driver/`: the Windows part.
 - `replay/`: `xfs_replay` and the layer between this code and libxfs.
 - `third_party/volformat`: VolFormat interfaces (MIT), unmodified.
+- `luks/`: LUKS headers, keys and decryption; `win/luks`: `xfsunlock.exe`.
 - `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
 - `win/`: Windows adaptation layer.
 
