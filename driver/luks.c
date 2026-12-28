@@ -380,7 +380,7 @@ luks_look(PIRP irp, PIO_STACK_LOCATION sp)
 			kind = starts_with_luks(device) ? XFSWIN_LUKS_LOCKED : XFSWIN_OTHER;
 		else if (vcb->crypt)
 			kind = XFSWIN_LUKS_UNLOCKED;
-		else if (vcb->writable && !vcb->bad && !vcb->damaged && !vcb->nr_areas && !has_bitlocker(vcb))
+		else if (vcb->writable && !vcb->bad && !vcb->damaged && !has_bitlocker(vcb))
 			kind = XFSWIN_CAN_ENCRYPT;
 		if (vcb)
 			release_vcb(vcb);

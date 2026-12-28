@@ -171,7 +171,8 @@ mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG o
 			return STATUS_MEDIA_WRITE_PROTECTED;
 		if (vcb->mask_owner || (vcb->flags & VCB_LOCKED))
 			return STATUS_SHARING_VIOLATION;
-		if (vcb->nr_areas || has_bitlocker(vcb))
+		/* now: BitLocker can have left since the mount */
+		if (has_bitlocker(vcb))
 			return STATUS_OBJECT_NAME_COLLISION;
 		status = set_mask(vcb, TRUE);
 		if (NT_SUCCESS(status))

@@ -24,6 +24,9 @@ function Status { $v = Get-BitLockerVolume V: -EA 0; "$($v.VolumeStatus) $($v.Lo
 function Finish { foreach ($i in 1..90) { $s = "$((Get-BitLockerVolume V: -EA 0).VolumeStatus)"; if ($s -notlike '*InProgress*') { return $s }; Start-Sleep 2 }; "pas fini : $s" }
 function Start-Exe($arguments) { Start-Process $exe $arguments -RedirectStandardOutput sortie.txt -PassThru }
 function Command($used, $wait) { "V: powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$pwd\activer.ps1`" $used $wait" }
+# its name for the kernel: another one each time that the disk is connected
+Add-Type -Namespace Win -Name Dos -MemberDefinition '[DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern int QueryDosDevice(string n, System.Text.StringBuilder s, int m);'
+function Device { $b = New-Object Text.StringBuilder 300; [void][Win.Dos]::QueryDosDevice('V:', $b, 300); "$b" -replace '.*Volume' }
 # connected again after having been unplugged: XFS again, whatever happened
 function Again { Start-Sleep 1; Disk $name attach; Start-Sleep 3; if ((First) -eq 'BitLocker' -and (Status) -like '* Locked') { $u = Unlock bitlocker V; Start-Sleep 1 } }
 
@@ -75,10 +78,10 @@ $count = @{}; $n = 0
 foreach ($used in 'oui', 'non') { Make "COUP$used"; Disk $name detach; Copy-Item "$Files\$name.vhdx" "$Files\modele.vhdx" -Force
   foreach ($wait in 200, 500, 800, 1100, 1300, 1500, 1700, 1900, 2100, 2300, 2500, 2700, 2900, 3100, 3300, 3600, 4000, 4500, 5000, 6000, 8000) {
     $n++; Copy-Item "$Files\modele.vhdx" "$Files\$name.vhdx" -Force; Disk $name attach; Start-Sleep 2
-    $p = Start-Exe (Command $used 0); Start-Sleep -Milliseconds $wait; $f = First; $s = Status; Disk $name detach; $count[$f]++
+    $p = Start-Exe (Command $used 0); Start-Sleep -Milliseconds $wait; $f = First; $s = Status; $was = Device; Disk $name detach; $count[$f]++
     Again; $got = "$(Fs) $(First)"; $spoiled = Spoiled; $chk = Uxfs $uxfs V:
-    if ($got -notlike 'XFS [XB]*' -or $spoiled -notlike $none -or $chk -notlike '*ChkdskEx 1 etat 0 *') { Check "debranche apres $wait ms ($f, $s)" "$got ; $spoiled ; $(Status) ; $chk" 'XFS'; Get-Volume V -EA 0 | Out-String }
-    else { "OK     $wait ms : $f, $s ; ensuite $got, $(Status)" }
+    if ($got -notlike 'XFS [XB]*' -or $spoiled -notlike $none -or $chk -notlike '*ChkdskEx 1 etat 0 *') { Check "debranche apres $wait ms ($f, $s, $was puis $(Device))" "$got ; $spoiled ; $(Status) ; $chk" 'XFS'; Get-Volume V -EA 0 | Out-String }
+    else { "OK     $wait ms : $f, $s ; ensuite $got, $(Status) ; $was puis $(Device)" }
     if (!$p.WaitForExit(20000)) { $p.Kill() }; Get-Process xfsbitlocker, powershell -EA 0 | ? { $_.Id -ne $PID } | Stop-Process -Force -EA 0; Disk $name detach } }
 "  $n essais ; premier secteur au moment du retrait : $(@($count.Keys | % { "$_ $($count[$_])" }) -join ', ')"
 

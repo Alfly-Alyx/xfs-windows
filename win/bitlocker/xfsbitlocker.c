@@ -20,13 +20,19 @@
 #include <shellapi.h>
 #include "../../driver/xfsfsd_ioctl.h"
 
+/* mountmgr.h, for drivers */
+#define IOCTL_MOUNTDEV_QUERY_DEVICE_NAME	CTL_CODE(0x4d, 2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#ifndef ERROR_NO_SUCH_DEVICE
+#define ERROR_NO_SUCH_DEVICE	433
+#endif
+
 #define TITLE	L"XFS for Windows"
 #define T(en, fr)	(french ? L##fr : L##en)
 
 enum { STARTED, NOT_STARTED, IMPOSSIBLE, FAILED };
 
 static BOOL	french, script;
-static WCHAR	volume_name[] = L"\\\\.\\X:";
+static WCHAR	volume_name[] = L"\\\\.\\X:", device_name[250];
 
 static int
 say(int code, const WCHAR *text)
@@ -57,9 +63,9 @@ say_error(int code, const WCHAR *what, DWORD error)
 }
 
 static HANDLE
-open_volume(void)
+open_volume(const WCHAR *name)
 {
-	return CreateFileW(volume_name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+	return CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
 			   NULL, OPEN_EXISTING, 0, NULL);
 }
 
@@ -81,9 +87,25 @@ serial(HANDLE h)
 }
 
 /*
+ * The name of this volume until the disk is unplugged. A letter would also be the same disk
+ * connected again, or another one.
+ */
+static void
+find_device(HANDLE h)
+{
+	struct { USHORT len; WCHAR name[200]; } n;
+	DWORD	done;
+
+	memset(&n, 0, sizeof(n));
+	wcscpy(device_name, volume_name);
+	if (DeviceIoControl(h, IOCTL_MOUNTDEV_QUERY_DEVICE_NAME, NULL, 0, &n, sizeof(n) - 2, &done, NULL) && n.name[0])
+		_snwprintf(device_name, 249, L"\\\\?\\GLOBALROOT%ls", n.name);
+}
+
+/*
  * TRUE: BitLocker has started. The volume can have been dismounted since the last time: the
  * driver has then put the header back, and the mask is asked again. Not if the disk was
- * unplugged: this letter can be another disk by now, or the same one, whose header must stay.
+ * unplugged: when it comes back, its header must stay.
  */
 static BOOL
 started(HANDLE *h, DWORD number, BOOL *unplugged)
@@ -97,7 +119,10 @@ started(HANDLE *h, DWORD number, BOOL *unplugged)
 	if (*unplugged)
 		return FALSE;
 	CloseHandle(*h);
-	*h = open_volume();
+	*h = open_volume(device_name);
+	error = GetLastError();
+	*unplugged = *h == INVALID_HANDLE_VALUE && (error == ERROR_FILE_NOT_FOUND ||
+		     error == ERROR_PATH_NOT_FOUND || error == ERROR_NO_SUCH_DEVICE);
 	if (*h == INVALID_HANDLE_VALUE || serial(*h) != number || mask(*h, XFSWIN_MASK_QUERY, &yes))
 		return FALSE;
 	if (!yes)
@@ -162,7 +187,7 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *unused, int show)
 		return say(FAILED, L"xfsbitlocker.exe X: [command]");
 	volume_name[4] = towupper(argv[1][0]);
 
-	h = open_volume();
+	h = open_volume(volume_name);
 	if (h == INVALID_HANDLE_VALUE)
 		return say_error(FAILED, T("The volume could not be opened.", "Le volume n'a pas pu être ouvert."), GetLastError());
 	error = mask(h, XFSWIN_MASK_QUERY, &yes);
@@ -179,6 +204,7 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *unused, int show)
 		return NOT_STARTED;
 
 	number = serial(h);
+	find_device(h);
 	error = mask(h, XFSWIN_MASK_ON, NULL);
 	if (error)
 		return say_error(IMPOSSIBLE, T("This volume can't be prepared for BitLocker. Nothing was changed.",
