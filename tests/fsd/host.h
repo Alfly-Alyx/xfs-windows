@@ -14,6 +14,7 @@ int	host_disk_write(const void *buf, uint32_t len, uint64_t off);
 /* Before host_disk_open(): open for writing, and record the sequence of writes. */
 void	host_disk_writable(const char *trace);
 void	host_trace(char type, uint64_t off, const void *data, uint32_t len);
+int	host_file(const char *path, void *buf, uint32_t len);	/* 0: whole file read */
 char	*host_line(const char *path);				/* next line, or NULL */
 /* System thread of the driver: runs until its next wait. */
 void	host_thread(void (*fn)(void *), void *arg);

@@ -76,6 +76,16 @@ void host_disk_writable(const char *path)
 	}
 }
 
+int host_file(const char *path, void *buf, uint32_t len)
+{
+	FILE	*f = fopen(path, "rb");
+	size_t	n = f ? fread(buf, 1, len, f) : 0;
+
+	if (f)
+		fclose(f);
+	return n != len;
+}
+
 char *host_line(const char *path)
 {
 	static char	line[9000];
@@ -128,6 +138,25 @@ static EXCEPTION_DISPOSITION seh_handler(PEXCEPTION_RECORD rec, PVOID frame, PCO
 	return ExceptionContinueSearch;
 }
 
+/* wine does not know the flag of the kernel (keys that can be used up to DISPATCH_LEVEL) */
+static NTSTATUS WINAPI open_provider(BCRYPT_ALG_HANDLE *h, LPCWSTR id, LPCWSTR provider, ULONG flags)
+{
+	return flags == BCRYPT_PROV_DISPATCH ? BCryptOpenAlgorithmProvider(h, id, provider, 0) : STATUS_INVALID_PARAMETER;
+}
+
+/* "mov rax, cr8": the current IRQL, that a program can't read. Always 0 here. */
+static LONG CALLBACK read_irql(EXCEPTION_POINTERS *e)
+{
+	const BYTE	*code = (const BYTE *)e->ContextRecord->Rip;
+
+	if (e->ExceptionRecord->ExceptionCode != EXCEPTION_PRIV_INSTRUCTION ||
+	    code[0] != 0x44 || code[1] != 0x0f || code[2] != 0x20 || (code[3] & 0xf8) != 0xc0)
+		return EXCEPTION_CONTINUE_SEARCH;
+	(&e->ContextRecord->Rax)[code[3] & 7] = 0;
+	e->ContextRecord->Rip += 4;
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 void *host_load_driver(const char *path)
 {
 	HANDLE			f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
@@ -175,6 +204,10 @@ void *host_load_driver(const char *path)
 				fn = seh_handler;
 			if (!fn)
 				fn = (void *)GetProcAddress(GetModuleHandleA("ntdll"), name);
+			if (!strcmp(name, "BCryptOpenAlgorithmProvider"))
+				fn = open_provider;
+			if (!fn)
+				fn = (void *)GetProcAddress(LoadLibraryA("bcrypt"), name);
 			if (!fn) {
 				printf("fonction absente du faux noyau : %s\n", name);
 				return NULL;
@@ -184,6 +217,7 @@ void *host_load_driver(const char *path)
 	}
 	RtlAddFunctionTable((void *)(base + d[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress),
 			    d[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size / 12, (ULONG64)base);
+	AddVectoredExceptionHandler(1, read_irql);
 	printf("driver charge en %p\n", base);
 	return base + nt->OptionalHeader.AddressOfEntryPoint;
 }

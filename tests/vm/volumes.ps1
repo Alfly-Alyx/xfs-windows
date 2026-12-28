@@ -169,7 +169,7 @@ Check 'volume sain' (Chkdsk V:) 0; Check 'volume sain, /f' (Chkdsk V: /f) 0
 $f = [IO.File]::OpenRead('V:\f'); Check 'volume utilise, /f : refuse' (Chkdsk V: /f) 3; $f.Close()
 Check 'fichier intact' ((Sha V:\f) -eq $h) True; Disk SAIN detach
 foreach ($name in 'CHKDOSSIER', 'CHKRACINE') {
-  Disk $name attach; $l = Letter $name; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null; $raw = "\\.\PhysicalDrive$(Number $name)"; 
+  Disk $name attach; $l = Letter $name; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null; $raw = "\\.\PhysicalDrive$(Number $name)"; foreach ($i in 1..20) { if (Test-Path -LiteralPath "${l}:\System Volume Information\WPSettings.dat") { break }; Start-Sleep 1 }; Start-Sleep 3   # Windows adds its folder to every new volume
   # a check locks the volume: the driver then saves its journal and the counters of the first block, nothing else may change
   $p = (Get-Partition -DiskNumber (Number $name) | ? DriveLetter | select -First 1); $was = [Raw]::Pieces($raw, $p.Offset, $p.Size); $log = [Raw]::Journal($raw, $p.Offset)
   Check "$name, lecture seule : degats trouves" (Chkdsk "${l}:") 3; $now = [Raw]::Pieces($raw, $p.Offset, $p.Size); $new = @(0..($was.Count - 1) | ? { $was[$_] -ne $now[$_] } | % { $_ * 65536L }); "  change : $new ; journal $log"

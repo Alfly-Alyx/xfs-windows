@@ -834,6 +834,8 @@ fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	BOOLEAN			unlocked = FALSE, flush;
 
 	UNREFERENCED_PARAMETER(sent);
+	if (dev == global.device)
+		luks_forget(file);
 	if (dev == global.device || !fcb || !CCB(file))
 		return STATUS_SUCCESS;
 	if (vcb->locker == file)

@@ -41,6 +41,8 @@ extern int errors;
 extern BOOLEAN		busy_close;		/* IRP_MJ_CLOSE can't take a lock */
 extern LONG		mount_events;		/* FSRTL_VOLUME_MOUNT */
 extern KPROCESSOR_MODE	requestor;
+extern BOOLEAN		no_privilege;
+extern PCALLBACK_FUNCTION power_changed;	/* \Callback\PowerState */
 extern LONG		chkdsk_events;		/* FSRTL_VOLUME_NEEDS_CHKDSK */
 extern LONG		logged_events;		/* event 55 of the System log */
 extern ULONG		reports;		/* reported changes */

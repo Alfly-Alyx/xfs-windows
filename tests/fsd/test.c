@@ -3,11 +3,13 @@
  * Tests of xfsfsd.sys on a disk image.
  *   fsd_test.exe xfsfsd.sys image arbre    describes the whole volume (see fsd_tree.py)
  *   fsd_test.exe xfsfsd.sys image limite   same, only start and end of large files
+ *   fsd_test.exe xfsfsd.sys image unlock key [4096]	LUKS volume, key made by luks_test.exe
  *   fsd_test.exe xfsfsd.sys image regles   refused opens, dismount, removal...
  *   fsd_test.exe xfsfsd.sys image ecrire operations trace [sector [externe]]
  *   fsd_test.exe xfsfsd.sys image memoire  refuses each allocation, one after the other
  */
 #include "test.h"
+#include "../../driver/xfsfsd_ioctl.h"
 
 static char	*sys_path, *image_path;
 static LONG	base_pools;
@@ -847,6 +849,153 @@ static void memory(void)
 	host_printf("memoire, coeur : %d erreur(s)\n", errors);
 }
 
+/* --- XFS inside LUKS --- */
+
+/* The handle is the address of a file object */
+static NTSTATUS give_key(PFILE_OBJECT owner, const XFSWIN_UNLOCK *key, ULONG len)
+{
+	static FILE_OBJECT	volume;
+	XFSWIN_UNLOCK		copy = *key;
+	PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, owner);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS		s;
+	ULONG			i;
+
+	volume.DeviceObject = &disk.dev;
+	copy.Volume = (ULONG_PTR)&volume;
+	sp->Parameters.FileSystemControl.FsControlCode = FSCTL_XFSWIN_UNLOCK;
+	sp->Parameters.FileSystemControl.InputBufferLength = len;
+	irp->AssociatedIrp.SystemBuffer = &copy;
+	s = send(fs_device, irp);
+	for (i = 0; i < len; i++)
+		check(!((PUCHAR)&copy)[i], "cle laissee dans la requete");
+	free_irp(irp);
+	return s;
+}
+
+static void give_up(PFILE_OBJECT owner)
+{
+	PIRP	irp = new_irp(IRP_MJ_CLEANUP, 0, owner);
+
+	send(fs_device, irp);
+	free_irp(irp);
+}
+
+static void luks(const char *path)
+{
+	XFSWIN_UNLOCK	key, bad;
+	FILE_OBJECT	owner = { 0 }, other = { 0 };
+	static UCHAR	buf[131072];
+	struct open	o, f;
+	ULONG		got, i;
+	LONG		n;
+
+	if (host_file(path, &key, sizeof(key))) {
+		host_printf("cle illisible\n");
+		errors++;
+		return;
+	}
+	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "sans cle : pas a nous");
+	check_clean("sans cle");
+	no_privilege = TRUE;
+	expect(give_key(&owner, &key, sizeof(key)), STATUS_PRIVILEGE_NOT_HELD, "sans privilege");
+	no_privilege = FALSE;
+	expect(give_key(&owner, &key, sizeof(key) - 1), STATUS_INVALID_PARAMETER, "taille");
+	for (i = 0; i < 7; i++) {
+		bad = key;
+		switch (i) {
+		case 0:	bad.Mode = 3; break;
+		case 1:	bad.KeyLength = 33; break;
+		case 2:	bad.IvKeyLength = 64; break;
+		case 3:	bad.Sector = 8192; break;
+		case 4:	bad.Offset = 0; break;
+		case 5:	bad.Length = ~0ULL << 12; break;
+		case 6:	bad.Length = 1; break;
+		}
+		expect(give_key(&owner, &bad, sizeof(bad)), STATUS_INVALID_PARAMETER, "valeur refusee");
+	}
+	check_clean("cles refusees");
+	/* given, then not used */
+	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle");
+	give_up(&other);
+	give_up(&owner);
+	check_clean("cle oubliee");
+	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "cle oubliee");
+	/* of another volume, or wrong */
+	bad = key;
+	bad.Uuid[3] ^= 1;
+	expect(give_key(&owner, &bad, sizeof(bad)), STATUS_SUCCESS, "cle d'un autre volume");
+	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "cle d'un autre volume");
+	give_up(&owner);
+	bad = key;
+	bad.Key[3] ^= 1;
+	expect(give_key(&owner, &bad, sizeof(bad)), STATUS_SUCCESS, "cle fausse");
+	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "cle fausse");
+	give_up(&owner);
+	check_clean("cles fausses");
+
+	/* refused memory */
+	for (n = 1; n < 100000; n++) {
+		fail_in = n;
+		if (NT_SUCCESS(give_key(&owner, &key, sizeof(key))) && NT_SUCCESS(mount())) {
+			fail_in = 0;
+			pnp(IRP_MN_SURPRISE_REMOVAL);
+			check_clean("retire");
+			break;
+		}
+		fail_in = 0;
+		give_up(&owner);
+		check_clean("memoire refusee");
+	}
+	host_printf("# %d allocations refusees\n", n - 1);
+
+	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle");
+	expect(mount(), STATUS_SUCCESS, "montage");
+	give_up(&owner);
+	expect(open_path(&o, L"", FILE_READ_DATA | FILE_WRITE_DATA, 0), STATUS_SUCCESS, "volume");
+	expect(fsctl(&o, FSCTL_XFSWIN_IS_LUKS, NULL, 0, NULL), STATUS_SUCCESS, "volume LUKS");
+	expect(fsctl(&o, FSCTL_XFSWIN_CAN_REPAIR, NULL, 0, NULL), STATUS_FILE_ENCRYPTED, "reparation refusee");
+	/* what chkdsk reads: decrypted; nothing can be written, even locked */
+	expect(read_at(&o, buf, 65536, 0, TRUE, &got), STATUS_SUCCESS, "lecture du volume");
+	check(got == 65536 && !memcmp(buf, "XFSB", 4), "volume dechiffre");
+	expect(read_at(&o, buf + 65536, disk.sector, 8192, TRUE, &got), STATUS_SUCCESS, "un secteur");
+	check(!memcmp(buf + 65536, buf + 8192, disk.sector), "un secteur");
+	expect(read_at(&o, buf, 65536, key.Length, TRUE, &got), STATUS_END_OF_FILE, "apres la fin");
+	expect(fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
+	expect(write_volume(&o, 4096), STATUS_MEDIA_WRITE_PROTECTED, "ecriture refusee");
+	expect(fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou rendu");
+	expect(fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
+	expect(fsctl(&o, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage");
+	expect(write_volume(&o, 4096), STATUS_MEDIA_WRITE_PROTECTED, "ecriture apres le demontage");
+	check(!NT_SUCCESS(read_at(&o, buf, 65536, 0, TRUE, &got)), "lecture apres le demontage");
+	close(&o);
+	check_clean("demonte");
+	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "demonte : de nouveau verrouille");
+
+	/* sleep, with an open file */
+	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle");
+	expect(mount(), STATUS_SUCCESS, "montage");
+	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle en attente");
+	expect(open_path(&f, L"\\dossier\\fichier", FILE_READ_DATA, 0), STATUS_SUCCESS, "fichier");
+	power_changed(NULL, (PVOID)PO_CB_SYSTEM_STATE_LOCK, (PVOID)1);
+	expect(read_at(&f, buf, 4096, 0, TRUE, &got), STATUS_SUCCESS, "reveil : rien ne change");
+	power_changed(NULL, (PVOID)PO_CB_SYSTEM_STATE_LOCK, NULL);
+	check(!NT_SUCCESS(read_at(&f, buf, 4096, 0, TRUE, &got)), "lecture apres la veille");
+	close(&f);
+	run_work_items();
+	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "veille : de nouveau verrouille");
+	check_clean("veille");
+
+	/* the whole content, compared with Linux */
+	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle");
+	expect(mount(), STATUS_SUCCESS, "montage");
+	tree();
+	expect(pnp(IRP_MN_QUERY_REMOVE_DEVICE), STATUS_SUCCESS, "ejection a la fin");
+	check_clean("fin");
+	check(!disk.writes, "rien n'est ecrit sur le disque");
+	host_printf("luks : %d erreur(s)\n", errors);
+}
+
 int test_main(int argc, char **argv)
 {
 	NTSTATUS	(NTAPI *entry)(PDRIVER_OBJECT, PUNICODE_STRING);
@@ -885,6 +1034,12 @@ int test_main(int argc, char **argv)
 	}
 	base_pools = pools;
 	insert_disk();
+	if (argv[3][0] == 'u') {
+		disk.sector = argc > 5 ? 4096 : 512;
+		disk.writable = TRUE;
+		luks(argv[4]);
+		return errors ? 1 : 0;
+	}
 	s = mount();
 	if (s != STATUS_SUCCESS) {
 		host_printf("montage : %x\n", s);

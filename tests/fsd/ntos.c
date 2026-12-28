@@ -1224,6 +1224,19 @@ VOID NTAPI my_FsRtlNotifyFullReportChange(PNOTIFY_SYNC s, PLIST_ENTRY l, PSTRING
 BOOLEAN NTAPI my_FsRtlCheckLockForWriteAccess(PFILE_LOCK l, PIRP i) { (void)l; (void)i; return TRUE; }
 VOID NTAPI my_KeQuerySystemTimePrecise(PLARGE_INTEGER t) { t->QuadPart = host_time(); }
 
+/* --- LUKS --- */
+BOOLEAN		no_privilege;
+PCALLBACK_FUNCTION	power_changed;
+BOOLEAN NTAPI my_SeSinglePrivilegeCheck(LUID p, KPROCESSOR_MODE m) { (void)m; check(p.LowPart == 28, "privilege"); return !no_privilege; }
+NTSTATUS NTAPI my_ExCreateCallback(PCALLBACK_OBJECT *c, POBJECT_ATTRIBUTES oa, BOOLEAN create, BOOLEAN many)
+{
+	(void)many;
+	check(!create && !memcmp(oa->ObjectName->Buffer, L"\\Callback\\PowerState", 40), "objet de rappel");
+	*c = (PVOID)&power_changed;
+	return STATUS_SUCCESS;
+}
+PVOID NTAPI my_ExRegisterCallback(PCALLBACK_OBJECT c, PCALLBACK_FUNCTION f, PVOID x) { (void)c; (void)x; power_changed = f; return &power_changed; }
+
 #define S(n) { #n, (void *)my_##n }
 static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExAllocatePoolWithTag), S(ExFreePoolWithTag), S(ExFreePool), S(ExInitializeResourceLite),
@@ -1252,6 +1265,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
+	S(SeSinglePrivilegeCheck), S(ExCreateCallback), S(ExRegisterCallback),
 	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry),
 	{ "IoFileObjectType", &file_type },
 };

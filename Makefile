@@ -77,18 +77,18 @@ MINGW_INC ?= /usr/share/mingw-w64/include
 KFLAGS	:= -target x86_64-w64-windows-gnu $(CFLAGS) -fms-extensions -fno-stack-protector \
 	-mno-avx -mno-80387 -ffunction-sections -fdata-sections -Wframe-larger-than=2048 \
 	-Wno-unused-but-set-variable -Wno-unused-function -Wno-unknown-warning-option
-DRV_SRC := $(wildcard driver/*.c)
+DRV_SRC := $(wildcard driver/*.c) luks/sectors.c
 DRV_OBJ := $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC) $(DRV_SRC))
 driver: $(B)/xfsfsd.sys $(B)/xfsfsd-debug.sys
 # --disable-tsaware: with this flag, Windows refuses to load it (0xc0000018)
 KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x140000000 \
 	--gc-sections --allow-multiple-definition --dynamicbase --nxcompat --disable-tsaware
 # Same addresses in both: xfsfsd-debug.sys is used to read a stack
-$(B)/xfsfsd.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
+$(B)/xfsfsd.sys: $(DRV_OBJ) $(B)/ntoskrnl.a $(B)/cng.a
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
-$(B)/xfsfsd-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a
+$(B)/xfsfsd-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a $(B)/cng.a
 	@echo "  LD $@"; $(KLINK) -o $@ $^ $(NTLIB)
-$(B)/ntoskrnl.a: driver/ntoskrnl.def
+$(B)/ntoskrnl.a $(B)/cng.a: $(B)/%.a: driver/%.def
 	@mkdir -p $(@D)
 	x86_64-w64-mingw32-dlltool -d $< -l $@
 # Tools of tests/vm
@@ -107,6 +107,12 @@ $(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h third_par
 	$(CC) -std=gnu11 -O2 -Wall -static -s -shared -D_WIN32_WINNT=0x0A00 -o $@ $< win/chkdsk/uxfs.def
 $(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
+# LUKS: from the password to the key, in a program (the driver only gets the key)
+LUKS_SRC := luks/header.c luks/unlock.c luks/argon2.c luks/sectors.c
+LUKS_CC := $(CC) -std=gnu11 -O3 -Wall -static -s -D_WIN32_WINNT=0x0A00
+$(B)/luks_test.exe: tests/luks_test.c $(LUKS_SRC) $(wildcard luks/*.h)
+	@mkdir -p $(@D)
+	$(LUKS_CC) -o $@ $(filter %.c,$^) -lbcrypt
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description of a volume by Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c
@@ -124,7 +130,7 @@ $(filter $(B)/sys/tests/fsd/%.o,$(FSD_TEST)): tests/fsd/ntos.h tests/fsd/host.h 
 $(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/fsd/ntos.c tests/fsd/test.c tests/fsd/write.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) $(if $(TRACE),-DXFSWIN_TRACE) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
-		-isystem $(MINGW_INC)/ddk -Icore -MMD -c -o $@ $<
+		-isystem $(MINGW_INC)/ddk -Icore -Iluks -DLUKS_KERNEL -MMD -c -o $@ $<
 $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \

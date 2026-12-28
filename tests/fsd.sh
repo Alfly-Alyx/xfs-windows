@@ -3,7 +3,7 @@
 # Tests xfsfsd.sys without Windows: tests/fsd loads it in a program (under
 # wine) and sends it the same requests as Windows. What it shows is compared
 # with the Linux kernel. As root.
-# PARTIE: arbre, regles or abimes (default: all); DEBUT and ABIMES: seeds.
+# PARTIE: arbre, regles, luks or abimes (default: all); DEBUT and ABIMES: seeds.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/xfs-windows.XXXXXX") || exit 1
@@ -53,6 +53,27 @@ volume 6001 512 -b size=1024 -n size=16384
 volume 6001 4096 -s size=4096 -m rmapbt=1 -d agcount=16
 [ -n "${GARDE:-}" ] && cp --sparse=always v.img lin.txt win.txt win.log "$GARDE"
 
+fi
+if partie luks && command -v cryptsetup >/dev/null; then
+luks()	# what, cipher bits sector [4K disk], mkfs options...
+{
+	local cipher=$1 bits=$2 sector=$3 k4=$4 at s; shift 4
+	rm -f c.img; truncate -s 320M c.img; mkfs.xfs -q -L Chiffre "$@" c.img && mount -o loop c.img mnt || { ko "LUKS $cipher : preparation"; return; }
+	fill 300; mkdir -p mnt/dossier; head -c 9000 /dev/urandom >mnt/dossier/fichier; python3 "$here/fsd_tree.py" mnt Chiffre | sort >lin.txt; umount mnt
+	rm -f v.img; truncate -s 340M v.img; head -c $((bits / 8)) /dev/urandom >lk; echo -n secret >mdp
+	cryptsetup luksFormat -q --type luks2 --cipher "$cipher" --key-size "$bits" --sector-size "$sector" --volume-key-file lk --pbkdf pbkdf2 --pbkdf-force-iterations 1000 v.img mdp 2>/dev/null
+	at=$(cryptsetup luksDump v.img | awk '/offset:/ { print $2; exit }'); python3 "$here/luks_encrypt.py" v.img c.img "$at" "$cipher" "$sector" lk
+	cp "$here/../build/luks_test.exe" .; env -i PATH="$PATH" HOME="$HOME" WINEDEBUG=-all WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" "$WINE" luks_test.exe v.img mdp d.img cle >/dev/null 2>&1
+	cmp -n 320M c.img d.img || ko "LUKS $cipher : contenu"
+	s=$(sha256sum <v.img); if [ "$k4" = 4096 ]; then fsd unlock cle 4096; else fsd unlock cle; fi
+	if [ $code = 0 ] && cmp -s lin.txt win.txt; then ok "LUKS $cipher $bits, secteurs $sector, disque ${k4} : $(wc -l <win.txt) noms ;$(grep -a refusees win.log | tr -d '#')"
+	else ko "LUKS $cipher (code $code)"; diff lin.txt win.txt | head -5; fi
+	[ "$s" = "$(sha256sum <v.img)" ] || ko "LUKS $cipher : image modifiee"
+}
+luks aes-xts-plain64 512 4096 512
+luks aes-xts-plain64 256 512 512 -b size=1024
+luks aes-cbc-essiv:sha256 256 512 512
+luks aes-xts-plain64 512 4096 4096 -s size=4096
 fi
 if partie regles; then
 # disk cut off: the driver replays the journal in memory

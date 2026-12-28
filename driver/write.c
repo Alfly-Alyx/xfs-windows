@@ -738,6 +738,8 @@ write_volume(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 
 	if ((LONGLONG)off < 0)
 		return STATUS_INVALID_PARAMETER;
+	if (vcb->crypt)
+		return STATUS_MEDIA_WRITE_PROTECTED;
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 	if (!(vcb->flags & VCB_DISMOUNTED) && vcb->locker != file)
 		status = STATUS_ACCESS_DENIED;

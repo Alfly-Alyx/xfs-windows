@@ -29,6 +29,32 @@ forward(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	return IoCallDriver(((struct vcb *)dev->DeviceExtension)->target, irp);
 }
 
+/*
+ * A disk command, through an open of the volume. The program sees the decrypted volume: its size,
+ * and a disk that can't be written.
+ */
+static NTSTATUS
+disk_command(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
+{
+	PIO_STACK_LOCATION	sp = SP(irp);
+	struct vcb		*vcb = dev->DeviceExtension;
+	GET_LENGTH_INFORMATION	*length = irp->AssociatedIrp.SystemBuffer;
+
+	if (vcb->crypt)
+		switch (sp->Parameters.DeviceIoControl.IoControlCode) {
+		case IOCTL_DISK_GET_LENGTH_INFO:
+			if (!length || sp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*length))
+				return STATUS_BUFFER_TOO_SMALL;
+			length->Length.QuadPart = vcb->size;
+			irp->IoStatus.Information = sizeof(*length);
+			return STATUS_SUCCESS;
+		case IOCTL_DISK_IS_WRITABLE:
+		case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
+			return STATUS_MEDIA_WRITE_PROTECTED;
+		}
+	return forward(dev, irp, sent);
+}
+
 static NTSTATUS
 handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 {
@@ -53,7 +79,7 @@ handle(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		/* the disk commands, through an open of the volume */
 		if (is_volume && FCB(sp->FileObject) &&
 		    FCB(sp->FileObject)->kind == FCB_VOLUME)
-			return forward(dev, irp, sent);
+			return disk_command(dev, irp, sent);
 		return STATUS_INVALID_DEVICE_REQUEST;
 	case IRP_MJ_FLUSH_BUFFERS:	return fsd_flush(dev, irp, sent);
 	case IRP_MJ_SYSTEM_CONTROL:
@@ -255,6 +281,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	read_settings(registry);
 	InitializeListHead(&global.vcbs);
 	InitializeListHead(&global.closes);
+	InitializeListHead(&global.unlocked);
+	ExInitializeFastMutex(&global.unlocked_lock);
 	ExInitializeFastMutex(&global.closes_lock);
 	KeInitializeEvent(&global.wake, SynchronizationEvent, FALSE);
 	ExInitializeResourceLite(&global.lock);
@@ -299,6 +327,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	global.device->Flags &= ~DO_DEVICE_INITIALIZING;
 	IoRegisterShutdownNotification(global.device);
 	IoRegisterFileSystem(global.device);
+	luks_start();
 	automount_start();
 	trace("loaded", 0);
 	return STATUS_SUCCESS;

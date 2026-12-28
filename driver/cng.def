@@ -1,0 +1,11 @@
+; The cryptography of Windows, for LUKS volumes
+LIBRARY cng.sys
+EXPORTS
+BCryptOpenAlgorithmProvider
+BCryptCloseAlgorithmProvider
+BCryptGetProperty
+BCryptSetProperty
+BCryptGenerateSymmetricKey
+BCryptDestroyKey
+BCryptEncrypt
+BCryptDecrypt

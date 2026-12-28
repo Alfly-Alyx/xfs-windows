@@ -107,7 +107,9 @@ $g = New-Object Random 21; $b = New-Object byte[] 300000; $during = @{}; functio
 Write-Some a; "  au debranchement : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"
 $bitlocker = $false; Disk $name detach; Start-Sleep 1; Disk $name attach; Start-Sleep 3; if ("$((Get-BitLockerVolume V: -EA 0).LockStatus)" -eq 'Locked') { $bitlocker = $true; Check 'deverrouille' (Unlock bitlocker V) 0; $bitlocker = $false }
 "  au rebranchement : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"; Write-Some b
-Check 'dechiffre' (Wait-BitLocker 'FullyDecrypted') FullyDecrypted; Write-Some c
+# once decrypted, BitLocker does not list the volume any more: it only knows the first sector of the file systems of Windows
+foreach ($i in 1..150) { $s = "$((Get-BitLockerVolume V: -EA 0).VolumeStatus)"; if ($s -in '', 'FullyDecrypted') { break }; Start-Sleep 2 }
+Check 'dechiffrement fini' ($s -in '', 'FullyDecrypted') True; Write-Some c
 Disk $name detach; Start-Sleep 1; Disk $name attach; Start-Sleep 3
 Check 'le disque commence par XFS, sans BitLocker' ([Text.Encoding]::ASCII.GetString([Raw]::Sector("\\.\PhysicalDrive$(Number $name)", $MiB), 0, 4)) XFSB; Check 'monte tout seul' (Fs) XFS
 Check 'fichiers differents' (Different) 0; Check 'fichiers abimes' (Spoiled V:\plein) 0; Check "fichiers ecrits pendant le dechiffrement, abimes sur $($during.Count)" @($during.Keys | ? { try { (Sha $_) -ne $during[$_] } catch { $true } }).Count 0
@@ -161,8 +163,10 @@ New-BitLocker -used; "  $(Wait-BitLocker 'FullyEncrypted*')"; Format-Xfs; $bitlo
 $n = (Get-DiskImage C:\GRAND.vhdx).Number; $z = [Big]::Places("\\.\PhysicalDrive$n", (Get-Partition -DiskNumber $n | select -First 1).Offset)
 "  zones (position longueur) : $(@($z | % { "$($_[0]) $($_[1])" }) -join ' ; ')"
 function Extents($f) { @(fsutil file queryextents $f | % { if ($_ -match 'Clusters: 0x(\w+)\s+LCN: 0x(\w+)') { , @([Convert]::ToInt64($matches[2], 16), [Convert]::ToInt64($matches[1], 16)) } }) }
+function Room($when) { $r = [int]((Get-PSDrive C).Free / 1MB); "  place libre sur C: $when : $r Mio"; Check '  assez de place pour le disque virtuel' ($r -gt 500) True }
 function Holder($files, $c) { foreach ($k in $files.Keys) { foreach ($x in $files[$k]) { if ($c -ge $x[0] -and $c -lt $x[0] + $x[1]) { return $k } } } }
-New-Item -ItemType Directory V:\plein | Out-Null; $count = [Big]::Fill('V:\plein', 1500); "  $($count * 4) Mio ecrits ($([int]((Get-Date) - $begin).TotalSeconds) s)"
+Room 'avant'; New-Item -ItemType Directory V:\plein | Out-Null; $count = [Big]::Fill('V:\plein', 1000); "  $($count * 4) Mio ecrits ($([int]((Get-Date) - $begin).TotalSeconds) s)"
+Room 'apres'
 Check 'les trois copies donnent la meme zone' @($z[3..5] | % { "$_" } | select -Unique).Count 1
 Check 'ecriture permise : le driver a trouve toutes les zones dans le fichier reserve' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*'
 # a file moved right before each place, and another one that must not go into it
@@ -176,10 +180,12 @@ $both = 0
 foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
   Check "zone $($p[0]) : aucun fichier dedans" "$(foreach ($c in $first..$last) { Holder $all $c })" ''
   # the structures of XFS can have the place of a file
-  $a = Holder $all ($first - 1); $b = Holder $all ($last + 1); "  juste avant [$a], juste apres [$b]"; if ($a -and $b) { $both++ } }
-Check 'zones entre deux fichiers : au moins deux' ($both -ge 2) True
+  $a = Holder $all ($first - 1); $b = Holder $all ($last + 1); "  juste avant [$a], juste apres [$b]"; if ($a -or $b) { $both++ } }
+# the other side has the reserved file, or one of the files of BitLocker, which are not in this list
+Check 'zones avec un fichier contre elles : au moins trois' ($both -ge 3) True
 Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0; Check 'fichiers du bord abimes' @($edge.Keys | ? { (Sha $_) -ne $edge[$_] -or (Sha "$_.non") -ne $edge[$_] -or (Sha "$_.apres") -ne $edge[$_] }).Count 0
-Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $u = Lock V; $bitlocker = $false
+Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; Room 'a la fin'; $u = Lock V; $bitlocker = $false
+Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $begin; Level = 1, 2, 3 } -EA 0 | ? { $_.ProviderName -match 'disk|vhd|ntfs|volsnap|xfs' } | select -First 8 | % { "  evenement $($_.ProviderName) $($_.Id) $("$($_.Message)" -replace '\s+', ' ')" }
 "select vdisk file=C:\GRAND.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item C:\GRAND.vhdx
 }
 

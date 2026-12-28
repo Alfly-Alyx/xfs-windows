@@ -21,9 +21,37 @@ typedef struct {
 
 /*
  * Can a repair write to this volume? ERROR_WRITE_PROTECT: no, BitLocker keeps parts of it
- * that XFS does not know. Without data.
+ * that XFS does not know. ERROR_FILE_ENCRYPTED: no, LUKS volumes are read-only. Without data.
  */
 #define FSCTL_XFSWIN_CAN_REPAIR	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF59, METHOD_BUFFERED, \
+					 FILE_ANY_ACCESS)
+
+/*
+ * The key of a LUKS volume, on a handle of \\?\GLOBALROOT\Xfs opened for reading and writing by an
+ * administrator. The next mount of this volume uses it, if there is XFS inside: the program
+ * dismounts the volume, then opens it again. The key is forgotten with this handle if it was
+ * not used, and otherwise when the volume is dismounted. A volume that is not mounted by XFS
+ * for Windows stays as it was.
+ */
+#define FSCTL_XFSWIN_UNLOCK	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5A, METHOD_BUFFERED, \
+					 FILE_READ_DATA | FILE_WRITE_DATA)
+
+typedef struct {
+	ULONG		Size;		/* sizeof(XFSWIN_UNLOCK) */
+	ULONG		Mode;		/* AES: 1 XTS, 2 CBC */
+	ULONG		KeyLength, IvKeyLength;
+	ULONG		Sector;		/* 512 to 4096 */
+	ULONG		Narrow;		/* 1: "plain", sector numbers of 32 bits */
+	ULONGLONG	Volume;		/* handle of the volume, opened for reading */
+	ULONGLONG	Offset, Length;	/* encrypted data in the volume, in bytes */
+	ULONGLONG	First;		/* number of its first sector of 512 bytes */
+	CHAR		Uuid[40];	/* as in the header: the volume must be the same */
+	UCHAR		Key[32];
+	UCHAR		IvKey[32];
+} XFSWIN_UNLOCK;
+
+/* Is this volume XFS inside LUKS, unlocked? Success: yes. Without data. */
+#define FSCTL_XFSWIN_IS_LUKS	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5B, METHOD_BUFFERED, \
 					 FILE_ANY_ACCESS)
 
 #endif

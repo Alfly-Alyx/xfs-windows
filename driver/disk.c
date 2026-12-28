@@ -167,14 +167,35 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 NTSTATUS
 vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
-	FOR_VOLUME(disk_read(vcb->target, sector, buf, len, off));
+	FOR_VOLUME(vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
+			disk_read(vcb->target, sector, buf, len, off));
+}
+
+/* An encrypted volume is only read. */
+static NTSTATUS
+crypt_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
+	  ULONG_PTR *done)
+{
+	NTSTATUS	status;
+	PUCHAR		to;
+
+	if (major != IRP_MJ_READ)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	to = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority | MdlMappingNoExecute);
+	if (!to)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	status = luks_read(vcb->crypt, vcb->target, vcb->sector, to + skip, len, off);
+	if (done)
+		*done = NT_SUCCESS(status) ? len : 0;
+	return status;
 }
 
 NTSTATUS
 vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
 	ULONG_PTR *done)
 {
-	FOR_VOLUME(disk_mdl(vcb->target, major, mdl, skip, len, off, done));
+	FOR_VOLUME(vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
+			disk_mdl(vcb->target, major, mdl, skip, len, off, done));
 }
 
 NTSTATUS
@@ -186,7 +207,8 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG 
 NTSTATUS
 vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 {
-	FOR_VOLUME(disk_write(vcb->target, buf, len, off));
+	FOR_VOLUME(vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+			disk_write(vcb->target, buf, len, off));
 }
 
 NTSTATUS

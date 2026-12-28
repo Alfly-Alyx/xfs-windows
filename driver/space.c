@@ -445,9 +445,6 @@ move_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG disk, ULONGLONG len)
 	return status;
 }
 
-/* Kernel variable: without dllimport, the address would never be filled in. */
-extern POBJECT_TYPE	*__imp_IoFileObjectType;
-
 static NTSTATUS
 move_file(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {

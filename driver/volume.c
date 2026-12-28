@@ -202,6 +202,7 @@ free_vcb(struct vcb *vcb)
 	if (vcb->spare_vpb)
 		ExFreePoolWithTag(vcb->spare_vpb, ' bpV');
 	ExDeleteResourceLite(&vcb->lock);
+	luks_free(vcb->crypt);
 	ObDereferenceObject(vcb->target);
 	IoDeleteDevice(vcb->device);
 }
@@ -290,7 +291,7 @@ can_write(struct vcb *vcb, const UCHAR *super)
 	ULONG	sector = super[102] << 8 | super[103];
 	NTSTATUS status;
 
-	if (global.read_only || block < vcb->sector || sector < vcb->sector)
+	if (vcb->crypt || global.read_only || block < vcb->sector || sector < vcb->sector)
 		return FALSE;
 	/* like FAT: another error does not mean that the disk is protected */
 	status = vol_ioctl(vcb, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0);
@@ -313,6 +314,7 @@ can_vanish(struct vcb *vcb)
 
 struct disk_part {
 	PDEVICE_OBJECT	dev;
+	struct crypt	*crypt;
 	ULONG		sector;
 };
 
@@ -321,14 +323,16 @@ read_part(void *ctx, void *buf, uint32_t len, uint64_t off)
 {
 	struct disk_part	*p = ctx;
 
-	return !NT_SUCCESS(disk_read(p->dev, p->sector, buf, len, off));
+	return !NT_SUCCESS(p->crypt ? luks_read(p->crypt, p->dev, p->sector, buf, len, off) :
+			   disk_read(p->dev, p->sector, buf, len, off));
 }
 
 /* Only an old XFS superblock is left: this disk belongs to something else. */
 static BOOLEAN
-is_replaced(PDEVICE_OBJECT target, ULONG sector, ULONGLONG size, BOOLEAN suspect)
+is_replaced(PDEVICE_OBJECT target, struct crypt *crypt, ULONG sector, ULONGLONG size,
+	    BOOLEAN suspect)
 {
-	struct disk_part	part = { target, sector };
+	struct disk_part	part = { target, crypt, sector };
 	PUCHAR			buf = ExAllocatePoolWithTag(NonPagedPoolNx, OTHER_SIZE, TAG_FSD);
 	const char		*name = NULL;
 
@@ -351,6 +355,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	DISK_GEOMETRY		geometry;
 	struct mount_job	job;
 	PDEVICE_OBJECT		device;
+	struct crypt		*crypt = NULL;
 	struct vcb		*vcb;
 	PUCHAR			super;
 	NTSTATUS		status;
@@ -373,13 +378,21 @@ mount_volume(PIO_STACK_LOCATION sp)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	status = disk_read(target, geometry.BytesPerSector, super,
 			   geometry.BytesPerSector, 0);
+	if (NT_SUCCESS(status))
+		crypt = luks_claim(vpb->RealDevice, super);
+	if (crypt) {
+		length.Length.QuadPart = min(length.Length.QuadPart, (LONGLONG)luks_length(crypt));
+		status = luks_read(crypt, target, geometry.BytesPerSector, super,
+				   geometry.BytesPerSector, 0);
+	}
 	if (NT_SUCCESS(status) && (RtlCompareMemory(super, "XFSB", 4) != 4 ||
-	    is_replaced(target, geometry.BytesPerSector, length.Length.QuadPart, FALSE)))
+	    is_replaced(target, crypt, geometry.BytesPerSector, length.Length.QuadPart, FALSE)))
 		status = STATUS_UNRECOGNIZED_VOLUME;
 	if (NT_SUCCESS(status))
 		status = IoCreateDevice(global.driver, sizeof(*vcb), NULL,
 				FILE_DEVICE_DISK_FILE_SYSTEM, 0, FALSE, &device);
 	if (!NT_SUCCESS(status)) {
+		luks_free(crypt);
 		ExFreePoolWithTag(super, TAG_FSD);
 		return status;
 	}
@@ -391,6 +404,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->device = device;
 	vcb->target = target;
 	ObReferenceObject(target);
+	vcb->crypt = crypt;
 	vcb->vpb = vpb;
 	vcb->sector = geometry.BytesPerSector;
 	vcb->size = length.Length.QuadPart;
@@ -404,7 +418,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->exposed = vcb->writable && !find_areas(vcb);
 	if (can_vanish(vcb))
 		vcb->flags |= VCB_HOTPLUG;
-	vcb->has_trim = disk_has_trim(target);
+	vcb->has_trim = !crypt && disk_has_trim(target);
 	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
 	status = init_fcb(&vcb->volume, vcb, FCB_VOLUME);
@@ -423,7 +437,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 		job.error = 0;
 		status = core_run(do_mount, &job);
 	}
-	if (NT_SUCCESS(status) && job.error && is_replaced(target, vcb->sector, vcb->size, TRUE))
+	if (NT_SUCCESS(status) && job.error && is_replaced(target, crypt, vcb->sector, vcb->size, TRUE))
 		status = STATUS_UNRECOGNIZED_VOLUME;
 	if (!NT_SUCCESS(status)) {
 		free_vcb(vcb);
@@ -518,6 +532,7 @@ dismount(struct vcb *vcb)
 	purge(vcb);
 	/* before a new mount reads the disk */
 	close_core(vcb);
+	luks_erase(vcb->crypt);
 }
 
 /* global.lock exclusive. */
@@ -565,7 +580,7 @@ try_delete_vcb(struct vcb *vcb, LONG busy)
 }
 
 /* End of an operation without a file, which had increased vcb->opens under vcb->lock. */
-static void
+void
 release_vcb(struct vcb *vcb)
 {
 	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
@@ -878,7 +893,10 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
 		return persistent_state(vcb, irp, sp);
 	case FSCTL_XFSWIN_CAN_REPAIR:
-		return vcb->exposed ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
+		return vcb->crypt ? STATUS_FILE_ENCRYPTED :
+		       vcb->exposed ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
+	case FSCTL_XFSWIN_IS_LUKS:
+		return vcb->crypt ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_REQUEST;
 	case FSCTL_SET_REPARSE_POINT:
 		return change_reparse(vcb, irp, sp, TRUE);
 	case FSCTL_DELETE_REPARSE_POINT:
@@ -959,7 +977,8 @@ fsd_fsctl(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case IRP_MN_KERNEL_CALL:
 		return dev != global.device ?
 				user_fsctl(dev->DeviceExtension, irp, sp) :
-				STATUS_INVALID_DEVICE_REQUEST;
+		       sp->Parameters.FileSystemControl.FsControlCode == FSCTL_XFSWIN_UNLOCK ?
+				luks_unlock(irp, sp) : STATUS_INVALID_DEVICE_REQUEST;
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;
 	}

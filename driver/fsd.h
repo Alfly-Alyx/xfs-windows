@@ -108,6 +108,7 @@ struct ccb {
 };
 
 struct dirindex;
+struct crypt;
 
 #define VCB_LOCKED	1	/* FSCTL_LOCK_VOLUME */
 #define VCB_DISMOUNTED	2
@@ -144,6 +145,7 @@ struct vcb {				/* extension of the volume device */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
+	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
 	struct dirindex	*indexes;		/* under the core lock */
 };
 
@@ -156,6 +158,8 @@ struct global {
 	FAST_IO_DISPATCH fast_io;
 	PVOID		pnp;
 	LIST_ENTRY	vcbs;			/* under global.lock */
+	LIST_ENTRY	unlocked;		/* LUKS keys that wait for a mount */
+	FAST_MUTEX	unlocked_lock;
 	LIST_ENTRY	closes;
 	FAST_MUTEX	closes_lock;
 	KEVENT		wake;
@@ -169,6 +173,9 @@ extern struct global global;
 #define SP(irp)		IoGetCurrentIrpStackLocation(irp)
 #define ROUND_UP(x, unit)	(((ULONGLONG)(x) + (unit) - 1) & ~((ULONGLONG)(unit) - 1))
 
+/* Kernel variable: without dllimport, the address would never be filled in. */
+extern POBJECT_TYPE	*__imp_IoFileObjectType;
+
 PVOID	fsd_alloc(SIZE_T size);			/* paged, zeroed */
 void	fsd_free(PVOID p);
 
@@ -179,6 +186,17 @@ NTSTATUS core_status(int error);
 /* bitlocker.c */
 BOOLEAN	find_areas(struct vcb *vcb);
 BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
+
+/* luks.c */
+struct crypt *luks_claim(PDEVICE_OBJECT device, const UCHAR *first);
+NTSTATUS luks_read(struct crypt *c, PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len,
+		   ULONGLONG off);
+ULONGLONG luks_length(const struct crypt *c);
+void	luks_erase(struct crypt *c);
+void	luks_free(struct crypt *c);
+void	luks_forget(PFILE_OBJECT owner);
+NTSTATUS luks_unlock(PIRP irp, PIO_STACK_LOCATION sp);
+void	luks_start(void);
 
 /* disk.c */
 void		log_damaged(struct vcb *vcb);
@@ -293,6 +311,7 @@ struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 NTSTATUS check_volume(struct vcb *vcb);
 void	dismount(struct vcb *vcb);		/* vcb->lock exclusive */
 void	try_delete_vcb(struct vcb *vcb, LONG busy);
+void	release_vcb(struct vcb *vcb);
 void	delete_unused_vcbs(void);
 void	unlock_volume(struct vcb *vcb);
 void	finish_close(struct ccb *ccb);		/* create.c, vcb->lock exclusive */
