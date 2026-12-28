@@ -108,11 +108,19 @@ foreach ($x in 'tout le volume', 'espace utilise seulement') {
   Check 'rien n''est ecrit' ([Raw]::Look($raw, $part.Offset, $size)[0] -eq $sum) True
   $places = [Raw]::Places($raw, $part.Offset)
   Volume "BitLocker, $x" bitlocker partition
-  Check 'BitLocker n''a pas deplace ses zones' ([Raw]::Places($raw, $part.Offset)) $places
-  Check 'BitLocker n''a pas cree de fichiers' "$(& { Unlock bitlocker V | Out-Null; @(cmd /c 'dir /a /s /b V:\ 2>nul' | ? { $_ -match 'FVE2' }).Count })" 0
+  # it can move them into files of its own: the driver must find them there, and still write
+  "  zones : $places puis $([Raw]::Places($raw, $part.Offset))"; Check 'ecriture permise' "$(& { Unlock bitlocker V | Out-Null; fsutil fsinfo volumeinfo V: })" '*Is ReadWrite*'
   Check 'zones reservees' "$(& { Unlock bitlocker V | Out-Null; $f = Get-Item V:\.bitlocker-reserved -Force; "$($f.Length) $($f.Attributes)" })" '* ReadOnly, Hidden, System'
   Remove-Item V:\.bitlocker-reserved -Force -EA 0; Check 'et protegees' (Test-Path V:\.bitlocker-reserved) True
   manage-bde -status V: | select -Last 12; Disk $name detach; $bitlocker = $false }
+
+Title 'le meme disque formate plusieurs fois : XFS, NTFS, FAT32'
+"create vdisk file=$Files\TOUR.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+foreach ($turn in 1..4) { foreach ($fs in 'XFS', 'NTFS', 'FAT32') {
+  if ($fs -eq 'XFS') { $o = & $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' TOUR 4096 1 2>&1 } else { $o = cmd /c "format V: /FS:$fs /Q /Y /X /V:TOUR 2>&1" }
+  $r = $LASTEXITCODE; Start-Sleep 1; $b = New-Object byte[] 5000000; (New-Object Random $turn).NextBytes($b); try { [IO.File]::WriteAllBytes('V:\essai', $b) } catch { "  $_" }
+  Check "tour $turn" "$r $((New-Object IO.DriveInfo V).DriveFormat) $((Get-Item V:\essai -EA 0).Length)" "0 $fs 5000000"; if ($r) { "  $o" } } }
+Disk TOUR detach
 
 Title 'peripheriques gardes en memoire apres le demontage'
 # mounts and dismounts several times; returns the number of devices that stay

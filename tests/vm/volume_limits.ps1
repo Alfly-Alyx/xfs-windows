@@ -51,13 +51,14 @@ function Different { $n = 0; foreach ($k in $list) { $h = (Get-FileHash "V:\copi
     $now = (Get-FileHash "C:\Windows\System32\drivers$($k.Path)" -EA 0).Hash; if ($n -lt 10) { [Console]::WriteLine("  $($k.Path) : au debut $($k.Hash), maintenant $now, copie $h") }; if (!$now -or $h -ne $now) { $n++ } }; $n }
 function Fs { "$((New-Object IO.DriveInfo 'V').DriveFormat)" }
 
-if (!$Unplug) {
-Title 'BitLocker To Go : volume FAT32 chiffre, puis formate en XFS'
 # full volume of numbered files: a part of BitLocker used by XFS would show as a damaged file
 function Pack($dir) { New-Item -ItemType Directory $dir -Force | Out-Null; $script:sums = @{}; $g = New-Object Random 11; $b = New-Object byte[] 1MB
   foreach ($i in 0..2000) { $g.NextBytes($b); try { $f = [IO.File]::Create("$dir\$i"); $f.Write($b, 0, $b.Length); $f.Flush($true); $f.Close() } catch { try { $f.Close() } catch {}; Remove-Item "$dir\$i" -EA 0; break }
     $script:sums[$i] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) }; "$($script:sums.Count)" }
 function Spoiled($dir) { @($script:sums.Keys | ? { try { (Sha "$dir\$_") -ne $script:sums[$_] } catch { $true } }).Count }
+
+if (!$Unplug) {
+Title 'BitLocker To Go : volume FAT32 chiffre, puis formate en XFS'
 foreach ($used in $true, $false) {
   $name = "TOGO$([int]$used)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary offset=1024', 'format fs=fat32 quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
   # as for a USB key: Windows 7 and older can read the start of the disk. Enable-BitLocker has no such choice
@@ -85,15 +86,33 @@ Check 'toujours en XFS' (Fs) XFS; Check 'fichiers differents' (Different) 0; Che
 Disk DEJA detach
 
 foreach ($used in $false, $true) {
-$name = "OFF$([int]$used)"; Title "formatage pendant le chiffrement, puis desactivation refusee ; espace utilise seulement : $used"
+$name = "OFF$([int]$used)"; Title "formatage pendant le chiffrement, volume plein, puis BitLocker desactive ; espace utilise seulement : $used"
 New-Disk $name 700 V; New-BitLocker -used:$used; "  au formatage : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"
 Format-Xfs; Fill; Check 'chiffre' (Wait-BitLocker 'FullyEncrypted*') 'FullyEncrypted*'; Check 'fichiers differents' (Different) 0
-$bitlocker = $true; Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers differents' (Different) 0; $bitlocker = $false
-# Windows cannot decrypt XFS: it must refuse at once, and change nothing
-"  manage-bde -off : $(manage-bde -off V: 2>&1)"; Start-Sleep 5
-Check 'BitLocker reste actif' "$((Get-BitLockerVolume V:).VolumeStatus)" 'FullyEncrypted*'; Check 'fichiers differents' (Different) 0
-$bitlocker = $true; Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers differents' (Different) 0
-Check 'ecriture' "$(Set-Content V:\apres bonjour; Get-Content V:\apres)" bonjour; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $bitlocker = $false
+"  fichiers de 1 Mio, volume plein : $(Pack V:\plein)"; $raw = "\\.\PhysicalDrive$(Number $name)"; $bitlocker = $true
+foreach ($i in 1..5) { Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes' (Spoiled V:\plein) 0
+  "  zones : $([Raw]::Places($raw, $MiB))"; Check 'ecriture permise' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*' }
+$home2 = 'V:\System Volume Information'; $own = @(Get-ChildItem -LiteralPath $home2 -Force -Filter 'FVE2.*' -EA 0); "  fichiers de BitLocker : $(@($own | % { "$($_.Name) $($_.Length)" }) -join ' ; ')"
+foreach ($k in $own | ? Length | select -First 3) {
+  $h = (fsutil file queryextents $k.FullName) -join ' '
+  [IO.File]::SetAttributes($k.FullName, 'Normal'); foreach ($do in { [IO.File]::Delete($k.FullName) }, { [IO.File]::Move($k.FullName, 'V:\pris') }, { [IO.File]::Open($k.FullName, 'Open', 'Write').Close() }, { [IO.File]::Open($k.FullName, 'Create').Close() }) { try { & $do } catch {} }
+  Check "$($k.Name) : ni supprime, ni deplace, ni modifie" "$(Test-Path V:\pris) $((Get-Item -LiteralPath $k.FullName -Force).Length)" "False $($k.Length)"
+  Check '  meme place' (((fsutil file queryextents $k.FullName) -join ' ') -eq $h) True }
+$r = Remove-Item V:\plein\*7, V:\plein\*3 -EA 0; foreach ($i in @($sums.Keys)) { if ("$i" -match '[37]$') { $sums.Remove($i) } }
+Check 'defragmentation' (Defrag V: /D) '0, *'; Check 'reparation' (Uxfs $uxfs V: f) '*ChkdskEx 1 etat 0 *'
+Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'ecriture permise' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*'; Check 'fichiers abimes' (Spoiled V:\plein) 0
+"  manage-bde -off : $(manage-bde -off V: 2>&1)"
+# files written while Windows decrypts, and the disk taken away in the middle
+$g = New-Object Random 21; $b = New-Object byte[] 300000; $during = @{}; function Write-Some($t) { foreach ($i in 1..60) { $g.NextBytes($b); $f = [IO.File]::Create("V:\pendant$t$i"); $f.Write($b, 0, $b.Length); $f.Flush($true); $f.Close(); $during["V:\pendant$t$i"] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) } }
+Write-Some a; "  au debranchement : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"
+$bitlocker = $false; Disk $name detach; Start-Sleep 1; Disk $name attach; Start-Sleep 3; if ("$((Get-BitLockerVolume V: -EA 0).LockStatus)" -eq 'Locked') { $bitlocker = $true; Check 'deverrouille' (Unlock bitlocker V) 0; $bitlocker = $false }
+"  au rebranchement : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"; Write-Some b
+Check 'dechiffre' (Wait-BitLocker 'FullyDecrypted') FullyDecrypted; Write-Some c
+Disk $name detach; Start-Sleep 1; Disk $name attach; Start-Sleep 3
+Check 'le disque commence par XFS, sans BitLocker' ([Text.Encoding]::ASCII.GetString([Raw]::Sector("\\.\PhysicalDrive$(Number $name)", $MiB), 0, 4)) XFSB; Check 'monte tout seul' (Fs) XFS
+Check 'fichiers differents' (Different) 0; Check 'fichiers abimes' (Spoiled V:\plein) 0; Check "fichiers ecrits pendant le dechiffrement, abimes sur $($during.Count)" @($during.Keys | ? { try { (Sha $_) -ne $during[$_] } catch { $true } }).Count 0
+Check 'ecriture' "$(Set-Content V:\apres bonjour; Get-Content V:\apres)" bonjour; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'
+"  fichiers restants de BitLocker : $(@(Get-ChildItem -LiteralPath $home2 -Force -EA 0).Name -join ' ; ')"
 Disk $name detach }
 
 Title 'XFS sans zones reservees dans BitLocker (copie d''une image de Linux)'

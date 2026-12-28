@@ -598,6 +598,8 @@ void drop_vpb(PVPB vpb)
 
 /* --- Calls to the driver --- */
 
+KPROCESSOR_MODE	requestor = UserMode;	/* BitLocker works in the kernel */
+
 PIRP new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file)
 {
 	LONG			f = fail_in;
@@ -611,7 +613,7 @@ PIRP new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file)
 	sp->MajorFunction = major;
 	sp->MinorFunction = minor;
 	sp->FileObject = file;
-	irp->RequestorMode = UserMode;
+	irp->RequestorMode = requestor;
 	irp->Tail.Overlay.OriginalFileObject = file;
 	return irp;
 }

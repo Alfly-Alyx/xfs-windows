@@ -600,6 +600,10 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 	status = join(dir->Buffer, above, full, chars, &path);
 	if (!NT_SUCCESS(status))
 		goto out;
+	if (is_bitlocker_file(&name->path) || is_bitlocker_file(&path)) {
+		status = STATUS_ACCESS_DENIED;
+		goto out;
+	}
 	if (rename && fcb->kind == FCB_DIR) {
 		if (open_below(vcb, &name->path)) {
 			status = STATUS_ACCESS_DENIED;

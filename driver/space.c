@@ -470,6 +470,9 @@ move_file(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	fcb = FCB(file);
 	if (file->Vpb != vcb->vpb || !fcb || fcb->vcb != vcb || fcb->kind != FCB_FILE)
 		status = STATUS_INVALID_PARAMETER;
+	else if (fcb->pinned || (irp->RequestorMode == UserMode && CCB(file) && CCB(file)->name &&
+				 is_bitlocker_file(&CCB(file)->name->path)))
+		status = STATUS_ACCESS_DENIED;
 	else
 		status = load_map(fcb);
 	if (NT_SUCCESS(status))

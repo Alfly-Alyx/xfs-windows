@@ -115,8 +115,9 @@ nothing is mounted, checked or written there. LUKS partitions are ignored.
   written: they are reserved in the file `.bitlocker-reserved`, which can't be changed or deleted.
   A volume formatted there by a tool that does not do this, such as `mkfs.xfs` on Linux, is
   read-only: XFS could lose files in these places. Copy its files, then format it again.
-  Windows can't turn BitLocker off on an XFS volume: it refuses and changes nothing. Copy the
-  files, then format the volume again without BitLocker.
+  BitLocker can also move them into its own files, `FVE2.*` in `System Volume Information`: only
+  Windows can change those. Windows can turn BitLocker off: the files stay, and the volume becomes
+  an ordinary XFS volume.
 
 ## Links
 

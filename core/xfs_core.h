@@ -202,8 +202,9 @@ struct xc_range {
 unsigned int xc_freed(struct xc_vol *vol, struct xc_range *list);
 
 /*
- * 1 if all these parts of the volume belong to the protected file made for them by the format
- * (win/volformat/reserve.c): XFS will never write there.
+ * 1 if each of these parts of the volume belongs to the protected file made for them by the
+ * format (win/volformat/reserve.c), or to a file of BitLocker itself ("FVE2.*" in "System Volume
+ * Information"): XFS will never write there.
  */
 int xc_reserved(struct xc_vol *vol, const struct xc_range *list, unsigned int nr);
 

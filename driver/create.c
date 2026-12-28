@@ -391,7 +391,7 @@ new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
 /* Is what this open asks for allowed? */
 static NTSTATUS
 check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG options,
-	   ULONG disposition, ACCESS_MASK access, BOOLEAN must_be_dir)
+	   ULONG disposition, ACCESS_MASK access, BOOLEAN must_be_dir, BOOLEAN by_user)
 {
 	BOOLEAN		writable = fcb->vcb->writable;
 	BOOLEAN		replace = disposition != FILE_OPEN && disposition != FILE_OPEN_IF &&
@@ -407,6 +407,10 @@ check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG
 		return STATUS_SUCCESS;
 	if (disposition == FILE_CREATE)
 		return STATUS_OBJECT_NAME_COLLISION;
+	if (by_user && is_bitlocker_file(&name->path) &&
+	    (replace || (options & FILE_DELETE_ON_CLOSE) ||
+	     (access & (is_dir ? DELETE : WRITE_ACCESS))))
+		return STATUS_ACCESS_DENIED;
 	if (is_dir && (options & FILE_NON_DIRECTORY_FILE))
 		return STATUS_FILE_IS_A_DIRECTORY;
 	if (!is_dir && ((options & FILE_DIRECTORY_FILE) || must_be_dir))
@@ -530,7 +534,8 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 	if (ccb)
 		ccb->name = get_name(fcb, job);
 	status = ccb && ccb->name ? check_open(fcb, ccb->name, job, options, disposition,
-					       access, must_be_dir) :
+					       access, must_be_dir,
+					       irp->RequestorMode == UserMode) :
 			STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status) && fcb->kind == FCB_FILE && !fcb->mapped &&
 	    (replace || (access & (FILE_READ_DATA | FILE_EXECUTE | FILE_WRITE_DATA |

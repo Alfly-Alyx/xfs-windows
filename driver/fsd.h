@@ -94,6 +94,7 @@ struct fcb {
 	BOOLEAN			trimmed;	/* no block after the end */
 	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
+	BOOLEAN			pinned;		/* BitLocker keeps something there: don't move it */
 };
 
 struct ccb {
@@ -137,6 +138,7 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		dirty;			/* changes to be journaled */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
+	LONG		announced;		/* Windows knows that it is mounted */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
 	PVOID		super;			/* first sector, for verification */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
@@ -176,6 +178,7 @@ NTSTATUS core_status(int error);
 
 /* bitlocker.c */
 BOOLEAN	find_areas(struct vcb *vcb);
+BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
 
 /* disk.c */
 void		log_damaged(struct vcb *vcb);

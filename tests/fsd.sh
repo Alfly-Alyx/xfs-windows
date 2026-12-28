@@ -136,6 +136,16 @@ cp v.img zones.img
 { for i in {1..12}; do echo "write f$i 0 25000000 $i n"; done; echo commit; echo remount; echo "hash f1"; } >ops
 zones; r=$code; n=$(grep -ac "BitLocker, read-only" win.log); mount -o loop v.img mnt; u=$(du -sm mnt | cut -f1); umount mnt
 [ "$n" = 0 ] && ! grep -aq "ecriture dans une zone" win.log && [ "$u" -gt 200 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "BitLocker, zones reservees : $u Mio ecrits, zones intactes" || ko "BitLocker, zones reservees (code $r, $u Mio)"
+# BitLocker moves its places into files of its own: only Windows can change them, and they count as reserved
+S=System~Volume~Information P=$S/FVE2.{e40ad34d}.1
+{ printf '%s\n' "mkdir $S" "create autre" kernel "write $P 0 65536 1 t" "pin $P"
+	for i in 1 2; do printf '%s\n' user; printf 'refuse %s\n' "write $P 0 100 1 n" "append $P 65536 10 1" "truncate $P 10" "replace $P 10 1" "rm $P 0" "rm $P 1" "rm $P 2" \
+		"mv $P k" "mv autre $P" "link $P k" "attr $P 6" "move $P" "mv $S k" "rm $S 0"; printf '%s\n' "hash $P" "write $S/autre$i 0 100 1 n" remount; done; } >ops
+cp zones.img v.img; zones; [ $code = 0 ] && ! grep -aq "BitLocker, read-only" win.log && ok "BitLocker, ses fichiers proteges" || ko "BitLocker, ses fichiers proteges (code $code)"
+mount -o loop v.img mnt; at=$(filefrag -b512 -v "mnt/${P//\~/ }" | awk '$1 == "0:" { print $4 * 512; exit }'); umount mnt; Z0=$Z; Z="$at ${Z#* }"
+echo "write apres 0 100 1 n" >ops; zones; [ $code = 0 ] && ! grep -aq "BitLocker, read-only" win.log && ok "BitLocker, zone deplacee a $at : ecriture permise" || ko "BitLocker, zone deplacee (code $code)"
+mount -o loop v.img mnt; rm "mnt/${P//\~/ }"; echo A >mnt/A; umount mnt; printf 'refuse %s\n' "create n" >ops
+zones; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && ok "BitLocker, zone deplacee puis fichier perdu : lecture seule" || ko "BitLocker, fichier perdu (code $code)"; Z=$Z0
 printf 'refuse %s\n' "create n" "write A 0 100 1 n" "rm A 0" >ops
 for n in absentes decalees modifiable; do
 	cp sain.img v.img

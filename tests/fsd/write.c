@@ -363,6 +363,8 @@ out:
 	return s;
 }
 
+static void spaces(char *name);
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -376,6 +378,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 
 		*a2 = *b2 = 0;
 		sscanf(text, "%*s %19s %4999s %4999s", op2, a2, b2);
+		spaces(a2);
+		spaces(b2);
 		s = one(op2, a2, b2, text + 7);
 		return s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE || s == STATUS_MEDIA_WRITE_PROTECTED ? STATUS_SUCCESS :
 		       NT_SUCCESS(s) ? STATUS_UNSUCCESSFUL : s;
@@ -487,6 +491,17 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		}
 	} else if (!strcmp(op, "move")) {
 		s = move_some(a);
+	} else if (!strcmp(op, "kernel") || !strcmp(op, "user")) {	/* who asks from now on */
+		requestor = *op == 'k' ? KernelMode : UserMode;
+		s = STATUS_SUCCESS;
+	} else if (!strcmp(op, "pin")) {		/* as BitLocker does for its files */
+		MARK_HANDLE_INFO	mark = { .HandleInfo = MARK_HANDLE_PROTECT_CLUSTERS };
+
+		s = open_as(&o, a, access, FILE_OPEN, 0);
+		if (NT_SUCCESS(s)) {
+			s = fsctl(&o, FSCTL_MARK_HANDLE, &mark, sizeof(mark), NULL);
+			close(&o);
+		}
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */
@@ -546,6 +561,13 @@ static LONGLONG size_of(const char *path)
 	return info.EndOfFile.QuadPart;
 }
 
+/* the only name with spaces: written "System~Volume~Information" */
+static void spaces(char *name)
+{
+	if (!strncmp(name, "System~Volume~Information", 25))
+		name[6] = name[13] = ' ';
+}
+
 void write_test(const char *ops)
 {
 	static char	op[20], a[5000], b[5000];
@@ -558,6 +580,8 @@ void write_test(const char *ops)
 		line++;
 		*a = *b = 0;
 		sscanf(text, "%19s %4999s %4999s", op, a, b);
+		spaces(a);
+		spaces(b);
 		busy_close = !rnd(5);
 		s = one(op, a, b, text);
 		busy_close = FALSE;

@@ -233,19 +233,45 @@ holds(
 	return off >= end;
 }
 
+#define MAX_PARTS	32
+
+struct parts {
+	uint64_t	ino[MAX_PARTS];
+	unsigned int	nr;
+};
+
+static int
+add_part(
+	void		*ctx,
+	const char	*name,
+	unsigned int	len,
+	uint64_t	ino,
+	uint64_t	pos)
+{
+	struct parts	*p = ctx;
+
+	if (len > 5 && !memcmp(name, "FVE2.", 5)) {
+		if (p->nr == MAX_PARTS)
+			return 0;
+		p->ino[p->nr++] = ino;
+	}
+	return 1;
+}
+
 static NOINLINE int
 do_reserved(
-	struct xc_inode		*xip,
+	struct xc_inode		**files,
+	unsigned int		count,
 	const struct xc_range	*list,
 	unsigned int		nr)
 {
-	struct xfs_inode	*ip = XI(xip);
+	unsigned int		i;
 	int			known = 1;
 
-	if (!S_ISREG(VFS_I(ip)->i_mode) || !(ip->i_diflags & XFS_DIFLAG_IMMUTABLE))
-		return 0;
 	for (; nr && known == 1; nr--, list++)
-		known = holds(ip, list->off, list->off + list->len);
+		for (i = 0, known = 0; i < count && !known; i++)
+			if (S_ISREG(VFS_I(XI(files[i]))->i_mode))
+				known = holds(XI(files[i]), list->off, list->off + list->len);
 	return known;
 }
 
@@ -255,23 +281,40 @@ xc_reserved(
 	const struct xc_range	*list,
 	unsigned int		nr)
 {
-	static const char	name[] = ".bitlocker-reserved";
+	static const char	name[] = ".bitlocker-reserved", home[] = "System Volume Information";
 	struct xc_info		info;
-	struct xc_inode		*dir, *ip;
-	uint64_t		ino;
-	int			error;
+	struct xc_stat		st;
+	struct xc_inode		*root, *dir, *files[MAX_PARTS + 1];
+	struct parts		parts = { .nr = 0 };
+	unsigned int		count = 0, i;
+	uint64_t		ino, pos = 0;
+	int			error, eof = 0;
 
 	xc_get_info(vol, &info);
-	error = xc_iget(vol, info.root_ino, &dir);
+	error = xc_iget(vol, info.root_ino, &root);
 	if (error)
 		return error;
-	error = xc_lookup(dir, name, sizeof(name) - 1, &ino);
-	xc_iput(dir);
+	/* the file made by the format counts only if nobody can change it */
+	if (!xc_lookup(root, name, sizeof(name) - 1, &ino) && !xc_iget(vol, ino, &files[0])) {
+		xc_getattr(files[0], &st);
+		if (st.fixed)
+			count = 1;
+		else
+			xc_iput(files[0]);
+	}
+	if (!xc_lookup(root, home, sizeof(home) - 1, &ino) && !xc_iget(vol, ino, &dir)) {
+		error = xc_readdir(dir, &pos, &eof, add_part, &parts);
+		xc_iput(dir);
+	}
+	xc_iput(root);
+	for (i = 0; !error && i < parts.nr; i++) {
+		error = xc_iget(vol, parts.ino[i], &files[count]);
+		if (!error)
+			count++;
+	}
 	if (!error)
-		error = xc_iget(vol, ino, &ip);
-	if (error)
-		return error;
-	error = GUARD(vol, do_reserved(ip, list, nr));
-	xc_iput(ip);
+		error = GUARD(vol, do_reserved(files, count, list, nr));
+	for (i = 0; i < count; i++)
+		xc_iput(files[i]);
 	return error;
 }

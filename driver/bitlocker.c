@@ -9,6 +9,24 @@
  */
 #include "fsd.h"
 
+/*
+ * Once BitLocker knows that the volume is mounted, it moves its places into files of its own:
+ * "FVE2.{...}" in this directory. As long as these files hold them, XFS uses no block of them.
+ */
+#define HOME	L"\\System Volume Information"
+#define PART	HOME L"\\FVE2."
+#define CHARS(s) (sizeof(s) / sizeof(WCHAR) - 1)
+
+/* Only Windows itself can change these files; nobody can move the directory. */
+BOOLEAN
+is_bitlocker_file(const UNICODE_STRING *path)
+{
+	ULONG	chars = path->Length / sizeof(WCHAR);
+
+	return (chars > CHARS(PART) && same_name(path->Buffer, PART, CHARS(PART))) ||
+	       (chars == CHARS(HOME) && same_name(path->Buffer, HOME, CHARS(HOME)));
+}
+
 #define AREA_SIZE	65536
 #define SECTOR_MAX	4096
 #define SIGNATURE	"-FVE-FS-"

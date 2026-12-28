@@ -617,14 +617,14 @@ static void rules(void)
 	NTSTATUS	s;
 	FILE_FS_PERSISTENT_VOLUME_INFORMATION state = { 9, ~0u, 1, 0 };
 
-	/*
-	 * With these answers, or once a mount is announced, BitLocker moves the parts that it
-	 * keeps into files that the driver does not protect.
-	 */
+	/* what BitLocker waits for, and asks */
 	if (open_path(&o, L"\\", FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0) == STATUS_SUCCESS) {
-		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_INVALID_DEVICE_REQUEST, "etat permanent");
-		expect(fsctl(&o, FSCTL_GET_RETRIEVAL_POINTER_BASE, &state, sizeof(state), &got), STATUS_INVALID_DEVICE_REQUEST, "debut des clusters");
-		check(!mount_events, "montage pas annonce");
+		expect(fsctl(&o, FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &state, sizeof(state), &got), STATUS_SUCCESS, "etat permanent");
+		check(got == sizeof(state) && !(state.VolumeFlags & ~PERSISTENT_VOLUME_STATE_SHORT_NAME_CREATION_DISABLED), "etat permanent");
+		expect(fsctl(&o, FSCTL_GET_RETRIEVAL_POINTER_BASE, &state, sizeof(state), &got), STATUS_SUCCESS, "debut des clusters");
+		check(got == 8 && !*(LONGLONG *)&state, "debut des clusters");
+		expect(fsctl(&o, FSCTL_MARK_HANDLE, &state, sizeof(state), &got), STATUS_INVALID_DEVICE_REQUEST, "FSCTL_MARK_HANDLE demande par un programme");
+		check(mount_events == 1, "montage annonce une fois");
 		close(&o);
 	} else {
 		check(FALSE, "racine");
