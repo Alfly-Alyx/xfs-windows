@@ -53,6 +53,16 @@ public static class Raw {
       b[o + 5] = 7; SetFilePointerEx(h, start, IntPtr.Zero, 0);
       if (!WriteFile(h, b, 4096, out n, IntPtr.Zero)) throw new IOException("ecriture : " + Marshal.GetLastWin32Error()); } }
   public static byte[] Sector(string disk, long at) { int n; var b = new byte[4096]; using (var i = Open(disk, false)) { SetFilePointerEx(i, at, IntPtr.Zero, 0); if (!ReadFile(i, b, 4096, out n, IntPtr.Zero)) throw new IOException("lecture"); } return b; }
+  // pieces of 64 KiB, to know which ones change
+  public static string[] Pieces(string from, long at, long length) {
+    int n; var b = new byte[65536]; var r = new System.Collections.Generic.List<string>(); var s = System.Security.Cryptography.SHA256.Create();
+    using (var i = Open(from, false)) { SetFilePointerEx(i, at, IntPtr.Zero, 0);
+      for (; length >= b.Length; length -= b.Length) { if (!ReadFile(i, b, b.Length, out n, IntPtr.Zero) || n != b.Length) throw new IOException("lecture"); r.Add(BitConverter.ToString(s.ComputeHash(b), 0, 12)); } }
+    return r.ToArray(); }
+  // "start end" of the journal of an XFS volume, in bytes
+  public static long[] Journal(string from, long at) {
+    var b = Sector(from, at); long block = (long)Big(b, 4, 4), start = (long)Big(b, 48, 8), group = (long)Big(b, 84, 4); int log = b[124];
+    start = ((start >> log) * group + (start & ((1L << log) - 1))) * block; return new[] { start, start + (long)Big(b, 96, 4) * block }; }
   // where BitLocker keeps its three areas, then the first sectors of the volume
   public static string Places(string disk, long at) {
     int n; var b = new byte[4096]; var r = "";

@@ -161,8 +161,11 @@ Check 'volume sain' (Chkdsk V:) 0; Check 'volume sain, /f' (Chkdsk V: /f) 0
 $f = [IO.File]::OpenRead('V:\f'); Check 'volume utilise, /f : refuse' (Chkdsk V: /f) 3; $f.Close()
 Check 'fichier intact' ((Sha V:\f) -eq $h) True; Disk SAIN detach
 foreach ($name in 'CHKDOSSIER', 'CHKRACINE') {
-  Disk $name attach; $l = Letter $name; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null; $raw = "\\.\PhysicalDrive$(Number $name)"; $size = (Get-Disk (Number $name)).Size; $size -= $size % $MiB
-  $sum = [Raw]::Look($raw, 0, $size)[0]; Check "$name, lecture seule : degats trouves" (Chkdsk "${l}:") 3; Check 'rien n''est ecrit' ([Raw]::Look($raw, 0, $size)[0] -eq $sum) True; Check 'etat' (State $l) abime
+  Disk $name attach; $l = Letter $name; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null; $raw = "\\.\PhysicalDrive$(Number $name)"; 
+  # a check locks the volume: the driver then saves its journal and the counters of the first block, nothing else may change
+  $p = (Get-Partition -DiskNumber (Number $name) | ? DriveLetter | select -First 1); $was = [Raw]::Pieces($raw, $p.Offset, $p.Size); $log = [Raw]::Journal($raw, $p.Offset)
+  Check "$name, lecture seule : degats trouves" (Chkdsk "${l}:") 3; $now = [Raw]::Pieces($raw, $p.Offset, $p.Size); $new = @(0..($was.Count - 1) | ? { $was[$_] -ne $now[$_] } | % { $_ * 65536L }); "  change : $new ; journal $log"
+  Check 'rien n''est ecrit hors du journal' @($new | ? { $_ -and ($_ + 65535 -lt $log[0] -or $_ -ge $log[1]) }).Count 0; Check 'etat' (State $l) abime
   Check "$name, /f : repare" (Chkdsk "${l}:" /f) 1; Check 'etat' (State $l) sain; Check 'ensuite' (Chkdsk "${l}:") 0
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach }
 

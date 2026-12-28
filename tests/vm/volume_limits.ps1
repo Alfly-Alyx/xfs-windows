@@ -60,7 +60,12 @@ function Pack($dir) { New-Item -ItemType Directory $dir -Force | Out-Null; $scri
 function Spoiled($dir) { @($script:sums.Keys | ? { try { (Sha "$dir\$_") -ne $script:sums[$_] } catch { $true } }).Count }
 foreach ($used in $true, $false) {
   $name = "TOGO$([int]$used)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary offset=1024', 'format fs=fat32 quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
-  New-BitLocker -used:$used; $s = Wait-BitLocker 'FullyEncrypted*'; "  espace utilise seulement : $used ; $s"
+  # as for a USB key: Windows 7 and older can read the start of the disk. Enable-BitLocker has no such choice
+  $w = Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume | ? DriveLetter -eq V:
+  function Wmi($m, $a) { $r = Invoke-CimMethod $w $m $a; Write-Host "  $m : 0x$('{0:x8}' -f $r.ReturnValue)"; $r }
+  $r = Wmi PrepareVolume @{ DiscoveryVolumeType = 'FAT32'; ForceEncryptionType = [uint32]1 }; $r = Wmi ProtectKeyWithPassphrase @{ FriendlyName = 'essai'; Passphrase = $pass }
+  $r = Wmi Encrypt @{ EncryptionMethod = [uint32]6; EncryptionFlags = [uint32][int]$used }; $r = Wmi EnableKeyProtectors @{}
+  $s = Wait-BitLocker 'FullyEncrypted*'; "  espace utilise seulement : $used ; $s"
   if ($s -notlike 'FullyEncrypted*') { '  Windows ne cree pas ce volume : non essaye'; Disk $name detach; continue }
   $raw = "\\.\PhysicalDrive$(Number $name)"; $h = [Raw]::Sector($raw, $MiB); $at = if ([Text.Encoding]::ASCII.GetString($h, 3, 8) -eq '-FVE-FS-') { 176 } else { 440 }
   $c = [Raw]::Sector($raw, $MiB + [BitConverter]::ToInt64($h, $at)); "  en-tete [$([Text.Encoding]::ASCII.GetString($h, 3, 8))] identifiant $([BitConverter]::ToString($h, 424, 16)) ; copies $(0..2 | % { [BitConverter]::ToInt64($h, $at + 8 * $_) }) ; debut deplace $([BitConverter]::ToInt64($c, 56)), $([BitConverter]::ToInt32($c, 28) * 512) octets"
@@ -144,13 +149,16 @@ Check 'ecriture permise : le driver a trouve toutes les zones dans le fichier re
 # a file moved right before each place, and another one that must not go into it
 New-Item -ItemType Directory V:\bord | Out-Null; $g = New-Object Random 4; $b = New-Object byte[] 65536; $edge = @{}
 foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $f = "V:\bord\$first"; $g.NextBytes($b); foreach ($k in $f, "$f.non", "$f.apres") { $o = [IO.File]::Create($k); $o.Write($b, 0, $b.Length); $o.Flush($true); $o.Close() }; $edge[$f] = Sha $f
-  Check "zone $($p[0]) : fichier place juste avant" ([Big]::Move('\\.\V:', $f, $first - 16, 16)) 0
+  Check "zone $($p[0]) : fichier place juste avant, ou place deja prise" ([Big]::Move('\\.\V:', $f, $first - 16, 16)) '[05]'
   Check '  et juste apres, ou place deja prise' ([Big]::Move('\\.\V:', "$f.apres", $first + $p[1] / 4096, 16)) '[05]'
   Check '  deplacement dans la zone refuse' ([Big]::Move('\\.\V:', "$f.non", $first, 16)) 5 }
 $all = @{}; Get-ChildItem V:\plein, V:\bord | % { $all[$_.Name] = @(Extents $_.FullName) }
+$both = 0
 foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
   Check "zone $($p[0]) : aucun fichier dedans" "$(foreach ($c in $first..$last) { Holder $all $c })" ''
-  Check '  fichiers juste avant et juste apres' "$(Holder $all ($first - 1)) $(Holder $all ($last + 1))" '?* ?*' }
+  # the structures of XFS can have the place of a file
+  $a = Holder $all ($first - 1); $b = Holder $all ($last + 1); "  juste avant [$a], juste apres [$b]"; if ($a -and $b) { $both++ } }
+Check 'zones entre deux fichiers : au moins deux' ($both -ge 2) True
 Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0; Check 'fichiers du bord abimes' @($edge.Keys | ? { (Sha $_) -ne $edge[$_] -or (Sha "$_.non") -ne $edge[$_] -or (Sha "$_.apres") -ne $edge[$_] }).Count 0
 Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $u = Lock V; $bitlocker = $false
 "select vdisk file=C:\GRAND.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item C:\GRAND.vhdx
