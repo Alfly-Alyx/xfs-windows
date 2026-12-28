@@ -52,6 +52,7 @@ public static class Raw {
       int o = (int)(at - start); if (b[o] != 'I' || b[o + 1] != 'N') throw new IOException("inode absent a " + at);
       b[o + 5] = 7; SetFilePointerEx(h, start, IntPtr.Zero, 0);
       if (!WriteFile(h, b, 4096, out n, IntPtr.Zero)) throw new IOException("ecriture : " + Marshal.GetLastWin32Error()); } }
+  public static byte[] Sector(string disk, long at) { int n; var b = new byte[4096]; using (var i = Open(disk, false)) { SetFilePointerEx(i, at, IntPtr.Zero, 0); if (!ReadFile(i, b, 4096, out n, IntPtr.Zero)) throw new IOException("lecture"); } return b; }
   // where BitLocker keeps its three areas, then the first sectors of the volume
   public static string Places(string disk, long at) {
     int n; var b = new byte[4096]; var r = "";

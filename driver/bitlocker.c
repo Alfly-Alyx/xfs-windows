@@ -13,8 +13,11 @@
 #define SECTOR_MAX	4096
 #define SIGNATURE	"-FVE-FS-"
 
-static const UCHAR	to_go[16] = { 0x3b, 0xd6, 0x67, 0x49, 0x29, 0x2e, 0xd8, 0x4a,
-				      0x83, 0x99, 0xf6, 0xa3, 0x39, 0xe3, 0xd0, 0x01 };
+/* BitLocker To Go: the disk begins like a FAT volume. The second one: used space only. */
+static const UCHAR	to_go[2][16] = {
+	{ 0x3b, 0xd6, 0x67, 0x49, 0x29, 0x2e, 0xd8, 0x4a, 0x83, 0x99, 0xf6, 0xa3, 0x39, 0xe3, 0xd0, 0x01 },
+	{ 0x3b, 0x4d, 0xa8, 0x92, 0x80, 0xdd, 0x0e, 0x4d, 0x9e, 0x4e, 0xb1, 0xe3, 0x28, 0x4e, 0xae, 0xd8 },
+};
 
 static BOOLEAN
 same(const void *a, const void *b, SIZE_T len)
@@ -43,10 +46,11 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 		return TRUE;
 	if (same(buf + 3, SIGNATURE, 8))
 		at = 176;
-	else if (same(buf + 424, to_go, 16))
+	else if (same(buf + 424, to_go[0], 16) || same(buf + 424, to_go[1], 16))
 		at = 440;
 	else
-		return TRUE;
+		/* the volume begins with XFS, the disk under it with FAT: encrypted, but how? */
+		return buf[0] != 0xEB || buf[510] != 0x55 || buf[511] != 0xAA;
 	for (i = 0; i < 3; i++) {
 		RtlCopyMemory(&place, buf + at + 8 * i, 8);
 		if (!add(vcb, place, AREA_SIZE))

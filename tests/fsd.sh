@@ -17,7 +17,7 @@ cd "$T" || exit 1
 pass=0 fail=0
 fsd()	# test [4 KiB sectors]
 {
-	env -i LANG=C.UTF-8 PATH="$PATH" ${BITLOCKER:+BITLOCKER="$BITLOCKER"} HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
+	env -i LANG=C.UTF-8 PATH="$PATH" ${BITLOCKER:+BITLOCKER="$BITLOCKER"} ${TOGO:+TOGO="$TOGO"} HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe xfsfsd.sys v.img "$@" >win.raw 2>err
 	code=$?
 	tr -d '\r' <win.raw >win.log
@@ -144,7 +144,20 @@ for n in absentes decalees modifiable; do
 	cp v.img avant.img; Z0=$Z; [ $n != decalees ] || Z="67043328 145338368 223702944"
 	zones; Z=$Z0; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && cmp -s v.img avant.img && ok "BitLocker, zones $n : lecture seule, rien n'est ecrit" || ko "BitLocker, zones $n (code $code)"
 done
-cp sain.img v.img; rm zones.img avant.img
+# BitLocker To Go: other header, and a much larger place for the first sectors of the volume
+rm -f v.img; truncate -s 300M v.img; env -i PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" \
+	MOCK_AREAS=67043328:5373952,145338368:65536,223633408:65536 "$WINE" volfmt_test.exe "Z:${T//\//\\}\\xfsfmt_test.dll" v.img ZONES 0 1 >/dev/null 2>&1
+mv zones.img fixe.img; cp v.img zones.img; H0=$H H=67108864:5308416
+{ for i in {1..12}; do echo "write f$i 0 25000000 $i n"; done; echo commit; echo remount; echo "hash f1"; } >ops
+TOGO=1 zones; mount -o loop v.img mnt; u=$(du -sm mnt | cut -f1); umount mnt
+! grep -aq "BitLocker, read-only\|ecriture dans une zone" win.log && [ "$u" -gt 200 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "BitLocker To Go : $u Mio ecrits, zones intactes" || ko "BitLocker To Go (code $code, $u Mio)"
+printf 'refuse %s\n' "create n" "write f1 0 100 1 n" >ops
+for n in "1 trop petites" "2 inconnu"; do	# only the size of a fixed disk is reserved; then an unknown identifier
+	[ "$n" = "2 inconnu" ] && cp zones.img v.img || cp fixe.img v.img
+	mount -o loop v.img mnt; echo 1 >mnt/f1; umount mnt; cp v.img avant.img; TOGO=${n%% *} zones
+	[ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && cmp -s v.img avant.img && ok "BitLocker To Go, ${n#* } : lecture seule, rien n'est ecrit" || ko "BitLocker To Go, ${n#* } (code $code)"
+done; H=$H0
+cp sain.img v.img; rm zones.img fixe.img avant.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"
 [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/regles.img"

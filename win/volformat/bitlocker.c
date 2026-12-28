@@ -39,7 +39,7 @@ static DWORD add(uint64_t off, uint64_t len, uint64_t size)
 	return ERROR_SUCCESS;
 }
 
-/* The places given by the disk, or nothing if the volume is not encrypted by BitLocker */
+/* The places given by the disk, or nothing if BitLocker does not encrypt it. buf: 8192 bytes. */
 static DWORD from_disk(HANDLE disk, uint64_t start, const VOLUME *vol, BYTE *buf)
 {
 	uint64_t	place, old[2];
@@ -50,8 +50,13 @@ static DWORD from_disk(HANDLE disk, uint64_t start, const VOLUME *vol, BYTE *buf
 		return GetLastError();
 	if (!memcmp(buf + 3, SIGNATURE, 8))
 		at = 176;
-	else if (!memcmp(buf + 424, "\x3b\xd6\x67\x49\x29\x2e\xd8\x4a\x83\x99\xf6\xa3\x39\xe3\xd0\x01", 16))
-		at = 440;		/* BitLocker To Go */
+	else if (!memcmp(buf + 424, "\x3b\xd6\x67\x49\x29\x2e\xd8\x4a\x83\x99\xf6\xa3\x39\xe3\xd0\x01", 16) ||
+		 !memcmp(buf + 424, "\x3b\x4d\xa8\x92\x80\xdd\x0e\x4d\x9e\x4e\xb1\xe3\x28\x4e\xae\xd8", 16))
+		at = 440;		/* BitLocker To Go: the disk begins like a FAT volume */
+	else if (buf[0] == 0xEB && buf[510] == 0x55 && buf[511] == 0xAA)
+		/* FAT on the disk, and something else in the volume: encrypted, but how? */
+		return !read_at(vol->Handle, buf + 4096, 4096, 0) ? GetLastError() :
+		       memcmp(buf, buf + 4096, 512) ? ERROR_NOT_SUPPORTED : ERROR_SUCCESS;
 	else
 		return ERROR_SUCCESS;
 	for (i = 0; i < 3; i++) {

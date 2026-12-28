@@ -402,6 +402,7 @@ static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 /*
  * BITLOCKER="off off off off:len": the disk shows the first sector of an encrypted partition,
  * with the three places of the keys, and the one of the first sectors of the volume.
+ * TOGO=1: as BitLocker To Go does; TOGO=2: the same, in a format that the driver doesn't know.
  */
 #define PARTITION	1048576
 static BOOLEAN bitlocker(uint64_t *place, ULONG *len)
@@ -425,7 +426,14 @@ static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 	memset(buf, 0xDB, len);
 	if (!bitlocker(place, &size) || len < 512)
 		return;
-	if (off == PARTITION) {
+	if (off == PARTITION && getenv("TOGO")) {
+		memcpy(buf, "\xeb\x58\x90MSWIN4.1", 11);
+		memcpy(buf + 510, "\x55\xaa", 2);
+		memcpy(buf + 424, "\x3b\xd6\x67\x49\x29\x2e\xd8\x4a\x83\x99\xf6\xa3\x39\xe3\xd0\x01", 16);
+		memcpy(buf + 440, place, 24);
+		if (*getenv("TOGO") == '2')
+			buf[424] ^= 1;
+	} else if (off == PARTITION) {
 		memcpy(buf + 3, "-FVE-FS-", 8);
 		memcpy(buf + 176, place, 24);
 	} else if (off == (LONGLONG)(PARTITION + place[0])) {
