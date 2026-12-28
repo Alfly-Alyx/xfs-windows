@@ -19,6 +19,10 @@ function Attach($name) { Disk $name attach; Start-Sleep 3; (Get-Partition -DiskN
 function Guid { ((Luks '/list') -split "`n" | ? { $_ -match ' \|  \| locked' } | select -First 1) -replace '^(0 )+' -replace ' \|.*' }
 function Tried($a) { try { & $a; 'accepte' } catch { "refuse {0:x8}" -f $_.Exception.InnerException.HResult } }
 
+Title 'XFS sans chiffrement, partition Linux'
+$l = "$(Attach LINUX)"; Check 'une lettre' $l '?'; Check 'monte' (Fs $l) XFS; Check 'ecriture' (Tried { [IO.File]::WriteAllText("${l}:\essai", 'x') }) accepte
+Disk LINUX detach; Start-Sleep 2; Check 'rebranche : meme lettre' "$(Attach LINUX)" $l; Check 'fichier' (Test-Path "${l}:\essai") True; Disk LINUX detach
+
 Title 'menus'
 "  C: [$(Verbs C)]"; Check 'aucune entree sur un disque NTFS' (Verbs C) ''; Check 'une entree sur Ce PC' (Verbs) '*(XFS)*'
 

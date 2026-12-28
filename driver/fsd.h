@@ -156,7 +156,6 @@ struct global {
 	ERESOURCE	core;
 	CACHE_MANAGER_CALLBACKS cache;
 	FAST_IO_DISPATCH fast_io;
-	PVOID		pnp;
 	LIST_ENTRY	vcbs;			/* under global.lock */
 	LIST_ENTRY	unlocked;		/* LUKS keys that wait for a mount */
 	FAST_MUTEX	unlocked_lock;

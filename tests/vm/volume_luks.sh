@@ -31,4 +31,8 @@ disk LCBC 7 "$xfs" --type luks2 --cipher aes-cbc-essiv:sha256 --key-size 256 "${
 disk LSERPENT 7 "$xfs" --type luks2 --cipher serpent-xts-plain64 "${fast[@]}"
 disk LEXT 7 "mkfs.ext4 -q" --type luks2 "${fast[@]}"
 disk LENTIER disque "$xfs" --type luks2 "${fast[@]}"
+# not encrypted, in a partition of a Linux type, as Linux makes them
+truncate -s 336M "$T/f"; mkfs.xfs -q -L LINUX "$T/f"; mount "$T/f" "$T/m"; cp /bin/ls "$T/m/programme"; umount "$T/m"
+truncate -s 338M "$T/d"; printf 'label: gpt\n2048,688128,0FC63DAF-8483-4772-8E79-3D69D8477DE4\n' | sfdisk -q "$T/d"; dd if="$T/f" of="$T/d" bs=1M seek=1 conv=notrunc status=none
+qemu-img convert -f raw -O vhdx -o subformat=dynamic "$T/d" "$out/LINUX.vhdx"
 chmod a+rw "$out"/*
