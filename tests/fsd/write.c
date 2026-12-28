@@ -484,11 +484,24 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		if (NT_SUCCESS(s))
 			s = mount();
 	} else if (!strcmp(op, "lock")) {		/* lock, then unlock the volume */
-		ULONG	got;
+		static BOOLEAN	repair;
+		ULONG		got, writes;
 
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (NT_SUCCESS(s)) {
 			s = fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, &got);
+			writes = disk.writes;
+			repair = !repair;
+			if (NT_SUCCESS(s) && repair) {
+				/* like xfs_repair: nothing of the driver may come over its work */
+				host_thread_run();
+				check(NT_SUCCESS(fsctl(&o, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got)), "demontage sous verrou");
+				fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, &got);
+				close(&o);
+				host_thread_run();
+				check(disk.writes == writes, "le driver a ecrit pendant ou apres une reparation");
+				return mount();
+			}
 			if (NT_SUCCESS(s))
 				s = fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, &got);
 			close(&o);

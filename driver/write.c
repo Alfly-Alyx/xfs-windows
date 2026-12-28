@@ -27,7 +27,8 @@ write_for_core(void *ctx, const void *buf, uint32_t len, uint64_t off)
 	struct vcb	*vcb = ctx;
 	NTSTATUS	status;
 
-	if (vcb->flags & VCB_LOST)
+	/* locked: a repair tool is at work, and the core is closed */
+	if (vcb->flags & (VCB_LOST | VCB_LOCKED))
 		return 1;
 	status = vol_write(vcb, (PVOID)buf, len, off);
 	if (status == STATUS_VERIFY_REQUIRED && same_disk(vcb))
@@ -317,6 +318,8 @@ overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 	for (at = 0; at < len && NT_SUCCESS(status); at += run) {
 		if (vcb->flags & VCB_LOST)
 			return STATUS_NO_SUCH_DEVICE;
+		if (vcb->flags & VCB_LOCKED)
+			return STATUS_ACCESS_DENIED;
 		e = find_extent(fcb, off + at);
 		run = (ULONG)min(e->off + e->len - (off + at), min(len - at, CHUNK));
 		status = vol_mdl(vcb, IRP_MJ_WRITE, mdl, at, run,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Volume: mount, verification, locking, dismount, removal of the disk. */
 #include "fsd.h"
+#include "other_system.h"
 #include "xfsfsd_ioctl.h"
 
 NTSTATUS
@@ -285,6 +286,37 @@ can_vanish(struct vcb *vcb)
 	       (info.MediaRemovable || info.MediaHotplug || info.DeviceHotplug);
 }
 
+struct disk_part {
+	PDEVICE_OBJECT	dev;
+	ULONG		sector;
+};
+
+static int
+read_part(void *ctx, void *buf, uint32_t len, uint64_t off)
+{
+	struct disk_part	*p = ctx;
+
+	return !NT_SUCCESS(disk_read(p->dev, p->sector, buf, len, off));
+}
+
+/* Only an old XFS superblock is left: this disk belongs to something else. */
+static BOOLEAN
+is_replaced(PDEVICE_OBJECT target, ULONG sector, ULONGLONG size, BOOLEAN suspect)
+{
+	struct disk_part	part = { target, sector };
+	PUCHAR			buf = ExAllocatePoolWithTag(NonPagedPoolNx, OTHER_SIZE, TAG_FSD);
+	const char		*name = NULL;
+
+	if (buf) {
+		name = other_system(read_part, &part, buf, size, suspect);
+		ExFreePoolWithTag(buf, TAG_FSD);
+	}
+	if (name)
+		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+			   "xfsfsd: old XFS superblock under %s, not mounted\n", name);
+	return name != NULL;
+}
+
 static NTSTATUS
 mount_volume(PIO_STACK_LOCATION sp)
 {
@@ -316,7 +348,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	status = disk_read(target, geometry.BytesPerSector, super,
 			   geometry.BytesPerSector, 0);
-	if (NT_SUCCESS(status) && RtlCompareMemory(super, "XFSB", 4) != 4)
+	if (NT_SUCCESS(status) && (RtlCompareMemory(super, "XFSB", 4) != 4 ||
+	    is_replaced(target, geometry.BytesPerSector, length.Length.QuadPart, FALSE)))
 		status = STATUS_UNRECOGNIZED_VOLUME;
 	if (NT_SUCCESS(status))
 		status = IoCreateDevice(global.driver, sizeof(*vcb), NULL,
@@ -364,6 +397,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 		job.error = 0;
 		status = core_run(do_mount, &job);
 	}
+	if (NT_SUCCESS(status) && job.error && is_replaced(target, vcb->sector, vcb->size, TRUE))
+		status = STATUS_UNRECOGNIZED_VOLUME;
 	if (!NT_SUCCESS(status)) {
 		free_vcb(vcb);
 		return status;

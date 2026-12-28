@@ -14,6 +14,7 @@
 #include <winioctl.h>
 #include "uxfs.h"
 #include "volume_name.h"
+#include "../../core/other_system.h"
 
 #define T(en, fr)	(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH ? fr : en)
 #define MAX_PATH_CHARS	600
@@ -116,6 +117,38 @@ static BOOL is_xfs(HANDLE h, DWORD sector, BOOL *ok)
 	if (buf)
 		VirtualFree(buf, 0, MEM_RELEASE);
 	return yes;
+}
+
+static int read_part(void *ctx, void *buf, uint32_t len, uint64_t off)
+{
+	OVERLAPPED	start = { .Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32) };
+	DWORD		got = 0;
+
+	return !ReadFile(ctx, buf, len, &got, &start) || got != len;
+}
+
+/* Only an old XFS superblock is left: a repair would destroy the real content. */
+static BOOL is_replaced(HANDLE h)
+{
+	GET_LENGTH_INFORMATION	length;
+	BYTE			*buf = VirtualAlloc(NULL, OTHER_SIZE, MEM_COMMIT, PAGE_READWRITE);
+	DWORD			state, n;
+	const char		*name = NULL;
+	char			text[200];
+
+	if (buf && control(h, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof(length)))
+		/* suspect: the driver did not mount it */
+		name = other_system(read_part, h, buf, length.Length.QuadPart,
+				    !DeviceIoControl(h, FSCTL_IS_VOLUME_DIRTY, NULL, 0, &state,
+						     sizeof(state), &n, NULL));
+	if (buf)
+		VirtualFree(buf, 0, MEM_RELEASE);
+	if (name) {
+		snprintf(text, sizeof(text), T("This disk is used by %s, only an old XFS header is left. Nothing was changed.",
+			 "Ce disque est utilise par %s, il ne reste qu'un ancien en-tete XFS. Rien n'a ete modifie."), name);
+		say(text);
+	}
+	return name != NULL;
 }
 
 /* Does the driver say that the volume is damaged? No, if the driver is missing. */
@@ -232,7 +265,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	else if (!is_xfs(h, geometry.BytesPerSector, &ok))
 		error = ok ? ERROR_UNRECOGNIZED_VOLUME : GetLastError();
 	else
-		error = 0;
+		error = is_replaced(h) ? ERROR_UNRECOGNIZED_VOLUME : 0;
 	CloseHandle(h);
 	if (error)
 		return error;

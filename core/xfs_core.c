@@ -188,7 +188,7 @@ check_super(
 	    sb->sb_agcount == 0 || sb->sb_inprogress)
 		return -EFSCORRUPTED;
 	if (sb->sb_dblocks > size / sb->sb_blocksize)
-		return -ENOSPC;		/* truncated volume */
+		return -EOPNOTSUPP;	/* cut, or a part of a RAID */
 	if (!xfs_sb_good_version(sb) ||
 	    !(sb->sb_versionnum & XFS_SB_VERSION_NLINKBIT) ||
 	    !(sb->sb_versionnum & XFS_SB_VERSION_DIRV2BIT))

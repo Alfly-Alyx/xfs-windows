@@ -81,6 +81,41 @@ xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd
 abime && ok "dossier illisible : reparation proposee" || ko "dossier illisible (code $code)"
 cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x1b' v.img >/dev/null 2>&1; fsd arbre
 abime && ok "reparation interrompue : reparation proposee" || ko "reparation interrompue (code $code)"
+# nothing to repair: not understood, or a part of a RAID
+cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x800b' v.img >/dev/null 2>&1; fsd arbre
+sain && ok "fonction inconnue : rien a reparer" || ko "fonction inconnue (code $code)"
+cp sain.img v.img; truncate -s 200M v.img; fsd arbre
+sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
+# an old XFS header under something else, with a readable root or not: neither mounted nor repaired
+for n in raid1.2 raid1.0 raid0.90 lvm ext swap bcache btrfs zfs; do for racine in lisible detruite; do
+	cp --sparse=always sain.img v.img
+	python3 - v.img $n $racine <<-'E2'
+	import os, struct, sys
+	path, name, root = sys.argv[1:]
+	f = open(path, "r+b")
+	def put(off, data):
+	    f.seek(off); f.write(data)
+	def raid1(off):
+	    put(off, struct.pack("<II", 0xa92b4efc, 1) + bytes(136) + struct.pack("<Q", off // 512))
+	if root == "detruite" or name in ("btrfs", "zfs"):
+	    put(65536, os.urandom(1 << 20))
+	size = f.seek(0, 2)
+	if name == "raid1.2": raid1(4096)
+	if name.startswith("raid") and name != "raid1.2":	# the disk is larger than the array
+	    size += 1 << 20; f.truncate(size)
+	if name == "raid1.0": raid1((size // 512 - 16 & ~7) * 512)
+	if name == "raid0.90": put((size & ~65535) - 65536, struct.pack("<III", 0xa92b4efc, 0, 90))
+	if name == "lvm": put(512, b"LABELONE" + bytes(16) + b"LVM2 001")
+	if name == "ext": put(1024, bytes(56) + b"\x53\xef" + bytes(18) + struct.pack("<I", 1))
+	if name == "swap": put(4086, b"SWAPSPACE2")
+	if name == "bcache": put(4096 + 24, bytes.fromhex("c68573f64e1a45ca8265f57f48ba6d81"))
+	if name == "btrfs": put(65600, b"_BHRfS_M")
+	if name == "zfs": put(131072, struct.pack("<Q", 0x00bab10c))
+	E2
+	cp --sparse=always v.img avant.img; fsd arbre
+	[ $code = 10 ] && grep -aq "old XFS superblock" win.log && cmp -s v.img avant.img && remplaces=$((${remplaces:-0} + 1)) || ko "ancien en-tete sous $n, racine $racine (code $code)"
+done; done
+[ "${remplaces:-0}" = 18 ] && ok "ancien en-tete XFS sous un autre systeme : 18 cas, ni monte ni modifie"; rm avant.img
 cp sain.img v.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"

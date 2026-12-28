@@ -77,7 +77,7 @@ rm -f v.img; truncate -s 1G v.img; refuse "image vide" 11
 mkfs.ext4 -q -F v.img; refuse "ext4" 11
 mkfs.xfs -q -f v.img; printf '\1' | dd of=v.img bs=1 seek=126 conv=notrunc status=none; refuse "formatage inacheve" 14
 mkfs.xfs -q -f v.img; printf 'Z' | dd of=v.img bs=1 seek=110 conv=notrunc status=none; refuse "superbloc abime" 14
-mkfs.xfs -q -f v.img; truncate -s 900M v.img; refuse "volume tronque" 14
+mkfs.xfs -q -f v.img; truncate -s 900M v.img; refuse "volume tronque" 13
 rm -f v.img; truncate -s 1G v.img; mkfs.xfs -q -f v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x8000001b' v.img >/dev/null; refuse "option inconnue" 13
 fi
 
