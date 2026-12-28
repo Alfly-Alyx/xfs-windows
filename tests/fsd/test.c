@@ -650,7 +650,7 @@ static void rules(void)
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0), STATUS_NOT_A_DIRECTORY, "FILE_DIRECTORY_FILE");
 	expect(try_open(L"\\dossier", FILE_READ_DATA, FILE_OPEN, FILE_NON_DIRECTORY_FILE, 0), STATUS_FILE_IS_A_DIRECTORY, "FILE_NON_DIRECTORY_FILE");
 	expect(try_open(L"\\a", FILE_WRITE_DATA, FILE_OPEN, 0, 0), STATUS_ACCESS_DENIED, "ouverture en ecriture");
-	expect(try_open(L"\\a", DELETE, FILE_OPEN, 0, 0), STATUS_ACCESS_DENIED, "suppression");
+	expect(try_open(L"\\a", DELETE, FILE_OPEN, 0, 0), STATUS_MEDIA_WRITE_PROTECTED, "suppression");
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0), STATUS_CANNOT_DELETE, "FILE_DELETE_ON_CLOSE");
 	expect(try_open(L"\\a", MAXIMUM_ALLOWED, FILE_OPEN, 0, 0), STATUS_SUCCESS, "MAXIMUM_ALLOWED");
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_CREATE, 0, 0), STATUS_OBJECT_NAME_COLLISION, "FILE_CREATE existant");

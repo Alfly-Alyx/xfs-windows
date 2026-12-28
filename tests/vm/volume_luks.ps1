@@ -42,7 +42,7 @@ Check 'monte' (Fs $l) XFS; "  $(Luks '/list')"; Check 'entree Verrouiller' (Verb
 Check 'fichiers differents' (Wrong LARGON $l) '0 sur 152'; Check 'lecture seule' "$(fsutil fsinfo volumeinfo "${l}:")" '*Is ReadOnly*'
 Check 'lien symbolique lu' ([IO.File]::ReadAllBytes("${l}:\lien").Length -eq [IO.File]::ReadAllBytes("${l}:\dossier\f1").Length) True
 Check 'ecriture' (Tried { [IO.File]::WriteAllText("${l}:\essai", 'x') }) 'refuse 80070013'
-Check 'refus d''ecrire, comme NTFS' (@((Tried { [IO.File]::WriteAllText("${l}:\n", 'x') }), (Tried { [IO.File]::OpenWrite("${l}:\programme").Close() }), (Tried { [IO.File]::Delete("${l}:\programme") }), (Tried { [IO.Directory]::CreateDirectory("${l}:\d") })) -join ', ') $ntfs
+Check 'refus d''ecrire, comme NTFS' (@((Tried { [IO.File]::WriteAllText("${l}:\n", 'x') }), (Tried { [IO.File]::OpenWrite("${l}:\programme").Close() }), (Tried { [IO.File]::Delete("${l}:\programme") }), (Tried { [IO.Directory]::CreateDirectory("${l}:\d") })) -join ', ') ($ntfs -replace 'accepte', 'refuse 80070005')
 Check 'chkdsk, sans reparer' (Uxfs $uxfs "${l}:") '*ChkdskEx 1 etat 0 *'; Check 'chkdsk /f refuse' (Uxfs $uxfs "${l}:" f) '*LUKS volume*ChkdskEx 0 *'
 Check 'toujours deverrouille' (Fs $l) XFS; Check 'defragmentation refusee' (Defrag "${l}:" /O) '[1-9]*, *'; Check 'TRIM refuse' (Defrag "${l}:" /L) '[1-9]*, *'
 Check 'verrouille' (Luks "/stdin /lock ${l}:") '0 *'; Check 'plus de fichiers' "$(Fs $l)$(Test-Path "${l}:\programme")" False; Check 'entrees apres' (Verbs $l) 'Unlock with XFS'

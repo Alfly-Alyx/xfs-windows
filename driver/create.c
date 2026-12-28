@@ -417,8 +417,11 @@ check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG
 		return STATUS_NOT_A_DIRECTORY;
 	if (replace && !writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;
-	if (!writable && (access & WRITE_ACCESS))
+	/* many programs then open the file for reading only; for a delete, the same error as NTFS */
+	if (!writable && (access & WRITE_ACCESS & ~DELETE))
 		return STATUS_ACCESS_DENIED;
+	if (!writable && (access & DELETE))
+		return STATUS_MEDIA_WRITE_PROTECTED;
 	if ((options & FILE_DELETE_ON_CLOSE) &&
 	    (!writable || !name->len || fcb->st.fixed ||
 	     (fcb->attributes & FILE_ATTRIBUTE_READONLY) || dir_is_fixed(fcb->vcb, name->parent)))

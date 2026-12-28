@@ -180,6 +180,8 @@ S=System~Volume~Information P=$S/FVE2.{e40ad34d}.1
 cp zones.img v.img; zones; [ $code = 0 ] && ! grep -aq "BitLocker, read-only" win.log && ok "BitLocker, ses fichiers proteges" || ko "BitLocker, ses fichiers proteges (code $code)"
 mount -o loop v.img mnt; at=$(filefrag -b512 -v "mnt/${P//\~/ }" | awk '$1 == "0:" { print $4 * 512; exit }'); umount mnt; Z0=$Z; Z="$at ${Z#* }"
 echo "write apres 0 100 1 n" >ops; zones; [ $code = 0 ] && ! grep -aq "BitLocker, read-only" win.log && ok "BitLocker, zone deplacee a $at : ecriture permise" || ko "BitLocker, zone deplacee (code $code)"
+cp v.img deplace.img; mount -o loop deplace.img mnt; mv "mnt/${P//\~/ }" mnt/ailleurs; umount mnt; printf 'refuse %s\n' "create n" >ops
+mv v.img garde.img; mv deplace.img v.img; cp v.img avant.img; zones; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && cmp -s v.img avant.img && ok "BitLocker, fichier de la zone deplace par Linux : lecture seule" || ko "BitLocker, fichier deplace par Linux (code $code)"; mv garde.img v.img
 mount -o loop v.img mnt; rm "mnt/${P//\~/ }"; echo A >mnt/A; umount mnt; printf 'refuse %s\n' "create n" >ops
 zones; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && ok "BitLocker, zone deplacee puis fichier perdu : lecture seule" || ko "BitLocker, fichier perdu (code $code)"; Z=$Z0
 printf 'refuse %s\n' "create n" "write A 0 100 1 n" "rm A 0" >ops
