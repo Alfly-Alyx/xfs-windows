@@ -258,6 +258,12 @@ static void defragment(struct volume *v, HANDLE h, const struct extents *x, cons
 				room->len -= part;
 				continue;
 			}
+			/* XFS keeps the rest of this group for itself: another place */
+			if (GetLastError() == ERROR_DISK_FULL) {
+				room->len = 0;
+				part = 0;
+				continue;
+			}
 			/* the place was taken by another program: read the map again */
 			if (GetLastError() == ERROR_NOT_SUPPORTED || tries++ == 3 || !read_free(v)) {
 				if (verbose)

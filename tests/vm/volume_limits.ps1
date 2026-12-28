@@ -50,8 +50,8 @@ function Fs { "$((New-Object IO.DriveInfo 'V').DriveFormat)" }
 
 Title 'BitLocker active sur un volume deja en XFS'
 New-Disk DEJA 700 V; Format-Xfs; Fill
-$e = $null; New-BitLocker -used -EA SilentlyContinue; $e = $Error[0]; Start-Sleep 3
-"  reponse de Windows : $e ; etat : $((Get-BitLockerVolume V: -EA 0).VolumeStatus)"
+$Error.Clear(); New-BitLocker -used 2>$null; $e = $Error[0]; $o = "$(manage-bde -on V: -used -rp 2>&1)"; Start-Sleep 3
+"  reponse de Windows : $e ; $o ; etat : $((Get-BitLockerVolume V: -EA 0).VolumeStatus)"
 Check 'toujours en XFS' (Fs) XFS; Check 'fichiers differents' (Different) 0; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'
 Disk DEJA detach
 
@@ -75,7 +75,7 @@ foreach ($flush in $true, $false) {
   "  ecriture, vidage a chaque Mio = $flush : $n Mio, erreur <$why>, etat $(State V)"
   $u = Lock V /force; $u = Unlock bitlocker V; Start-Sleep 2; $s = try { Sha "V:\plein$flush" } catch { 'illisible' }
   "  relu apres verrouillage : $(if ($s -eq [BitConverter]::ToString($h.Hash)) { 'intact' } else { "different, $((Get-Item "V:\plein$flush" -EA 0).Length) octets" })" }
-Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -EA 0 | ? { $_.ProviderName -match 'xfsfsd|ntfs|volmgr|disk|bitlocker' } | select -First 12 | % { "  $($_.ProviderName) $($_.Id) $("$($_.Message)" -replace '\s+', ' ')" }
+"  signale : $(Told $t)"
 $u = Lock V /force; $bitlocker = $false; Disk SANS detach
 
 $p = Start-Process "$vc\VeraCrypt Format.exe" "/create $Files\petit.hc /size 300M /password $pass /encryption AES /hash sha512 /filesystem None /pim 1 /silent" -PassThru
@@ -98,10 +98,10 @@ function Unplugged($what, $vhdx, $open, $close) {
     & $open; if ($fs -eq 'XFS') { Format-Xfs } else { Ntfs }
     foreach ($round in 1..4) {
       $flush = $round -ne 4; New-Item -ItemType Directory "V:\t$round" -EA 0 | Out-Null
-      $r = [Unplug]::Run("V:\t$round", "$Files\$vhdx.vhdx", $flush, 900 + 370 * $round, 4000)
+      $t = Get-Date; $r = [Unplug]::Run("V:\t$round", "$Files\$vhdx.vhdx", $flush, 900 + 370 * $round, 4000)
       $s = "  $(if ($flush) { 'vide' } else { 'non vide' }) : retrait $r ; $([Unplug]::Before) ecrits avant, $([Unplug]::After) annonces reussis disque absent ; premiere erreur $([Unplug]::Error)"
       & $close; Disk $vhdx attach; Start-Sleep 3; & $open
-      $lost = [Unplug]::Lost("V:\t$round"); "$s ; perdus parmi ceux d'avant : $lost ; etat $(State V)"
+      $lost = [Unplug]::Lost("V:\t$round"); "$s ; perdus parmi ceux d'avant : $lost ; etat $(State V)"; if ($round -in 1, 4) { "    signale : $(Told $t)" }
       if ($fs -eq 'XFS' -and $flush) { Check 'aucun fichier vide sur le disque n''est perdu' $lost 0; Check 'aucun faux succes, disque absent' ([Unplug]::After) 0 } }
     if ($fs -eq 'XFS') { Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *' } } }
 New-Disk CLAIR 320 V; Unplugged 'sans chiffrement' CLAIR { Start-Sleep 1 } { }; Disk CLAIR detach

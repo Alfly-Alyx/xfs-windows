@@ -1,5 +1,6 @@
 # Common part of volumes.ps1 and volume_limits.ps1: installs VeraCrypt and the driver.
-$ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
+# the modules of Windows only look at the global value
+$global:ErrorActionPreference = 'Continue'; $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 $script:bad = 0; $bitlocker = $false; $begin = Get-Date
 function Check($what, $got, $want) { if ("$got" -like $want) { "OK     $what = $got" } else { "ECHEC  $what = $got, attendu $want"; $script:bad++ } }
 function Title($t) { ''; "--- $t ($([int]((Get-Date) - $begin).TotalSeconds) s)" }
@@ -8,6 +9,8 @@ function Number($name) { (Get-DiskImage "$Files\$name.vhdx").Number }
 function Letter($name) { foreach ($i in 1..15) { $l = (Get-Partition -DiskNumber (Number $name) -EA 0 | ? DriveLetter | select -First 1).DriveLetter; if ($l) { return $l }; Start-Sleep 1 } }
 function State($l) { if (($o = "$(fsutil dirty query "${l}:")") -match 'NOT Dirty') { 'sain' } elseif ($o -match 'is Dirty') { 'abime' } else { $o } }
 function Events55($since) { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; ProviderName = 'xfsfsd'; StartTime = $since } -EA 0) }
+# what Windows says by itself
+function Told($since) { (Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = $since } -EA 0 | ? { $_.LevelDisplayName -ne 'Information' -or $_.ProviderName -eq 'Application Popup' } | group { "$($_.ProviderName) $($_.Id)" } | % { "$($_.Name) x$($_.Count) <$(("$($_.Group[0].Message)" -replace '\s+', ' ') -replace '^(.{150}).*', '$1')>" }) -join ' ; ' }
 function Uxfs { $o = @(& $Files\uxfs_test.exe @args 2>&1); "$($o | select -Last 6)" }
 function Defrag { $o = & "$env:ProgramFiles\XFS for Windows\xfsdefrag.exe" @args 2>&1; "$LASTEXITCODE, $(@($o | ? { "$_" }) -join ' ; ')" }
 function Sha($p) { $s = [Security.Cryptography.SHA256]::Create(); $h = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); try { [BitConverter]::ToString($s.ComputeHash($h)) } finally { $h.Close() } }

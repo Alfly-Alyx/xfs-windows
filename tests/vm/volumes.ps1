@@ -65,6 +65,7 @@ function Volume($what, $volume, $kind) {
 Title 'creation du volume chiffre'
 $p = Start-Process "$vc\VeraCrypt Format.exe" "/create $Files\coffre.hc /size 400M /password $pass /encryption AES /hash sha512 /filesystem None /pim 1 /silent" -PassThru
 if (!$p.WaitForExit(120000)) { $p.Kill(); 'sans fin' }; Check 'volume cree' "$($p.ExitCode) $((Get-Item $Files\coffre.hc -EA 0).Length)" '0 4194304*'
+$script:turn = 'Global\VolFormatOptimize-NoDisk'
 Volume 'volume dans un fichier' "$Files\coffre.hc" file
 
 # the same volume in a partition: same format, so a raw copy is enough
@@ -76,7 +77,6 @@ if ($part.DriveLetter) { Remove-PartitionAccessPath -InputObject $part -AccessPa
 Copy-Item $Files\coffre.hc $Files\copie.hc
 Set-Disk $disk -IsOffline $true; Set-Disk $disk -IsReadOnly $false
 [Raw]::Copy("$Files\copie.hc", 0, $raw, $MiB, $size); Set-Disk $disk -IsOffline $false; Start-Sleep 5
-$script:turn = 'Global\VolFormatOptimize-NoDisk'
 Title 'partition encore verrouillee : ignoree'
 $sum = [Raw]::Look($raw, $MiB, $size)[0]; $part = Get-Partition -DiskNumber $disk; Set-Partition -InputObject $part -NewDriveLetter P -EA 0; Start-Sleep 2
 Check 'pas de systeme de fichiers' "$((Get-Volume -DriveLetter P -EA 0).FileSystem)$(Test-Path P:\)" 'False'
