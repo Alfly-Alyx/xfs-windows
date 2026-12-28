@@ -71,6 +71,9 @@ Verdict ((Reglages $nous) -eq (Reglages $w)) "tache XFS for Windows : memes cond
 schtasks /run /tn 'XFS for Windows\Optimisation' | Out-Null
 foreach ($i in 1..60) { Start-Sleep 2; $e = (Get-ScheduledTask -TaskPath '\XFS for Windows\' -TaskName Optimisation).State; if ("$e" -ne 'Running') { break } }
 $e = (Get-ScheduledTaskInfo -TaskPath '\XFS for Windows\' -TaskName Optimisation).LastTaskResult; Verdict ($e -eq 0) "tache XFS for Windows lancee a la demande : code $e"
+# from here on, Windows must not start it by itself in the middle of a test
+Disable-ScheduledTask -TaskPath '\XFS for Windows\' -TaskName Optimisation | Out-Null
+while (Get-Process xfsdefrag -ErrorAction SilentlyContinue) { Start-Sleep 1 }
 Note "defrag C: $((defrag C: /A | ? { $_ }) -join ' ; ')"
 Note "fsutil DisableDeleteNotify : $((fsutil behavior query DisableDeleteNotify) -join ' ; ')"
 function Defrag([string[]]$a) { $o = & C:\t\xfsdefrag.exe @a 2>&1; $c = $LASTEXITCODE; Note "  xfsdefrag $a : $c, $($o -join ' ; ')"; return $c }

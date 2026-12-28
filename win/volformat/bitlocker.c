@@ -70,15 +70,23 @@ static DWORD from_disk(HANDLE disk, uint64_t start, const VOLUME *vol, BYTE *buf
 	return add(old[0], (uint64_t)(uint32_t)i * 512, vol->Size);
 }
 
-/* Writes again what is there: nothing changes, and the answer tells if it is allowed */
-static BOOL writable(const VOLUME *vol, BYTE *buf, uint64_t off)
+static BOOL write_at(HANDLE h, const void *buf, ULONGLONG off)
 {
 	LARGE_INTEGER	pos = { .QuadPart = (LONGLONG)off };
 	DWORD		done;
 
-	return read_at(vol->Handle, buf, 4096, off) &&
-	       SetFilePointerEx(vol->Handle, pos, NULL, FILE_BEGIN) &&
-	       WriteFile(vol->Handle, buf, 4096, &done, NULL);
+	return SetFilePointerEx(h, pos, NULL, FILE_BEGIN) && WriteFile(h, buf, 4096, &done, NULL);
+}
+
+/*
+ * Windows accepts zeros in its areas, and forgets them: something else must be written. The
+ * old content comes back at once. buf: 8192 bytes.
+ */
+static BOOL writable(const VOLUME *vol, BYTE *buf, uint64_t off)
+{
+	memset(buf + 4096, 0xa5, 4096);
+	return read_at(vol->Handle, buf, 4096, off) && write_at(vol->Handle, buf + 4096, off) &&
+	       write_at(vol->Handle, buf, off);
 }
 
 DWORD find_areas(const VOLUME *vol)
@@ -103,7 +111,7 @@ DWORD find_areas(const VOLUME *vol)
 			   NULL);
 	if (disk == INVALID_HANDLE_VALUE)
 		return GetLastError();
-	buf = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+	buf = VirtualAlloc(NULL, 8192, MEM_COMMIT, PAGE_READWRITE);
 	rc = buf ? from_disk(disk, e.Extents[0].StartingOffset.QuadPart, vol, buf) : ERROR_NOT_ENOUGH_MEMORY;
 	CloseHandle(disk);
 
