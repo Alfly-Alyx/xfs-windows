@@ -156,6 +156,8 @@ struct global {
 	PDEVICE_OBJECT	device;			/* \Xfs */
 	ERESOURCE	lock;
 	ERESOURCE	core;
+	ERESOURCE	letters;	/* automount.c; taken alone */
+	LIST_ENTRY	hidden;
 	CACHE_MANAGER_CALLBACKS cache;
 	FAST_IO_DISPATCH fast_io;
 	LIST_ENTRY	vcbs;			/* under global.lock */

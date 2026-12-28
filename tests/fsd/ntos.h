@@ -31,7 +31,7 @@ extern LONG		pools, pools_core;	/* live blocks */
 extern LONG		devices;		/* volumes created */
 extern LONG		fail_in;		/* n-th allocation refused; 0: never */
 extern BOOLEAN		fail_core;		/* including those of the core */
-extern LONG		letters;		/* drive letters requested */
+extern LONG		letters, points, registry;	/* drive letters: requested, held by the mount manager, written */
 extern PDRIVER_OBJECT	fsd;
 
 void	check(BOOLEAN ok, const char *what);
@@ -59,6 +59,6 @@ PIRP	new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file);
 void	free_irp(PIRP irp);
 void	insert_disk(void);
 void	run_work_items(void);
-void	announce_volume(void);
+void	announce_volume(BOOLEAN hidden, BOOLEAN left);
 
 #endif

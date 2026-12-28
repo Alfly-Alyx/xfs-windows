@@ -768,8 +768,16 @@ static void rules(void)
 	close(&o);
 	check_clean("disque change");
 
-	announce_volume();
+	announce_volume(FALSE, FALSE);
 	check(letters == 1, "lettre de lecteur");
+	announce_volume(FALSE, TRUE);
+	check(!registry, "volume ordinaire : l'affaire de Windows");
+	announce_volume(TRUE, FALSE);
+	check(letters == 2 && points == 2, "partition Linux : lettre");
+	announce_volume(TRUE, TRUE);
+	check(!points && registry == 2, "partition Linux retiree : lettre liberee, et gardee pour son retour");
+	announce_volume(TRUE, TRUE);
+	check(registry == 2, "partition Linux deja retiree");
 	host_printf("regles : %d erreur(s)\n", errors);
 }
 
@@ -983,6 +991,9 @@ static void luks(const char *path)
 	expect(fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
 	expect(write_volume(&o, 4096), STATUS_MEDIA_WRITE_PROTECTED, "ecriture refusee");
 	expect(fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou rendu");
+	expect(read_at(&o, buf, 65536, 0, TRUE, &got), STATUS_SUCCESS, "lecture apres le verrou");
+	check(got == 65536 && !memcmp(buf, "XFSB", 4), "toujours dechiffre apres le verrou");
+	expect(try_open(L"\\", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_SUCCESS, "racine apres le verrou");
 	expect(fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
 	expect(fsctl(&o, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage");
 	expect(write_volume(&o, 4096), STATUS_MEDIA_WRITE_PROTECTED, "ecriture apres le demontage");

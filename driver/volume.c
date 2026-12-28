@@ -714,12 +714,15 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	if ((vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)) ||
 	    vcb->handles > (file ? 1 : 0))
 		return STATUS_ACCESS_DENIED;
-	/* a tool must find the disk up to date, with an empty journal */
-	status = flush_volume(vcb);
-	if (!NT_SUCCESS(status))
-		return status;
-	purge(vcb);
-	close_core(vcb);
+	/* LUKS: never written, so nothing to give up. A dismount would erase the key. */
+	if (!vcb->crypt) {
+		/* a tool must find the disk up to date, with an empty journal */
+		status = flush_volume(vcb);
+		if (!NT_SUCCESS(status))
+			return status;
+		purge(vcb);
+		close_core(vcb);
+	}
 	vcb->flags |= VCB_LOCKED;
 	vcb->locker = file;
 	IoAcquireVpbSpinLock(&irql);
@@ -739,7 +742,7 @@ unlock_volume(struct vcb *vcb)
 	IoAcquireVpbSpinLock(&irql);
 	vcb->vpb->Flags &= ~VPB_LOCKED;
 	IoReleaseVpbSpinLock(irql);
-	if (vcb->flags & VCB_DISMOUNTED)
+	if ((vcb->flags & VCB_DISMOUNTED) || vcb->crypt)
 		return;
 	/* another content, or files still held by the cache: start all over */
 	if ((vcb->flags & VCB_REWRITTEN) || !IsListEmpty(&vcb->fcbs)) {

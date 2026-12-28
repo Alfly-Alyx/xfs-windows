@@ -287,6 +287,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	KeInitializeEvent(&global.wake, SynchronizationEvent, FALSE);
 	ExInitializeResourceLite(&global.lock);
 	ExInitializeResourceLite(&global.core);
+	ExInitializeResourceLite(&global.letters);
+	InitializeListHead(&global.hidden);
 	status = IoCreateDevice(driver, 0, &name, FILE_DEVICE_DISK_FILE_SYSTEM, 0,
 				FALSE, &global.device);
 	if (NT_SUCCESS(status)) {
@@ -299,6 +301,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 			IoDeleteDevice(global.device);
 	}
 	if (!NT_SUCCESS(status)) {
+		ExDeleteResourceLite(&global.letters);
 		ExDeleteResourceLite(&global.core);
 		ExDeleteResourceLite(&global.lock);
 		return status;

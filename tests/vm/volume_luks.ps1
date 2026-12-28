@@ -19,7 +19,15 @@ function Tried($a) { try { & $a; 'accepte' } catch { "refuse {0:x8}" -f $_.Excep
 
 Title 'XFS sans chiffrement, partition Linux'
 $l = "$(Attach LINUX)"; Check 'une lettre' $l '?'; Check 'monte' (Fs $l) XFS; Check 'ecriture' (Tried { [IO.File]::WriteAllText("${l}:\essai", 'x') }) accepte
-Disk LINUX detach; Start-Sleep 2; Check 'rebranche : meme lettre' "$(Attach LINUX)" $l; Check 'fichier' (Test-Path "${l}:\essai") True; Disk LINUX detach
+foreach ($i in 1, 2) {
+  Disk LINUX detach; Start-Sleep 3; Check 'debranche : lettre liberee' "$((mountvol) -match "^\s+${l}:")" ''; Check 'lettre gardee pour son retour' (Remembered) "*${l}:*"
+  Check 'rebranche : meme lettre' "$(Attach LINUX)" $l; Check 'fichier' (Test-Path "${l}:\essai") True }
+Disk LINUX detach
+
+Title 'refus d''ecrire : ce que fait NTFS sur un disque en lecture seule'
+"create vdisk file=$Files\LECTURE.vhdx maximum=100 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2; [IO.File]::WriteAllText('V:\f', 'x'); Disk LECTURE detach
+"select vdisk file=$Files\LECTURE.vhdx", 'attach vdisk readonly' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 3
+$ntfs = @((Tried { [IO.File]::WriteAllText('V:\n', 'x') }), (Tried { [IO.File]::OpenWrite('V:\f').Close() }), (Tried { [IO.File]::Delete('V:\f') }), (Tried { [IO.Directory]::CreateDirectory('V:\d') })) -join ', '; "  creer, ouvrir pour ecrire, supprimer, creer un dossier : $ntfs"; Disk LECTURE detach
 
 Title 'menus'
 "  C: [$(Verbs C)]"; Check 'aucune entree sur un disque NTFS' (Verbs C) ''; Check 'une entree sur Ce PC' (Verbs) '*(XFS)*'
@@ -34,7 +42,7 @@ Check 'monte' (Fs $l) XFS; "  $(Luks '/list')"; Check 'entree Verrouiller' (Verb
 Check 'fichiers differents' (Wrong LARGON $l) '0 sur 152'; Check 'lecture seule' "$(fsutil fsinfo volumeinfo "${l}:")" '*Is ReadOnly*'
 Check 'lien symbolique lu' ([IO.File]::ReadAllBytes("${l}:\lien").Length -eq [IO.File]::ReadAllBytes("${l}:\dossier\f1").Length) True
 Check 'ecriture' (Tried { [IO.File]::WriteAllText("${l}:\essai", 'x') }) 'refuse 80070013'
-Check 'suppression' (Tried { [IO.File]::Delete("${l}:\programme") }) 'refuse 80070013'
+Check 'refus d''ecrire, comme NTFS' (@((Tried { [IO.File]::WriteAllText("${l}:\n", 'x') }), (Tried { [IO.File]::OpenWrite("${l}:\programme").Close() }), (Tried { [IO.File]::Delete("${l}:\programme") }), (Tried { [IO.Directory]::CreateDirectory("${l}:\d") })) -join ', ') $ntfs
 Check 'chkdsk, sans reparer' (Uxfs $uxfs "${l}:") '*ChkdskEx 1 etat 0 *'; Check 'chkdsk /f refuse' (Uxfs $uxfs "${l}:" f) '*LUKS volume*ChkdskEx 0 *'
 Check 'toujours deverrouille' (Fs $l) XFS; Check 'defragmentation refusee' (Defrag "${l}:" /O) '[1-9]*, *'; Check 'TRIM refuse' (Defrag "${l}:" /L) '[1-9]*, *'
 Check 'verrouille' (Luks "/stdin /lock ${l}:") '0 *'; Check 'plus de fichiers' "$(Fs $l)$(Test-Path "${l}:\programme")" False; Check 'entrees apres' (Verbs $l) 'Unlock with XFS'
@@ -50,7 +58,7 @@ $known = Remembered; $l = "$(Attach LUN)"; $sum = Sum LUN; Check 'pas de lettre'
 $r = Luks "/stdin $g"; Check 'deverrouille' $r '0 *:'; $l = "$r"[-2]; Check 'monte' (Fs $l) XFS; Check 'fichiers differents' (Wrong LUN $l) '0 sur 152'
 Check 'lettre pas gardee par Windows' ((Remembered) -eq $known) True; "  lettres : $(Remembered)"
 Disk LUN detach; Start-Sleep 2; $l = "$(Attach LUN)"; Check 'rebranche : pas de lettre' "[$l]" '[[]]'
-$r = Luks "/stdin $g"; $l = "$r"[-2]; Check 'deverrouille' $r '0 *:'; Check 'verrouille' (Luks "/stdin /lock ${l}:") '0 *'; Start-Sleep 1; Check 'lettre retiree' (Test-Path "${l}:") False
+$g = Guid; $r = Luks "/stdin $g"; $l = "$r"[-2]; Check 'deverrouille' $r '0 *:'; Check 'verrouille' (Luks "/stdin /lock ${l}:") '0 *'; Start-Sleep 1; Check 'lettre retiree' (Test-Path "${l}:") False
 Check 'rien n''est ecrit' ((Sum LUN) -eq $sum) True; Disk LUN detach
 
 Title 'AES-CBC-ESSIV'

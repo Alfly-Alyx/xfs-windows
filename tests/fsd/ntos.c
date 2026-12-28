@@ -7,7 +7,7 @@ int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
 struct disk	disk;
 PDEVICE_OBJECT	fs_device;
 PDRIVER_OBJECT	fsd;
-LONG		held, critical, pools, pools_core, devices, fail_in, letters;
+LONG		held, critical, pools, pools_core, devices, fail_in, letters, points, registry;
 BOOLEAN		fail_core;
 int		errors;
 
@@ -310,14 +310,25 @@ VOID NTAPI my_IoFreeWorkItem(PIO_WORKITEM w) { my_ExFreePoolWithTag(w, 'kroW'); 
 VOID NTAPI my_IoQueueWorkItem(PIO_WORKITEM w, PIO_WORKITEM_ROUTINE fn, WORK_QUEUE_TYPE q, PVOID ctx) { (void)w; (void)q; work.fn = fn; work.ctx = ctx; }
 void run_work_items(void) { if (work.fn) { PIO_WORKITEM_ROUTINE fn = work.fn; work.fn = NULL; fn(fs_device, work.ctx); } }
 
-void announce_volume(void)
+/* hidden: a partition of a Linux type; left: it goes away */
+void announce_volume(BOOLEAN hidden, BOOLEAN left)
 {
+	static const GUID	removal = { 0xcb3a4005, 0x46f0, 0x11d0, { 0xb0, 0x8f, 0, 0x60, 0x97, 0x13, 5, 0x3f } };
 	static const GUID	arrival = { 0xcb3a4004, 0x46f0, 0x11d0, { 0xb0, 0x8f, 0, 0x60, 0x97, 0x13, 5, 0x3f } };
 	UNICODE_STRING		name = RTL_CONSTANT_STRING(L"\\??\\Volume{essai}");
-	DEVICE_INTERFACE_CHANGE_NOTIFICATION n = { .Version = 1, .Size = sizeof(n), .Event = arrival, .SymbolicLinkName = &name };
+	DEVICE_INTERFACE_CHANGE_NOTIFICATION n = { .Version = 1, .Size = sizeof(n), .Event = left ? removal : arrival, .SymbolicLinkName = &name };
 
-	on_volume(&n, NULL);
+	on_volume(&n, hidden ? &n : NULL);
 	run_work_items();
+}
+
+NTSTATUS NTAPI my_RtlWriteRegistryValue(ULONG r, PCWSTR p, PCWSTR name, ULONG type, PVOID data, ULONG len)
+{
+	(void)r;
+	check(!wcscmp(p, L"\\Registry\\Machine\\System\\MountedDevices") && type == REG_BINARY && len == 5 && !memcmp(data, "disk1", 5) &&
+	      (!wcscmp(name, L"\\DosDevices\\E:") || !wcscmp(name, L"\\??\\Volume{1}")), "lettre gardee dans le registre");
+	registry++;
+	return STATUS_SUCCESS;
 }
 
 static DEVICE_OBJECT	manager, under;		/* under: the disk below BitLocker */
@@ -487,6 +498,34 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			      "demande de lettre mal formee");
 			letters++;
 			return finish(irp, STATUS_SUCCESS, 2);
+		}
+		if (sp->Parameters.DeviceIoControl.IoControlCode == CTL_CODE('m', 11, METHOD_BUFFERED, FILE_READ_ACCESS)) {
+			points = 2;
+			return finish(irp, STATUS_SUCCESS, 0);
+		}
+		if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_QUERY_POINTS ||
+		    sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_DELETE_POINTS) {
+			PMOUNTMGR_MOUNT_POINT	in = irp->AssociatedIrp.SystemBuffer;
+			PMOUNTMGR_MOUNT_POINTS	out = irp->UserBuffer;
+			LONG			i;
+
+			check(!in->SymbolicLinkNameLength && !in->UniqueIdLength && in->DeviceNameLength == 46 &&
+			      sp->Parameters.DeviceIoControl.InputBufferLength == in->DeviceNameOffset + 46 &&
+			      !memcmp((PUCHAR)in + in->DeviceNameOffset, L"\\Device\\HarddiskVolume9", 46), "points de montage : demande");
+			memset(out, 0, 512);
+			out->Size = 512;
+			out->NumberOfMountPoints = points;
+			for (i = 0; i < points; i++) {
+				PWSTR	name = i ? L"\\??\\Volume{1}" : L"\\DosDevices\\E:";
+
+				out->MountPoints[i] = (MOUNTMGR_MOUNT_POINT){ .SymbolicLinkNameOffset = 200 + 100 * i,
+					.SymbolicLinkNameLength = 2 * wcslen(name), .UniqueIdOffset = 400, .UniqueIdLength = 5 };
+				memcpy((PUCHAR)out + 200 + 100 * i, name, 2 * wcslen(name));
+			}
+			memcpy((PUCHAR)out + 400, "disk1", 5);
+			if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_DELETE_POINTS)
+				points = 0;
+			return finish(irp, STATUS_SUCCESS, 512);
 		}
 		return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
 	}
@@ -1272,7 +1311,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName),
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
-	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues),
+	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
 	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),
 	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
