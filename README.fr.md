@@ -37,6 +37,8 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
 
 - Montés en lecture seule, ou refusés : quotas, section temps réel, journal externe et
   fonctions plus récentes que Linux 6.6. L'ancien format v4 est en lecture seule.
+- Les fichiers et dossiers protégés sous Linux par `chattr +i` ou `+a` ne peuvent pas être
+  modifiés sous Windows.
 - Les droits d'accès ne sont pas traduits : tout utilisateur de Windows accède à tout le
   volume. Un nouveau fichier reçoit le propriétaire et les droits de son dossier.
 - Pas d'attributs étendus, de flux nommés, de compression, de chiffrement ni de
@@ -101,6 +103,22 @@ Windows cherche l'outil d'un système de fichiers. Cette fenêtre montre seuleme
 a réussi : les messages sont dans le journal Application de Windows (source `XFS for Windows`). Si le driver ne peut pas rejouer le journal du
 disque, la réparation que vous demandez l'efface, avec un message à cet endroit : les dernières
 modifications faites avant le débranchement peuvent être perdues.
+
+## Volumes chiffrés
+
+XFS fonctionne dans un volume qu'un autre programme a déverrouillé : VeraCrypt ou BitLocker. Le
+montage, l'écriture, la réparation et la défragmentation sont les mêmes que sur un disque
+ordinaire. Tant que le volume est verrouillé, rien n'y est monté, vérifié ni écrit. Les
+partitions LUKS sont ignorées.
+
+- **VeraCrypt** : créer le volume sans système de fichiers, le déverrouiller, puis le formater
+  avec VolFormat. TRIM ne marche que sur une partition ou un disque chiffré, si les options de
+  VeraCrypt l'autorisent. Si VeraCrypt ne donne pas le type du disque, `xfsdefrag X: /D`
+  défragmente, et la tâche planifiée ne fait rien.
+- **BitLocker** : chiffrer d'abord le volume en NTFS, le déverrouiller, puis le formater en XFS
+  avec VolFormat. BitLocker garde ses clés à trois endroits du volume, où rien ne peut être
+  écrit : ils sont réservés dans le fichier `.bitlocker-reserved`, qui ne peut être ni modifié ni
+  supprimé. Un outil qui ne le fait pas, comme `mkfs.xfs` sous Linux, ne doit pas formater ce volume.
 
 ## Liens
 

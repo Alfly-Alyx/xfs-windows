@@ -35,6 +35,7 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
 
 - Mounted read-only, or refused: quotas, realtime section, external journal, and features
   newer than Linux 6.6. The old v4 format is read-only.
+- Files and folders protected on Linux by `chattr +i` or `+a` can't be changed on Windows.
 - Access rights are not translated: every user of Windows can access the whole volume. New
   files get the owner and the rights of their directory.
 - No extended attributes, named streams, compression, encryption or `fsutil hardlink list`.
@@ -98,6 +99,20 @@ the tool of a filesystem. This window only shows whether the repair succeeded: t
 in the Application log of Windows (source `XFS for Windows`). If the driver can't replay the
 journal of the disk, a repair that you ask for erases it, with a message there: the last changes
 made before the disk was unplugged can be lost.
+
+## Encrypted volumes
+
+XFS works inside a volume that another program unlocked: VeraCrypt or BitLocker. Mount, writes,
+repair and defragmentation are the same as on an ordinary disk. While the volume is locked,
+nothing is mounted, checked or written there. LUKS partitions are ignored.
+
+- **VeraCrypt**: create the volume without a filesystem, unlock it, then format it with VolFormat.
+  TRIM only works on an encrypted partition or disk, if it is allowed in the options of VeraCrypt.
+  Without a disk type given by VeraCrypt, `xfsdefrag X: /D` defragments, and the task does nothing.
+- **BitLocker**: encrypt the volume with NTFS first, unlock it, then format it as XFS with
+  VolFormat. BitLocker keeps its keys in three places inside the volume, where nothing can be
+  written: they are reserved in the file `.bitlocker-reserved`, which can't be changed or deleted.
+  A tool that does not do this, such as `mkfs.xfs` on Linux, must not format this volume.
 
 ## Links
 
