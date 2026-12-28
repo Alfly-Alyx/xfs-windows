@@ -89,9 +89,9 @@ change or remove `uraw.dll`.
 
 When the driver finds damage, at the mount or while reading, it reports it to Windows
 (`FSCTL_IS_VOLUME_DIRTY`, the `FSRTL_VOLUME_NEEDS_CHKDSK` event, and event 55 of the System
-log), so that a repair can be offered: a future version of VolFormat asks the question. Nothing is repaired without your consent. A disk that was only unplugged is not
-damaged: its journal is replayed. A disk where only an old XFS header is left, under a RAID or LVM for
-example, is neither mounted nor repaired.
+log), so that Windows can offer a repair. Nothing is repaired without your consent. A disk that
+was only unplugged is not damaged: its journal is replayed. A disk where only an old XFS header
+is left, under a RAID or LVM for example, is neither mounted nor repaired.
 
 Setup also puts a copy of `uxfs.dll` in `System32`, where the repair window of Windows looks for
 the tool of a filesystem. This window only shows whether the repair succeeded: the messages are

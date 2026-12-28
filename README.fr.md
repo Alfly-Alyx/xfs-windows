@@ -92,10 +92,9 @@ l'installation. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dl
 
 Quand le driver trouve un dégât, au montage ou en lisant, il le signale à Windows
 (`FSCTL_IS_VOLUME_DIRTY`, l'événement `FSRTL_VOLUME_NEEDS_CHKDSK` et l'événement 55 du journal
-Système), pour qu'une réparation puisse être proposée : une future version de VolFormat pose la
-question. Rien n'est réparé sans votre accord. Un disque simplement débranché n'est
-pas abîmé : son journal est rejoué. Un disque où il ne reste qu'un ancien en-tête XFS, sous un RAID
-ou LVM par exemple, n'est ni monté ni réparé.
+Système), pour que Windows puisse proposer une réparation. Rien n'est réparé sans votre accord.
+Un disque simplement débranché n'est pas abîmé : son journal est rejoué. Un disque où il ne reste
+qu'un ancien en-tête XFS, sous un RAID ou LVM par exemple, n'est ni monté ni réparé.
 
 L'installateur met aussi une copie de `uxfs.dll` dans `System32`, où la fenêtre de réparation de
 Windows cherche l'outil d'un système de fichiers. Cette fenêtre montre seulement si la réparation

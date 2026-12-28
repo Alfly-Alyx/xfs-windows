@@ -468,46 +468,86 @@ static int by_number(const void *a, const void *b)
 	return (x > y) - (x < y);
 }
 
-/* 0, or the error: ERROR_BUSY if one of the disks is taken */
-static DWORD take_turn(HANDLE volume, struct turn *t)
+static DWORD take(struct turn *t, const WCHAR *name)
+{
+	HANDLE	h;
+	DWORD	r;
+
+	if (t->nr == MAX_DISKS)
+		return ERROR_TOO_MANY_NAMES;
+	h = CreateMutexW(NULL, FALSE, name);
+	if (!h)
+		return GetLastError() == ERROR_ACCESS_DENIED ? ERROR_BUSY : GetLastError();
+	r = WaitForSingleObject(h, 0);
+	if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) {
+		t->held[t->nr++] = h;
+		return 0;
+	}
+	r = r == WAIT_TIMEOUT ? ERROR_BUSY : GetLastError();
+	CloseHandle(h);
+	return r;
+}
+
+/*
+ * 0, or the error: ERROR_BUSY if one of the disks is taken. *disk: number of the only disk
+ * of the volume, or -1. Encryption programs give no disk for some volumes, such as one kept
+ * in a file: the turn is then for the volume alone.
+ */
+static DWORD take_turn(HANDLE volume, WCHAR letter, struct turn *t, LONG *disk)
 {
 	union {
 		VOLUME_DISK_EXTENTS	e;
 		BYTE			room[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)];
 	}	d;
-	WCHAR	name[48];
-	HANDLE	h;
-	DWORD	i, r, got;
+	WCHAR	name[300], drive[] = { letter, L':', 0 }, *c;
+	DWORD	i, r = 0, got;
 
 	t->nr = 0;
+	*disk = -1;
 	if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &d, sizeof(d), &got,
-			     NULL))
-		return GetLastError();
+			     NULL)) {
+		if (GetLastError() != ERROR_INVALID_FUNCTION && GetLastError() != ERROR_NOT_SUPPORTED)
+			return GetLastError();
+		wcscpy(name, L"Global\\VolFormatOptimize-Volume");
+		c = name + wcslen(name);
+		if (!QueryDosDeviceW(drive, c, 200))
+			return GetLastError();
+		for (; *c; c++)
+			if (*c == L'\\')
+				*c = L'-';
+		return take(t, name);
+	}
 	/* same order for all, and each disk only once */
 	qsort(d.e.Extents, d.e.NumberOfDiskExtents, sizeof(DISK_EXTENT), by_number);
-	for (i = 0; i < d.e.NumberOfDiskExtents; i++) {
+	for (i = 0; i < d.e.NumberOfDiskExtents && !r; i++) {
 		if (i && d.e.Extents[i].DiskNumber == d.e.Extents[i - 1].DiskNumber)
 			continue;
-		r = t->nr < MAX_DISKS ? 0 : ERROR_TOO_MANY_NAMES;
-		if (!r) {
-			swprintf(name, 48, L"Global\\VolFormatOptimize-Disk%lu", d.e.Extents[i].DiskNumber);
-			h = CreateMutexW(NULL, FALSE, name);
-			if (!h) {
-				r = GetLastError() == ERROR_ACCESS_DENIED ? ERROR_BUSY : GetLastError();
-			} else {
-				r = WaitForSingleObject(h, 0);
-				if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) {
-					t->held[t->nr++] = h;
-					continue;
-				}
-				r = r == WAIT_TIMEOUT ? ERROR_BUSY : GetLastError();
-				CloseHandle(h);
-			}
-		}
-		end_turn(t);
-		return r;
+		swprintf(name, 300, L"Global\\VolFormatOptimize-Disk%lu", d.e.Extents[i].DiskNumber);
+		r = take(t, name);
 	}
-	return 0;
+	if (r)
+		end_turn(t);
+	else if (t->nr == 1)
+		*disk = d.e.Extents[0].DiskNumber;
+	return r;
+}
+
+/* An encrypted volume may not say whether the disk under it is a hard disk: ask the disk. */
+static int disk_seeks(LONG disk)
+{
+	WCHAR	name[40];
+	HANDLE	h;
+	int	seek;
+
+	if (disk < 0)
+		return -1;
+	swprintf(name, 40, L"\\\\.\\PhysicalDrive%ld", disk);
+	h = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+	seek = property(h, StorageDeviceSeekPenaltyProperty);
+	CloseHandle(h);
+	return seek;
 }
 
 static int one_volume(WCHAR letter, WCHAR action)
@@ -517,6 +557,7 @@ static int one_volume(WCHAR letter, WCHAR action)
 	WCHAR		fs[32] = L"", serial[9];
 	DWORD		spc = 0, bps = 0, a, b, id = 0, flags = 0;
 	struct turn	turn = { .nr = 0 };
+	LONG		disk = -1;
 	int		seek, trim, code = 0;
 
 	if (!GetVolumeInformationW(root, NULL, 0, &id, NULL, &flags, fs, 32) || wcscmp(fs, L"XFS")) {
@@ -538,7 +579,7 @@ static int one_volume(WCHAR letter, WCHAR action)
 			CloseHandle(v.h);
 		return NO_ACCESS;
 	}
-	a = action == L'A' ? 0 : take_turn(v.h, &turn);
+	a = action == L'A' ? 0 : take_turn(v.h, letter, &turn, &disk);
 	if (a) {
 		if (a == ERROR_BUSY)
 			fwprintf(stderr, T("%lc: the disk is already being optimized.\n",
@@ -551,6 +592,8 @@ static int one_volume(WCHAR letter, WCHAR action)
 		return scheduled ? 0 : BUSY;	/* the task will come back */
 	}
 	seek = property(v.h, StorageDeviceSeekPenaltyProperty);
+	if (seek < 0)
+		seek = disk_seeks(disk);
 	trim = property(v.h, StorageDeviceTrimProperty);
 	if (verbose)
 		wprintf(L"%lc: seek penalty %d, TRIM %d\n", letter, seek, trim);
