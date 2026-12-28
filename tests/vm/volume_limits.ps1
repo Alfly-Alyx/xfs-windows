@@ -48,7 +48,7 @@ function Fill { robocopy C:\Windows\System32\drivers V:\copie /E /R:0 /W:0 /NFL 
 $list = @(Get-ChildItem C:\Windows\System32\drivers -Recurse -File -Force -EA 0 | % { $h = (Get-FileHash $_.FullName -EA 0).Hash; if ($h) { [pscustomobject]@{ Path = $_.FullName.Substring('C:\Windows\System32\drivers'.Length); Hash = $h } } })
 # Windows can update its own files during the test: the copy is then compared with the new ones
 function Different { $n = 0; foreach ($k in $list) { $h = (Get-FileHash "V:\copie$($k.Path)" -EA 0).Hash; if ($h -eq $k.Hash) { continue }
-    $now = (Get-FileHash "C:\Windows\System32\drivers$($k.Path)" -EA 0).Hash; [Console]::WriteLine("  $($k.Path) : au debut $($k.Hash), maintenant $now, copie $h"); if (!$now -or $h -ne $now) { $n++ } }; $n }
+    $now = (Get-FileHash "C:\Windows\System32\drivers$($k.Path)" -EA 0).Hash; if ($n -lt 10) { [Console]::WriteLine("  $($k.Path) : au debut $($k.Hash), maintenant $now, copie $h") }; if (!$now -or $h -ne $now) { $n++ } }; $n }
 function Fs { "$((New-Object IO.DriveInfo 'V').DriveFormat)" }
 
 if (!$Unplug) {
@@ -128,9 +128,9 @@ Check 'les trois copies donnent la meme zone' @($z[3..5] | % { "$_" } | select -
 Check 'ecriture permise : le driver a trouve toutes les zones dans le fichier reserve' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*'
 # a file moved right before each place, and another one that must not go into it
 New-Item -ItemType Directory V:\bord | Out-Null; $g = New-Object Random 4; $b = New-Object byte[] 65536; $edge = @{}
-foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $f = "V:\bord\$first"; $g.NextBytes($b); [IO.File]::WriteAllBytes($f, $b); [IO.File]::WriteAllBytes("$f.non", $b); $edge[$f] = Sha $f
+foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $f = "V:\bord\$first"; $g.NextBytes($b); foreach ($k in $f, "$f.non") { $o = [IO.File]::Create($k); $o.Write($b, 0, $b.Length); $o.Flush($true); $o.Close() }; $edge[$f] = Sha $f
   Check "zone $($p[0]) : fichier place juste avant" ([Big]::Move('\\.\V:', $f, $first - 16, 16)) 0
-  Check '  deplacement dans la zone refuse' ([Big]::Move('\\.\V:', "$f.non", $first, 1) -ne 0) True }
+  Check '  deplacement dans la zone refuse' ([Big]::Move('\\.\V:', "$f.non", $first, 16)) 5 }
 $all = @{}; Get-ChildItem V:\plein, V:\bord | % { $all[$_.Name] = @(Extents $_.FullName) }
 foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
   Check "zone $($p[0]) : aucun fichier dedans" "$(foreach ($c in $first..$last) { Holder $all $c })" ''
