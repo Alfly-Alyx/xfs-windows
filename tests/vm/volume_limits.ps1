@@ -46,7 +46,9 @@ function Wait-BitLocker($state) { foreach ($i in 1..100) { $s = "$((Get-BitLocke
 function Format-Xfs { Check 'formatage en XFS' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' LIMITES 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
 function Fill { robocopy C:\Windows\System32\drivers V:\copie /E /R:0 /W:0 /NFL /NDL /NP /NJH /NJS | Out-Null; Check 'copie' $LASTEXITCODE '[0-7]' }
 $list = @(Get-ChildItem C:\Windows\System32\drivers -Recurse -File -Force -EA 0 | % { $h = (Get-FileHash $_.FullName -EA 0).Hash; if ($h) { [pscustomobject]@{ Path = $_.FullName.Substring('C:\Windows\System32\drivers'.Length); Hash = $h } } })
-function Different { @($list | ? { (Get-FileHash "V:\copie$($_.Path)" -EA 0).Hash -ne $_.Hash }).Count }
+# Windows can update its own files during the test: the copy is then compared with the new ones
+function Different { $n = 0; foreach ($k in $list) { $h = (Get-FileHash "V:\copie$($k.Path)" -EA 0).Hash; if ($h -eq $k.Hash) { continue }
+    $now = (Get-FileHash "C:\Windows\System32\drivers$($k.Path)" -EA 0).Hash; [Console]::WriteLine("  $($k.Path) : au debut $($k.Hash), maintenant $now, copie $h"); if (!$now -or $h -ne $now) { $n++ } }; $n }
 function Fs { "$((New-Object IO.DriveInfo 'V').DriveFormat)" }
 
 if (!$Unplug) {
@@ -70,7 +72,7 @@ Title 'XFS sans zones reservees dans BitLocker (copie d''une image de Linux)'
 New-Disk SANS 700 V; New-BitLocker -used; "  $(Wait-BitLocker 'FullyEncrypted*')"
 $e = ''; try { [Raw]::Copy("$Files\linux.img", 0, '\\.\V:', 0, (Get-Item $Files\linux.img).Length) } catch { $e = "$_" }; "  copie : $e"
 $bitlocker = $true; $u = Lock V; $sum = [Raw]::Look("\\.\PhysicalDrive$(Number SANS)", $MiB, 698 * $MiB)[0]; $u = Unlock bitlocker V; Start-Sleep 2
-Check 'monte' (Fs) XFS; Check 'lecture seule' "$(fsutil fsinfo volumeinfo V:)" '*Read-Only*'
+Check 'monte' (Fs) XFS; Check 'lecture seule' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadOnly*'
 Check 'ecriture refusee' "$(try { [IO.File]::WriteAllText('V:\essai', 'x'); 'acceptee' } catch { '{0:x}' -f $_.Exception.InnerException.HResult })" 80070013
 Check 'reparation refusee' (Uxfs $uxfs V: f) '*ChkdskEx 0 *erreur 19*'
 $u = Lock V; Check 'rien n''est ecrit' ([Raw]::Look("\\.\PhysicalDrive$(Number SANS)", $MiB, 698 * $MiB)[0] -eq $sum) True; $u = Unlock bitlocker V
@@ -91,6 +93,13 @@ public static class Big {
         r[3 + i] = new long[] { BitConverter.ToInt64(c, 56), BitConverter.ToInt32(c, 28) * 512L }; }
       return r; } }
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint c, long[] i, int il, IntPtr o, int ol, out int n, IntPtr v);
+  // puts the start of a file at this cluster of the volume; 0, or the error
+  public static int Move(string volume, string file, long cluster, int count) { int n, e = 0;
+    IntPtr v = CreateFileW(volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero), f = CreateFileW(file, 0x80, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (!DeviceIoControl(v, 0x90074, new long[] { f.ToInt64(), 0, cluster, count }, 32, IntPtr.Zero, 0, out n, IntPtr.Zero)) e = Marshal.GetLastWin32Error();
+    CloseHandle(f); CloseHandle(v); return e; }
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   static void Stamp(byte[] b, int n) { for (int i = 0; i < b.Length; i += 4096) BitConverter.GetBytes((long)n << 32 | (uint)i | 1).CopyTo(b, i); }
   static byte[] Base() { var b = new byte[4 << 20]; new Random(3).NextBytes(b); return b; }
   public static int Fill(string dir, int max) { var b = Base(); int n = 0;
@@ -107,12 +116,18 @@ $n = (Get-DiskImage C:\GRAND.vhdx).Number; $z = [Big]::Places("\\.\PhysicalDrive
 function Extents($f) { @(fsutil file queryextents $f | % { if ($_ -match 'Clusters: 0x(\w+)\s+LCN: 0x(\w+)') { , @([Convert]::ToInt64($matches[2], 16), [Convert]::ToInt64($matches[1], 16)) } }) }
 function Holder($files, $c) { foreach ($k in $files.Keys) { foreach ($x in $files[$k]) { if ($c -ge $x[0] -and $c -lt $x[0] + $x[1]) { return $k } } } }
 New-Item -ItemType Directory V:\plein | Out-Null; $count = [Big]::Fill('V:\plein', 1500); "  $($count * 4) Mio ecrits ($([int]((Get-Date) - $begin).TotalSeconds) s)"
-$reserved = @{ zone = @(Extents V:\.bitlocker-reserved) }; "  .bitlocker-reserved : $(@($reserved.zone | % { "$($_[0]) $($_[1])" }) -join ' ; ')"
-$all = @{}; Get-ChildItem V:\plein | % { $all[$_.Name] = @(Extents $_.FullName) }
-foreach ($p in $z) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
-  Check "zone $($p[0]) reservee" "$(Holder $reserved $first) $(Holder $reserved $last) $(Holder $all $first)$(Holder $all $last)" 'zone zone '
-  "    fichier avant : $(Holder $all ($first - 1)) ; apres : $(Holder $all ($last + 1))" }
-Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0
+Check 'les trois copies donnent la meme zone' @($z[3..5] | % { "$_" } | select -Unique).Count 1
+Check 'ecriture permise : le driver a trouve toutes les zones dans le fichier reserve' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*'
+# a file moved right before each place, and another one that must not go into it
+New-Item -ItemType Directory V:\bord | Out-Null; $g = New-Object Random 4; $b = New-Object byte[] 65536; $edge = @{}
+foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $f = "V:\bord\$first"; $g.NextBytes($b); [IO.File]::WriteAllBytes($f, $b); [IO.File]::WriteAllBytes("$f.non", $b); $edge[$f] = Sha $f
+  Check "zone $($p[0]) : fichier place juste avant" ([Big]::Move('\\.\V:', $f, $first - 16, 16)) 0
+  Check '  deplacement dans la zone refuse' ([Big]::Move('\\.\V:', "$f.non", $first, 1) -ne 0) True }
+$all = @{}; Get-ChildItem V:\plein, V:\bord | % { $all[$_.Name] = @(Extents $_.FullName) }
+foreach ($p in $z[0..3]) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
+  Check "zone $($p[0]) : aucun fichier dedans" "$(foreach ($c in $first..$last) { Holder $all $c })" ''
+  Check '  fichiers juste avant et juste apres' "$(Holder $all ($first - 1)) $(Holder $all ($last + 1))" '?* ?*' }
+Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0; Check 'fichiers du bord abimes' @($edge.Keys | ? { (Sha $_) -ne $edge[$_] -or (Sha "$_.non") -ne $edge[$_] }).Count 0
 Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $u = Lock V; $bitlocker = $false
 "select vdisk file=C:\GRAND.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item C:\GRAND.vhdx
 }
