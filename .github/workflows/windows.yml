@@ -17,5 +17,6 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
           df -h /
       # branch ci/veille: a LUKS volume when Windows hibernates
+      # branch ci/coupe: the power goes off while BitLocker is being turned on
       # branch ci/court: a short test, with a trace of the driver
-      - run: sudo -E env COURT=${{ github.ref_name == 'ci/court' && '1' || '' }} bash tests/vm/${{ github.ref_name == 'ci/veille' && 'sleep.sh' || 'run.sh' }}
+      - run: sudo -E env COURT=${{ github.ref_name == 'ci/court' && '1' || '' }} COUPE=${{ github.ref_name == 'ci/coupe' && '1' || '' }} bash tests/vm/${{ (github.ref_name == 'ci/veille' || github.ref_name == 'ci/coupe') && 'sleep.sh' || 'run.sh' }}

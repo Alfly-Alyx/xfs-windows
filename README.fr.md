@@ -16,6 +16,7 @@ contenu peut être perdu.
 | `xfsdefrag.exe` | TRIM et défragmentation |
 | `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour `chkdsk` et la fenêtre de réparation |
 | `xfsunlock.exe` | demande le mot de passe d'un volume LUKS, pour le driver ([LUKS](#luks)) |
+| `xfsbitlocker.exe`, `xfsmenu.dll` | activer BitLocker sur un volume XFS ; ne montrer nos entrées du clic droit que là où elles servent |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | les outils de Linux, pour des fichiers image seulement ; non installés |
 
 Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pas WinFsp.
@@ -23,7 +24,8 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
 ## Le driver
 
 - Les volumes XFS se montent tout seuls et reçoivent une lettre, sur les disques internes
-  et externes. Un disque interne garde sa lettre après un redémarrage, comme avec NTFS.
+  et externes, y compris quand la partition a été créée par Linux. Un disque interne garde sa lettre
+  après un redémarrage, comme avec NTFS.
 - Les modifications passent par le journal XFS, au format de Linux. Quand un disque est
   débranché sans être éjecté, le montage suivant, sous Windows ou sous Linux, rejoue le
   journal : le système de fichiers reste cohérent. Comme avec NTFS, ce qu'un programme
@@ -120,7 +122,9 @@ ordinaire. Tant que le volume est verrouillé, rien n'y est monté, vérifié ni
   avec VolFormat. TRIM ne marche que sur une partition ou un disque chiffré, si les options de
   VeraCrypt l'autorisent. Si VeraCrypt ne donne pas le type du disque, `xfsdefrag X: /D`
   défragmente, et la tâche planifiée ne fait rien.
-- **BitLocker** : chiffrer d'abord le volume en NTFS, le déverrouiller, puis le formater en XFS
+- **BitLocker**, sur un volume déjà en XFS : clic droit sur le lecteur, puis « Activer BitLocker
+  (XFS) » ([fonctionnement](#activer-bitlocker)). Les fichiers restent en place.
+- **BitLocker**, sur un nouveau volume : le chiffrer d'abord en NTFS, le déverrouiller, puis le formater en XFS
   avec VolFormat. BitLocker garde ses clés à trois endroits du volume, où rien ne peut être
   écrit : ils sont réservés dans le fichier `.bitlocker-reserved`, qui ne peut être ni modifié ni
   supprimé. Un volume formaté là par un outil qui ne le fait pas, comme `mkfs.xfs` sous Linux, est
@@ -129,6 +133,21 @@ ordinaire. Tant que le volume est verrouillé, rien n'y est monté, vérifié ni
   BitLocker peut aussi les déplacer dans ses propres fichiers, `FVE2.*` dans `System Volume
   Information` : seul Windows peut les modifier. Windows peut désactiver BitLocker : les fichiers
   restent, et le volume devient un volume XFS ordinaire.
+
+### Activer BitLocker
+
+Windows ne propose BitLocker que sur ses propres systèmes de fichiers, qu'il reconnaît au premier
+secteur du disque. `xfsbitlocker.exe` demande au driver de remplacer ce secteur par un autre qui
+ressemble à NTFS, ouvre la fenêtre BitLocker de Windows, puis fait remettre l'en-tête XFS dès que
+BitLocker a commencé, ou quand vous fermez la fenêtre. Windows Famille n'a pas cette fenêtre : l'entrée
+n'y est pas affichée.
+
+L'en-tête XFS n'est jamais perdu : le secteur de remplacement en contient une copie, et chacun est écrit
+d'un seul coup. Si le disque est débranché ou si le PC s'arrête à ce moment, le driver remet l'en-tête la
+prochaine fois que XFS for Windows monte le disque. **D'ici là, Linux et un PC sans XFS for Windows ne
+reconnaissent pas ce disque : ne le formatez pas, rebranchez-le à un PC qui a XFS for Windows.**
+
+Avec une commande à la place de la fenêtre : `xfsbitlocker.exe X: manage-bde -on X: -pw`.
 
 ### LUKS
 
@@ -241,6 +260,7 @@ Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 - `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
 - `third_party/volformat` : interface de VolFormat (MIT), sans modification.
 - `luks/` : en-têtes LUKS, clés et déchiffrement ; `win/luks` : `xfsunlock.exe`.
+- `win/bitlocker` : `xfsbitlocker.exe` ; `win/menu` : `xfsmenu.dll`.
 - `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
 - `win/` : couche d'adaptation Windows.
 
