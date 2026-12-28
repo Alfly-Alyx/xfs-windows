@@ -72,20 +72,33 @@ mask(HANDLE h, ULONG what, ULONG *answer)
 			       answer ? sizeof(*answer) : 0, &done, NULL) ? 0 : GetLastError();
 }
 
+static DWORD
+serial(HANDLE h)
+{
+	DWORD	number = 0;
+
+	return GetVolumeInformationByHandleW(h, NULL, 0, &number, NULL, NULL, NULL, 0) ? number : 0;
+}
+
 /*
  * TRUE: BitLocker has started. The volume can have been dismounted since the last time: the
- * driver has then put the header back, and the mask is asked again.
+ * driver has then put the header back, and the mask is asked again. Not if the disk was
+ * unplugged: this letter can be another disk by now, or the same one, whose header must stay.
  */
 static BOOL
-started(HANDLE *h)
+started(HANDLE *h, DWORD number, BOOL *unplugged)
 {
 	ULONG	yes = 0;
+	DWORD	error = mask(*h, XFSWIN_MASK_QUERY, &yes);
 
-	if (!mask(*h, XFSWIN_MASK_QUERY, &yes))
+	if (!error)
 		return yes;
+	*unplugged = *h != INVALID_HANDLE_VALUE && error != ERROR_NOT_READY;
+	if (*unplugged)
+		return FALSE;
 	CloseHandle(*h);
 	*h = open_volume();
-	if (*h == INVALID_HANDLE_VALUE || mask(*h, XFSWIN_MASK_QUERY, &yes))
+	if (*h == INVALID_HANDLE_VALUE || serial(*h) != number || mask(*h, XFSWIN_MASK_QUERY, &yes))
 		return FALSE;
 	if (!yes)
 		mask(*h, XFSWIN_MASK_ON, NULL);
@@ -135,7 +148,8 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *unused, int show)
 	WCHAR			**argv, *command;
 	HANDLE			h;
 	ULONG			yes = 0;
-	DWORD			error, over = WAIT_TIMEOUT;
+	DWORD			error, number, over = WAIT_TIMEOUT;
+	BOOL			unplugged = FALSE;
 	int			argc, i;
 
 	(void)self; (void)before; (void)unused; (void)show;
@@ -164,6 +178,7 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *unused, int show)
 			TITLE, MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND) != IDOK)
 		return NOT_STARTED;
 
+	number = serial(h);
 	error = mask(h, XFSWIN_MASK_ON, NULL);
 	if (error)
 		return say_error(IMPOSSIBLE, T("This volume can't be prepared for BitLocker. Nothing was changed.",
@@ -175,13 +190,13 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *unused, int show)
 					   "La fenêtre de BitLocker n'a pas pu être ouverte."), error);
 	}
 	/* a few more seconds after the end of the window: the service of BitLocker does the work */
-	for (i = 0; i < 20 && !(yes = started(&h)); i += over != WAIT_TIMEOUT) {
+	for (i = 0; i < 20 && !(yes = started(&h, number, &unplugged)) && !unplugged; i += over != WAIT_TIMEOUT) {
 		if (over == WAIT_TIMEOUT)
 			over = WaitForSingleObject(p.hProcess, 250);
 		else
 			Sleep(250);
 	}
-	error = h == INVALID_HANDLE_VALUE ? ERROR_INVALID_HANDLE : mask(h, XFSWIN_MASK_OFF, NULL);
+	error = h == INVALID_HANDLE_VALUE || unplugged ? ERROR_INVALID_HANDLE : mask(h, XFSWIN_MASK_OFF, NULL);
 	if (h != INVALID_HANDLE_VALUE)
 		CloseHandle(h);			/* puts the header back in any case */
 	if (script)

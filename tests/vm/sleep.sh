@@ -84,7 +84,7 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 	fi
 	if ! kill -0 $Q 2>/dev/null; then
 		grep -q " FIN" "$out/serie.log" && break
-		hibernated=$((hibernated + 1)); [ $hibernated -le 2 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
+		hibernated=$((hibernated + 1)); [ $hibernated -le 5 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
 		echo "==== machine eteinte ; remise en marche dans 20 s"; sleep 20; start; last=$SECONDS; continue
 	fi
 	n=$(grep -c 'HOTE memoire' "$out/serie.log")

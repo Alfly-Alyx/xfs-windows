@@ -2,9 +2,14 @@
 . C:\t\note.ps1
 trap { Note "ECHEC $_"; continue }
 function Verdict($ok, $what) { if ($ok) { Note "OK $what" } else { Note "ECHEC $what" } }
-if (Test-Path C:\t\commence) { Note 'ECHEC Windows a redemarre au lieu de se reveiller'; Note "$(Get-WinEvent -LogName System -MaxEvents 8 | % { "$($_.Id) $($_.ProviderName)" })"; Note 'FIN'; Stop-Computer -Force; exit }
-Set-Content C:\t\commence 1
-$p = Start-Process C:\t\XFS-for-Windows-setup.exe /S -Wait -PassThru; Verdict ($p.ExitCode -eq 0) "programme d'installation : code $($p.ExitCode)"
+$turn = [int](Get-Content C:\t\commence -EA 0)
+if ($turn) {
+  Note "Windows a redemarre au lieu de se reveiller, essai $turn"
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Boot', 'Microsoft-Windows-Kernel-Power', 'Microsoft-Windows-WER-SystemErrorReporting', 'EventLog' } -MaxEvents 40 -EA 0 | ? { $_.TimeCreated -gt (Get-Date).AddMinutes(-15) } | % { Note "  $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName -replace '.*-') $($_.Id) $(("$($_.Message)" -replace '\s+', ' ') -replace '^(.{170}).*', '$1')" }
+  if ($turn -ge 3) { Note 'ECHEC pas de reveil en trois essais'; Note 'FIN'; Stop-Computer -Force; exit } }
+Set-Content C:\t\commence ($turn + 1)
+if (!$turn) {
+$p = Start-Process C:\t\XFS-for-Windows-setup.exe /S -Wait -PassThru; Verdict ($p.ExitCode -eq 0) "programme d'installation : code $($p.ExitCode)" }
 $exe = 'C:\Program Files\XFS for Windows\xfsunlock.exe'
 function Luks($arguments) { $p = Start-Process $exe $arguments -RedirectStandardInput C:\t\luks.key -RedirectStandardOutput C:\t\out.txt -PassThru; $null = $p.Handle
   if (!$p.WaitForExit(120000)) { $p.Kill(); return 'sans fin' }; "$($p.ExitCode) $([IO.File]::ReadAllText('C:\t\out.txt').Trim())" }

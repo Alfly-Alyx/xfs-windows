@@ -154,7 +154,9 @@ mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG o
 
 	if (!buf || in_len < sizeof(ULONG))
 		return STATUS_INVALID_PARAMETER;
-	if (vcb->flags & (VCB_DISMOUNTED | VCB_LOST))
+	if (vcb->flags & VCB_LOST)		/* unplugged: xfsbitlocker.exe gives up */
+		return STATUS_DEVICE_REMOVED;
+	if (vcb->flags & VCB_DISMOUNTED)
 		return STATUS_VOLUME_DISMOUNTED;
 	switch (*buf) {
 	case XFSWIN_MASK_OFF:

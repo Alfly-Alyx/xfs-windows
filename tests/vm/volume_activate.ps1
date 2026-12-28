@@ -67,8 +67,11 @@ foreach ($used in 'oui', 'non') { Make "COUP$used"; Disk $name detach; Copy-Item
 
 Title 'assistant de Windows'
 Make ASSIST; (New-Object -ComObject Shell.Application).MinimizeAll(); $p = Start-Process $exe V: -PassThru; Start-Sleep 3; Picture question
-[Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 12; Picture assistant; Check 'pendant' (First) masque
-Get-Process | ? { $_.ProcessName -like 'BitLockerWizard*' } | % { "  $($_.ProcessName) [$($_.MainWindowTitle)]"; Stop-Process -Id $_.Id -Force }; $h = $p.WaitForExit(30000); Check 'ferme sans activer' "$h $(First)" 'True XFSB'; Disk $name detach
+[Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 12; Picture assistant; $w = Get-Process | ? { $_.ProcessName -like 'BitLockerWizard*' }; Check 'fenetre de Windows' "$($w.MainWindowTitle)" '*(V:)*'; "  pendant : $(First), $(Status)"
+# "Cancel": BitLocker takes its own data away; if it does not, it does when the disk comes back
+$u = (New-Object -ComObject WScript.Shell).AppActivate($w.Id); Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 3; Picture annule; if (!$w.HasExited) { '  fenetre toujours ouverte'; $w.Kill() }
+$h = $p.WaitForExit(30000); Check 'annule' "$h $($p.ExitCode) $(Fs)" 'True [01] XFS'; "  ensuite : $(First), $(Status), entree [$(Verbs V)]"; Check 'fichiers abimes' (Spoiled) $none
+Disk $name detach; Again; Check 'rebranche' "$(Fs) $(First)" 'XFS XFSB'; Check 'fichiers abimes' (Spoiled) $none; Check 'entree sur XFS' (Verbs V) 'Turn on BitLocker (XFS)'; Disk $name detach
 
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
