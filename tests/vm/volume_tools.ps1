@@ -116,3 +116,11 @@ function Unlock($volume, $letter) {
 function Enable-Feature {
   if (Get-Command Install-WindowsFeature -EA 0) { Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools | Out-Null }
   Import-Module BitLocker -WarningAction SilentlyContinue -Scope Global }
+# our entries of the context menu of a drive; without a letter: of "This PC"
+$shell = New-Object -ComObject Shell.Application
+function Verbs($l) { $i = $(if ($l) { $shell.NameSpace(17).ParseName("${l}:\") } else { $shell.NameSpace(17).Self }); "$(@($i.Verbs() | % { $_.Name -replace '&' } | ? { $_ -match 'XFS' }) -join ' + ')" }
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+function Picture($name) { $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; $g = [Drawing.Graphics]::FromImage($b)
+  try { $g.CopyFromScreen(0, 0, 0, 0, $b.Size) } catch { "  image impossible : $_"; return }; $m = New-Object IO.MemoryStream
+  $c = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | ? MimeType -eq 'image/jpeg'; $q = New-Object Drawing.Imaging.EncoderParameters 1; $q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]40)
+  $b.Save($m, $c, $q); $t = [Convert]::ToBase64String($m.ToArray()); for ($i = 0; $i -lt $t.Length; $i += 4000) { "IMAGE $name $($t.Substring($i, [Math]::Min(4000, $t.Length - $i)))" } }

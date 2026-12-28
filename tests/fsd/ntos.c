@@ -352,6 +352,12 @@ NTSTATUS NTAPI my_ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYP
 }
 VOID NTAPI my_ProbeForRead(const VOID *p, SIZE_T l, ULONG a) { (void)p; (void)l; (void)a; }
 LONG_PTR FASTCALL my_ObfReferenceObject(PVOID o) { check(o == &disk.dev, "reference inattendue"); return ++disk.refs; }
+PDEVICE_OBJECT NTAPI my_IoGetAttachedDeviceReference(PDEVICE_OBJECT dev)
+{
+	disk.refs++;
+	return dev;
+}
+
 LONG_PTR FASTCALL my_ObfDereferenceObject(PVOID o)
 {
 	if (o == &some_file)
@@ -423,6 +429,11 @@ static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 	uint64_t	place[4] = { 0 };
 	ULONG		size;
 
+	/* VISIBLE=1: no BitLocker, the disk shows the same as the volume */
+	if (getenv("VISIBLE") && off == PARTITION) {
+		check(!host_disk_read(buf, len, 0), "lecture du disque");
+		return;
+	}
 	memset(buf, 0xDB, len);
 	if (!bitlocker(place, &size) || len < 512)
 		return;
@@ -521,7 +532,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		case IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: {
 			PVOLUME_DISK_EXTENTS	e = irp->UserBuffer;
 
-			if (!getenv("BITLOCKER"))
+			if (!getenv("BITLOCKER") && !getenv("VISIBLE"))
 				break;
 			memset(e, 0, sizeof(*e));
 			e->NumberOfDiskExtents = 1;
@@ -571,6 +582,7 @@ void insert_disk(void)
 	for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++)
 		disk.driver.MajorFunction[i] = disk_dispatch;
 	disk.dev.Type = IO_TYPE_DEVICE;
+	disk.dev.DeviceType = FILE_DEVICE_DISK;
 	disk.dev.DriverObject = &disk.driver;
 	disk.dev.StackSize = 3;
 	disk.gone = FALSE;
@@ -1248,7 +1260,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IofCallDriver), S(IofCompleteRequest),
 	S(IoBuildDeviceIoControlRequest), S(IoCreateDevice), S(IoDeleteDevice), S(IoRegisterFileSystem),
 	S(IoRegisterPlugPlayNotification), S(IoAllocateWorkItem), S(IoFreeWorkItem), S(IoQueueWorkItem),
-	S(IoGetDeviceObjectPointer), S(ObfReferenceObject), S(ObfDereferenceObject), S(IoVerifyVolume),
+	S(IoGetDeviceObjectPointer), S(IoGetAttachedDeviceReference), S(ObfReferenceObject), S(ObfDereferenceObject), S(IoVerifyVolume),
 	S(CcInitializeCacheMap), S(CcUninitializeCacheMap), S(CcPurgeCacheSection), S(MmFlushImageSection),
 	S(CcCopyRead), S(CcMdlRead), S(CcMdlReadComplete), { "FsRtlCopyRead", unused },
 	{ "FsRtlMdlReadDev", unused }, { "FsRtlMdlReadCompleteDev", unused }, S(FsRtlAllocateFileLock),

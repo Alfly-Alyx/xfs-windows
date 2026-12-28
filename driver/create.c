@@ -841,6 +841,7 @@ fsd_cleanup(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (vcb->locker == file)
 		FsRtlNotifyVolumeEvent(file, FSRTL_VOLUME_UNLOCK);
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+	mask_cleanup(vcb, file);
 	if (vcb->locker == file) {
 		unlock_volume(vcb);
 		unlocked = TRUE;

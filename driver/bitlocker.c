@@ -53,6 +53,17 @@ add(struct vcb *vcb, ULONGLONG off, ULONGLONG len)
 	return TRUE;
 }
 
+/* What the first sector of the partition, on the disk, says: where the places are. 0: no BitLocker */
+static ULONG
+bitlocker_at(const UCHAR *buf)
+{
+	if (same(buf + 3, SIGNATURE, 8))
+		return 176;
+	if (same(buf + 424, to_go[0], 16) || same(buf + 424, to_go[1], 16))
+		return 440;
+	return 0;
+}
+
 /* start: place of the partition on the disk. FALSE: encrypted, but the places are not known. */
 static BOOLEAN
 read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
@@ -62,13 +73,10 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 
 	if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start)))
 		return TRUE;
-	if (same(buf + 3, SIGNATURE, 8))
-		at = 176;
-	else if (same(buf + 424, to_go[0], 16) || same(buf + 424, to_go[1], 16))
-		at = 440;
-	else
+	at = bitlocker_at(buf);
+	if (!at)
 		/* the volume begins with XFS, the disk under it with FAT: encrypted, but how? */
-		return buf[0] != 0xEB || buf[510] != 0x55 || buf[511] != 0xAA;
+		return mask_remove(buf) || buf[0] != 0xEB || buf[510] != 0x55 || buf[511] != 0xAA;
 	for (i = 0; i < 3; i++) {
 		RtlCopyMemory(&place, buf + at + 8 * i, 8);
 		if (!add(vcb, place, AREA_SIZE))
@@ -83,37 +91,73 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 	return add(vcb, place, (ULONGLONG)sectors * 512);
 }
 
-/* Fills vcb->areas. FALSE: this volume must not be written. */
-BOOLEAN
-find_areas(struct vcb *vcb)
+/*
+ * The whole disk of this volume; the caller releases *file. NULL: none, or several, and BitLocker
+ * does not accept a volume made of several parts.
+ */
+static PDEVICE_OBJECT
+disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start)
 {
 	VOLUME_DISK_EXTENTS	where;
 	WCHAR			text[48], digits[12];
 	UNICODE_STRING		name = { 0, sizeof(text), text }, number = { 0, sizeof(digits), digits };
 	PDEVICE_OBJECT		disk;
-	PFILE_OBJECT		file;
-	PUCHAR			buf;
-	BOOLEAN			known = TRUE;
 
-	vcb->nr_areas = 0;
-	/* BitLocker does not accept a volume made of several parts */
 	if (vcb->sector > SECTOR_MAX ||
 	    !NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0,
 				   &where, sizeof(where))) || where.NumberOfDiskExtents != 1)
-		return TRUE;
+		return NULL;
 	RtlIntegerToUnicodeString(where.Extents[0].DiskNumber, 10, &number);
 	RtlAppendUnicodeToString(&name, L"\\Device\\Harddisk");
 	RtlAppendUnicodeStringToString(&name, &number);
 	RtlAppendUnicodeToString(&name, L"\\Partition0");
-	buf = ExAllocatePoolWithTag(NonPagedPoolNx, SECTOR_MAX, TAG_FSD);
-	if (!buf)
-		return FALSE;
+	*start = where.Extents[0].StartingOffset.QuadPart;
 	/* access to the attributes only: causes no mount */
-	if (NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, &file, &disk))) {
-		known = read_places(vcb, disk, where.Extents[0].StartingOffset.QuadPart, buf);
-		ObDereferenceObject(file);
+	return NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, file, &disk)) ? disk : NULL;
+}
+
+/* Fills vcb->areas. FALSE: this volume must not be written. */
+BOOLEAN
+find_areas(struct vcb *vcb)
+{
+	PDEVICE_OBJECT		disk;
+	PFILE_OBJECT		file;
+	ULONGLONG		start;
+	PUCHAR			buf;
+	BOOLEAN			known = FALSE;
+
+	vcb->nr_areas = 0;
+	disk = disk_under(vcb, &file, &start);
+	if (!disk)
+		return TRUE;
+	buf = ExAllocatePoolWithTag(NonPagedPoolNx, SECTOR_MAX, TAG_FSD);
+	if (buf) {
+		known = read_places(vcb, disk, start, buf);
+		ExFreePoolWithTag(buf, TAG_FSD);
 	}
-	ExFreePoolWithTag(buf, TAG_FSD);
+	ObDereferenceObject(file);
 	trace("places of BitLocker", vcb->nr_areas);
 	return known;
+}
+
+/* Now, not when the volume was mounted. */
+BOOLEAN
+has_bitlocker(struct vcb *vcb)
+{
+	PDEVICE_OBJECT		disk;
+	PFILE_OBJECT		file;
+	ULONGLONG		start;
+	PUCHAR			buf;
+	BOOLEAN			yes = FALSE;
+
+	disk = disk_under(vcb, &file, &start);
+	if (!disk)
+		return FALSE;
+	buf = ExAllocatePoolWithTag(NonPagedPoolNx, SECTOR_MAX, TAG_FSD);
+	if (buf) {
+		yes = NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start)) && bitlocker_at(buf);
+		ExFreePoolWithTag(buf, TAG_FSD);
+	}
+	ObDereferenceObject(file);
+	return yes;
 }

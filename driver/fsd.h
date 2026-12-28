@@ -145,6 +145,8 @@ struct vcb {				/* extension of the volume device */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
+	BOOLEAN		masked;			/* the first sector has a mask; see mask.c */
+	PFILE_OBJECT	mask_owner;
 	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
 	struct dirindex	*indexes;		/* under the core lock */
 };
@@ -185,6 +187,22 @@ NTSTATUS core_status(int error);
 /* bitlocker.c */
 BOOLEAN	find_areas(struct vcb *vcb);
 BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
+BOOLEAN	has_bitlocker(struct vcb *vcb);
+
+/* mask.c */
+#define MASK_SIZE	512
+struct mask_job {
+	struct vcb	*vcb;
+	BOOLEAN		on;
+	NTSTATUS	status;
+};
+BOOLEAN	mask_remove(PUCHAR sector);
+NTSTATUS mask_read(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
+NTSTATUS mask_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
+void	do_mask(void *mask_job);
+NTSTATUS mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG out_len,
+		    PULONG_PTR done);
+void	mask_cleanup(struct vcb *vcb, PFILE_OBJECT file);
 
 /* luks.c */
 struct crypt *luks_claim(PDEVICE_OBJECT device, const UCHAR *first);
@@ -195,6 +213,7 @@ void	luks_erase(struct crypt *c);
 void	luks_free(struct crypt *c);
 void	luks_forget(PFILE_OBJECT owner);
 NTSTATUS luks_unlock(PIRP irp, PIO_STACK_LOCATION sp);
+NTSTATUS luks_look(PIRP irp, PIO_STACK_LOCATION sp);
 void	luks_start(void);
 
 /* disk.c */

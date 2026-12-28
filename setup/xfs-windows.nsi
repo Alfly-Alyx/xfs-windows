@@ -14,7 +14,10 @@ Unicode true
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define FORMAT    "Software\VolFormat\FileSystems"
 !define CHECK     "Software\VolFormat\Checkers"
-!define DRIVEMENU "Software\Classes\Drive\shell"
+!define CLASSES   "Software\Classes"
+!define DRIVEMENU "${CLASSES}\Drive\shell"
+; classes of win/menu/xfsmenu.c, without their last digit
+!define STATE     "{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F"
 ; "This PC"
 !define PCMENU    "Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell"
 !define EVENTS    "System\CurrentControlSet\Services\EventLog\Application\XFS for Windows"
@@ -63,6 +66,8 @@ LangString UNLOCK ${LANG_ENGLISH} "Unlock with XFS"
 LangString UNLOCK ${LANG_FRENCH} "Déverrouiller avec XFS"
 LangString LOCK ${LANG_ENGLISH} "Lock with XFS"
 LangString LOCK ${LANG_FRENCH} "Verrouiller avec XFS"
+LangString BITLOCKER ${LANG_ENGLISH} "Turn on BitLocker (XFS)"
+LangString BITLOCKER ${LANG_FRENCH} "Activer BitLocker (XFS)"
 LangString NOVFBOX ${LANG_ENGLISH} "XFS for Windows is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
 LangString NOVFBOX ${LANG_FRENCH} "XFS for Windows est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
 
@@ -122,6 +127,23 @@ FunctionEnd
     ClearErrors
 !macroend
 
+; An entry in the context menu of the drives, and the class of xfsmenu.dll that shows or hides it.
+!macro Entry verb number text program arguments
+    WriteRegStr HKLM "${CLASSES}\CLSID\${STATE}${number}}" "" "${NAME}"
+    WriteRegStr HKLM "${CLASSES}\CLSID\${STATE}${number}}\InprocServer32" "" "$INSTDIR\xfsmenu.dll"
+    WriteRegStr HKLM "${CLASSES}\CLSID\${STATE}${number}}\InprocServer32" "ThreadingModel" "Both"
+    WriteRegStr HKLM "${DRIVEMENU}\${verb}" "" "${text}"
+    WriteRegStr HKLM "${DRIVEMENU}\${verb}" "Icon" "$INSTDIR\${program}"
+    WriteRegStr HKLM "${DRIVEMENU}\${verb}" "HasLUAShield" ""
+    WriteRegStr HKLM "${DRIVEMENU}\${verb}" "CommandStateHandler" "${STATE}${number}}"
+    WriteRegStr HKLM "${DRIVEMENU}\${verb}" "CommandStateSync" ""
+    WriteRegStr HKLM "${DRIVEMENU}\${verb}\command" "" '"$INSTDIR\${program}" ${arguments}'
+!macroend
+!macro NoEntry verb number
+    DeleteRegKey HKLM "${DRIVEMENU}\${verb}"
+    DeleteRegKey HKLM "${CLASSES}\CLSID\${STATE}${number}}"
+!macroend
+
 ; Before version 0.2, the product was called openXFS.
 !macro RemoveOldName
     ReadRegStr $2 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\openXFS" "UninstallString"
@@ -162,6 +184,7 @@ Section
     File "..\build\uxfs.dll"
     File "..\build\signed\xfs_check.exe"
     File "..\build\xfsunlock.exe"
+    File "..\build\xfsbitlocker.exe"
     File /oname=COPYING.txt "..\third_party\xfsprogs\LICENSES\GPL-2.0"
     File /oname=LICENSE-VolFormat.txt "..\third_party\volformat\LICENSE"
     File /oname=LICENSE-inih.txt "..\third_party\inih\LICENSE.txt"
@@ -233,16 +256,17 @@ Section
         ${If} $0 <> 0
             DetailPrint "$(NOTASK)"
         ${EndIf}
-        ; LUKS volumes: Windows sees no filesystem in them. "Lock" is hidden until one is unlocked
-        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "" "$(UNLOCK)"
-        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "Icon" "$INSTDIR\xfsunlock.exe"
-        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "HasLUAShield" ""
-        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "AppliesTo" "System.Volume.FileSystem:=[]"
-        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock\command" "" '"$INSTDIR\xfsunlock.exe" "%1"'
-        WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "" "$(LOCK)"
-        WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "Icon" "$INSTDIR\xfsunlock.exe"
-        WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "HasLUAShield" ""
-        WriteRegStr HKLM "${DRIVEMENU}\XFSLock\command" "" '"$INSTDIR\xfsunlock.exe" /lock "%1"'
+        ; entries of the drives; xfsmenu.dll hides them where they are of no use
+        SetOutPath $INSTDIR
+        File /oname=xfsmenu.new "..\build\xfsmenu.dll"
+        !insertmacro Remove "$INSTDIR\xfsmenu.dll" "$INSTDIR"
+        Rename "$INSTDIR\xfsmenu.new" "$INSTDIR\xfsmenu.dll"
+        ${If} ${Errors}
+            Rename /REBOOTOK "$INSTDIR\xfsmenu.new" "$INSTDIR\xfsmenu.dll"
+        ${EndIf}
+        !insertmacro Entry "XFSUnlock" 1 "$(UNLOCK)" "xfsunlock.exe" '"%1"'
+        !insertmacro Entry "XFSLock" 2 "$(LOCK)" "xfsunlock.exe" '/lock "%1"'
+        !insertmacro Entry "XFSBitLocker" 3 "$(BITLOCKER)" "xfsbitlocker.exe" '"%1"'
         nsExec::ExecToLog '"$SYSDIR\sc.exe" start xfsfsd'
         Pop $0
         ${If} $0 <> 0
@@ -250,7 +274,7 @@ Section
             DetailPrint "$(NOSTART)"
             MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOSTARTBOX)" /SD IDOK
         ${EndIf}
-        ; "Lock" only on the unlocked drives; the entry of "This PC", that WriteRegStr can't add
+        ; the entry of "This PC", that WriteRegStr can't add
         ExecWait '"$INSTDIR\xfsunlock.exe" /menu'
     ${EndIf}
 
@@ -303,8 +327,10 @@ Section "Uninstall"
         !insertmacro Remove "$WINDIR\System32\uxfs.dll" "$WINDIR\System32"
         ${EnableX64FSRedirection}
     ${EndIf}
-    DeleteRegKey HKLM "${DRIVEMENU}\XFSUnlock"
-    DeleteRegKey HKLM "${DRIVEMENU}\XFSLock"
+    !insertmacro NoEntry "XFSUnlock" 1
+    !insertmacro NoEntry "XFSLock" 2
+    !insertmacro NoEntry "XFSBitLocker" 3
+    !insertmacro Remove "$INSTDIR\xfsmenu.dll" "$INSTDIR"
     DeleteRegKey HKLM "${PCMENU}\XFSUnlock"
     DeleteRegKey HKLM "${EVENTS}"
     DeleteRegKey HKLM "${DRIVEREVENTS}"
@@ -321,9 +347,10 @@ Section "Uninstall"
     Delete "$INSTDIR\uxfs.dll"
     Delete "$INSTDIR\xfs_check.exe"
     Delete "$INSTDIR\xfsunlock.exe"
+    Delete "$INSTDIR\xfsbitlocker.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
     Delete "$INSTDIR\LICENSE-inih.txt"
     Delete "$INSTDIR\Uninstall.exe"
-    RMDir "$INSTDIR"
+    RMDir /REBOOTOK "$INSTDIR"
 SectionEnd

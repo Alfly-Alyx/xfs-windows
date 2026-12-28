@@ -52,7 +52,7 @@ starts_with_xfs(PDEVICE_OBJECT dev)
 	if (!buf)
 		return FALSE;
 	if (NT_SUCCESS(disk_read(dev, size, buf, size, 0)))
-		yes = RtlCompareMemory(buf, "XFSB", 4) == 4;
+		yes = mask_remove(buf) || RtlCompareMemory(buf, "XFSB", 4) == 4;
 	ExFreePoolWithTag(buf, TAG_FSD);
 	return yes;
 }

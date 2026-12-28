@@ -11,8 +11,6 @@ function Sum($name) { $n = Number $name; [Raw]::Look("\\.\PhysicalDrive$n", 0, 3
 function Fs($l) { "$((New-Object IO.DriveInfo $l).DriveFormat)" }
 function Wrong($name, $l) { $n = 0; $all = 0; foreach ($line in Get-Content "$Files\$name.sum") { $all++; $s, $p = $line -split '  ', 2
     if ((Get-FileHash -LiteralPath "${l}:\$p" -EA 0).Hash -ne $s) { $n++ } }; "$n sur $all" }
-$shell = New-Object -ComObject Shell.Application
-function Verbs($l) { $i = $(if ($l) { $shell.NameSpace(17).ParseName("${l}:\") } else { $shell.NameSpace(17).Self }); "$(@($i.Verbs() | % { $_.Name -replace '&' } | ? { $_ -match 'XFS' }) -join ' + ')" }
 function Remembered { @((Get-Item HKLM:\SYSTEM\MountedDevices).Property | ? { $_ -like '\DosDevices\*' } | % { $_.Substring(12) } | sort) -join ' ' }
 function Attach($name) { Disk $name attach; Start-Sleep 3; (Get-Partition -DiskNumber (Number $name) -EA 0 | ? DriveLetter | select -First 1).DriveLetter }
 # the path of the only volume without a letter, from the list
@@ -25,17 +23,6 @@ Disk LINUX detach; Start-Sleep 2; Check 'rebranche : meme lettre' "$(Attach LINU
 
 Title 'menus'
 "  C: [$(Verbs C)]"; Check 'aucune entree sur un disque NTFS' (Verbs C) ''; Check 'une entree sur Ce PC' (Verbs) '*(XFS)*'
-
-Title 'menus : essais'
-$k = 'HKLM:\Software\Classes\Drive\shell\XFSUnlock'; $pc = 'HKLM:\Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell'
-"  Ce PC : cles [$((Get-ChildItem -LiteralPath $pc -EA 0).PSChildName -join ' ')], commandes [$(@($shell.NameSpace(17).Self.Verbs() | % { $_.Name }) -join ' | ')]"
-"  BitLocker : $(Get-ChildItem HKLM:\Software\Classes\Drive\shell | % { "$($_.PSChildName) <$($_.GetValue('AppliesTo'))>" })"
-$l = "$(Attach LEXT)"; $was = (Get-ItemProperty $k).AppliesTo
-foreach ($p in "${l}:\", 'C:\') { $i = $shell.NameSpace(17).ParseName($p); "  $p systeme [$($i.ExtendedProperty('System.Volume.FileSystem'))] BitLocker [$($i.ExtendedProperty('System.Volume.BitLockerProtection'))] chemin [$($i.ExtendedProperty('System.ItemPathDisplay'))] nom [$($i.ExtendedProperty('System.ItemNameDisplay'))] taille [$($i.ExtendedProperty('System.Capacity'))]" }
-$b = 'System.Volume.BitLockerProtection'
-foreach ($q in "${b}:=7", "${b}:7", "${b}:>=7", "${b}:=$b#Unknown", "NOT (${b}:=$b#On OR ${b}:=$b#Off OR ${b}:=$b#Encrypting OR ${b}:=$b#Decrypting OR ${b}:=$b#Suspended OR ${b}:=$b#Locked)", "${b}:=$b#Off", 'System.Volume.BitLockerCanChangePin:=System.StructuredQueryType.Boolean#False') {
-  Set-ItemProperty $k AppliesTo $q; "  <$q> : $l [$(Verbs $l)], C [$(Verbs C)]" }
-Set-ItemProperty $k AppliesTo $was; Disk LEXT detach
 
 Title 'LUKS2, Argon2id 1 Gio, secteurs de 4096'
 $l = "$(Attach LARGON)"; "  lettre [$l]"; $sum = Sum LARGON; Check 'verrouille : pas de systeme de fichiers' (Fs $l) ''
@@ -79,11 +66,6 @@ $l = "$(Attach LENTIER)"; $sum = Sum LENTIER; "  lettre [$l], partitions $(@(Get
 Check 'rien n''est ecrit' ((Sum LENTIER) -eq $sum) True; Disk LENTIER detach
 
 Title 'fenetres'
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-function Picture($name) { $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; $g = [Drawing.Graphics]::FromImage($b)
-  try { $g.CopyFromScreen(0, 0, 0, 0, $b.Size) } catch { "  image impossible : $_"; return }; $m = New-Object IO.MemoryStream
-  $c = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | ? MimeType -eq 'image/jpeg'; $q = New-Object Drawing.Imaging.EncoderParameters 1; $q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]40)
-  $b.Save($m, $c, $q); $t = [Convert]::ToBase64String($m.ToArray()); for ($i = 0; $i -lt $t.Length; $i += 4000) { "IMAGE $name $($t.Substring($i, [Math]::Min(4000, $t.Length - $i)))" } }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 $l = "$(Attach LARGON)"; $u = Attach LUN
 $p = Start-Process $exe "${l}:" -PassThru; Start-Sleep 6; Picture passe; "  fenetre : $((Get-Process -Id $p.Id -EA 0).MainWindowTitle)"; Stop-Process -Id $p.Id -Force -EA 0; Get-Process CredentialUIBroker -EA 0 | Stop-Process -Force
@@ -94,7 +76,7 @@ Title 'desinstallation, volume deverrouille'
 Check 'deverrouille' (Luks "/stdin ${l}:") '0 *'
 $p = Start-Process "$dir\Uninstall.exe" "/S _?=$dir" -Wait -PassThru; Check 'desinstalle' $p.ExitCode 0
 Check 'programme retire' (Test-Path $exe) False
-Check 'menus retires' @('Drive\shell\XFSUnlock', 'Drive\shell\XFSLock', 'CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\XFSUnlock' | ? { Test-Path -LiteralPath "HKLM:\Software\Classes\$_" }).Count 0
+Check 'menus retires' @('Drive\shell\XFSUnlock', 'Drive\shell\XFSLock', 'Drive\shell\XFSBitLocker', 'CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1}', 'CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\XFSUnlock' | ? { Test-Path -LiteralPath "HKLM:\Software\Classes\$_" }).Count 0
 Disk LARGON detach
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"

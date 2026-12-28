@@ -255,6 +255,82 @@ luks_unlock(PIRP irp, PIO_STACK_LOCATION sp)
 	return status;
 }
 
+/* The mounted volume of this device, referenced; NULL: XFS has not mounted it. */
+static struct vcb *
+mounted_on(PDEVICE_OBJECT device)
+{
+	PLIST_ENTRY	e;
+	struct vcb	*vcb, *found = NULL;
+
+	ExAcquireResourceSharedLite(&global.lock, TRUE);
+	for (e = global.vcbs.Flink; e != &global.vcbs && !found; e = e->Flink) {
+		vcb = CONTAINING_RECORD(e, struct vcb, link);
+		if (vcb->vpb->RealDevice != device || (vcb->flags & (VCB_DISMOUNTED | VCB_LOST)))
+			continue;
+		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		vcb->opens++;
+		ExReleaseResourceLite(&vcb->lock);
+		found = vcb;
+	}
+	ExReleaseResourceLite(&global.lock);
+	return found;
+}
+
+static BOOLEAN
+starts_with_luks(PDEVICE_OBJECT device)
+{
+	PDEVICE_OBJECT	top = IoGetAttachedDeviceReference(device);
+	DISK_GEOMETRY	geometry;
+	PUCHAR		buf = NULL;
+	BOOLEAN		yes = FALSE;
+
+	if (NT_SUCCESS(disk_ioctl(top, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &geometry, sizeof(geometry))) &&
+	    geometry.BytesPerSector >= 512 && geometry.BytesPerSector <= 32768)
+		buf = ExAllocatePoolWithTag(NonPagedPoolNx, geometry.BytesPerSector, TAG_LUKS);
+	if (buf) {
+		yes = NT_SUCCESS(disk_read(top, geometry.BytesPerSector, buf, geometry.BytesPerSector, 0)) && is_luks(buf);
+		ExFreePoolWithTag(buf, TAG_LUKS);
+	}
+	ObDereferenceObject(top);
+	return yes;
+}
+
+/* FSCTL_XFSWIN_LOOK, on \Xfs: which entries of the menu does this drive need? */
+NTSTATUS
+luks_look(PIRP irp, PIO_STACK_LOCATION sp)
+{
+	PULONGLONG	in = irp->AssociatedIrp.SystemBuffer;
+	ULONG		kind = XFSWIN_OTHER;
+	PDEVICE_OBJECT	device;
+	PFILE_OBJECT	volume;
+	struct vcb	*vcb;
+	NTSTATUS	status;
+
+	if (!in || sp->Parameters.FileSystemControl.InputBufferLength != sizeof(*in) ||
+	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG))
+		return STATUS_INVALID_PARAMETER;
+	status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)*in, FILE_READ_ATTRIBUTES,
+			*__imp_IoFileObjectType, irp->RequestorMode, (PVOID *)&volume, NULL);
+	if (!NT_SUCCESS(status))
+		return status;
+	device = volume->DeviceObject;
+	if (device->Vpb && device->DeviceType == FILE_DEVICE_DISK) {
+		vcb = mounted_on(device);
+		if (!vcb)
+			kind = starts_with_luks(device) ? XFSWIN_LUKS_LOCKED : XFSWIN_OTHER;
+		else if (vcb->crypt)
+			kind = XFSWIN_LUKS_UNLOCKED;
+		else if (vcb->writable && !vcb->bad && !vcb->damaged && !vcb->nr_areas && !has_bitlocker(vcb))
+			kind = XFSWIN_CAN_ENCRYPT;
+		if (vcb)
+			release_vcb(vcb);
+	}
+	ObDereferenceObject(volume);
+	*(PULONG)irp->AssociatedIrp.SystemBuffer = kind;
+	irp->IoStatus.Information = sizeof(ULONG);
+	return STATUS_SUCCESS;
+}
+
 /*
  * Windows writes the memory to the disk when it hibernates, and also when it stops with "fast
  * startup": the unlocked volumes are locked first. It does not tell sleep from hibernation.

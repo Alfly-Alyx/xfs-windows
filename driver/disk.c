@@ -168,6 +168,7 @@ NTSTATUS
 vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
 	FOR_VOLUME(vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
+			vcb->masked && off < MASK_SIZE ? mask_read(vcb, buf, len, off) :
 			disk_read(vcb->target, sector, buf, len, off));
 }
 
@@ -190,11 +191,31 @@ crypt_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLO
 	return status;
 }
 
+/* The start of a volume that has a mask, for a program: it only sees the superblock. */
+static NTSTATUS
+mask_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
+	 ULONG_PTR *done)
+{
+	NTSTATUS	status;
+	PUCHAR		to;
+
+	if (major != IRP_MJ_READ)
+		return STATUS_ACCESS_DENIED;
+	to = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority | MdlMappingNoExecute);
+	if (!to)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	status = disk_mdl(vcb->target, major, mdl, skip, len, off, done);
+	if (NT_SUCCESS(status) && !off && len >= MASK_SIZE)
+		mask_remove(to + skip);
+	return status;
+}
+
 NTSTATUS
 vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
 	ULONG_PTR *done)
 {
 	FOR_VOLUME(vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
+			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
 			disk_mdl(vcb->target, major, mdl, skip, len, off, done));
 }
 
@@ -208,6 +229,7 @@ NTSTATUS
 vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 {
 	FOR_VOLUME(vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
 			disk_write(vcb->target, buf, len, off));
 }
 

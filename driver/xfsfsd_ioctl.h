@@ -50,6 +50,28 @@ typedef struct {
 	UCHAR		IvKey[32];
 } XFSWIN_UNLOCK;
 
+/*
+ * For xfsbitlocker.exe, on an open volume (administrators only). In: one of these values. ON: the
+ * first sector looks like the one of NTFS, until OFF or until this handle is closed. QUERY: a
+ * ULONG comes back, 1 if BitLocker encrypts or decrypts this volume.
+ */
+#define FSCTL_XFSWIN_MASK	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5C, METHOD_BUFFERED, \
+					 FILE_READ_DATA | FILE_WRITE_DATA)
+#define XFSWIN_MASK_OFF		0
+#define XFSWIN_MASK_ON		1
+#define XFSWIN_MASK_QUERY	2
+
+/*
+ * For the context menu, on a handle of \\?\GLOBALROOT\Xfs, for everybody. In: a ULONGLONG, the
+ * handle of a volume opened for its attributes. Out: a ULONG, one of these values.
+ */
+#define FSCTL_XFSWIN_LOOK	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5D, METHOD_BUFFERED, \
+					 FILE_ANY_ACCESS)
+#define XFSWIN_OTHER		0
+#define XFSWIN_LUKS_LOCKED	1	/* LUKS, not unlocked with XFS for Windows */
+#define XFSWIN_LUKS_UNLOCKED	2
+#define XFSWIN_CAN_ENCRYPT	3	/* XFS, writable, without BitLocker */
+
 /* Is this volume XFS inside LUKS, unlocked? Success: yes. Without data. */
 #define FSCTL_XFSWIN_IS_LUKS	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5B, METHOD_BUFFERED, \
 					 FILE_ANY_ACCESS)

@@ -365,6 +365,41 @@ out:
 
 static void spaces(char *name);
 
+/* The first sector looks like the one of NTFS on the disk, and like XFS for any program. */
+static NTSTATUS mask(int what)
+{
+	static struct open	o;
+	static BOOLEAN		opened, on;
+	static UCHAR		buf[4096], first[4096];
+	ULONG			code = what == 1 ? XFSWIN_MASK_ON : XFSWIN_MASK_OFF, got;
+	NTSTATUS		s = STATUS_SUCCESS;
+
+	if (what == 2 && !opened)
+		return s;
+	if (!opened) {
+		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		opened = TRUE;
+	}
+	if (what == 2) {
+		close(&o);
+		opened = on = FALSE;
+	} else {
+		s = fsctl(&o, FSCTL_XFSWIN_MASK, &code, sizeof(code), &got);
+		if (on && what == 1)
+			s = s == STATUS_SHARING_VIOLATION ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+		if (!NT_SUCCESS(s))
+			return s;
+		on = what == 1;
+		check(NT_SUCCESS(read_at(&o, buf, disk.sector, 0, TRUE, &got)) && !memcmp(buf, "XFSB", 4) && !buf[510], "en-tete vu par un programme");
+		check(!on || write_at(&o, buf, disk.sector, 0, TRUE) == STATUS_ACCESS_DENIED, "en-tete protege");
+	}
+	host_disk_read(first, disk.sector, 0);
+	check(!memcmp(first, on ? "\xeb\x52\x90NTFS" : "XFSB", on ? 7 : 4), "en-tete sur le disque");
+	return s;
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -508,7 +543,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "hash")) {
 		s = digest(a, line & 1);
+	} else if (!strcmp(op, "mask")) {		/* mask 1, mask 0; mask 2: the program ends */
+		s = mask(atoi(a));
 	} else if (!strcmp(op, "remount")) {
+		mask(2);
 		s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
 		host_thread_run();		/* closes put off for later */
 		check_clean("ejection");
@@ -518,6 +556,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		static BOOLEAN	repair;
 		ULONG		got, writes;
 
+		mask(2);
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (NT_SUCCESS(s)) {
 			s = fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, &got);
@@ -601,6 +640,7 @@ void write_test(const char *ops)
 		if (!rnd(4))
 			host_thread_run();
 	}
+	mask(2);
 	s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
 	if (s)
 		check(FALSE, "ejection a la fin");

@@ -54,7 +54,6 @@ static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
 
 #define TITLE	L"XFS for Windows"
 #define T(en, fr)	(french ? L##fr : L##en)
-#define DRIVE_MENU	L"Software\\Classes\\Drive\\shell\\XFSLock"
 #define PC_MENU		L"Software\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\XFSUnlock"
 #define MAX_VOLUMES	24
 
@@ -387,41 +386,6 @@ choose(struct volume *list, int nr)
 	return &list[pressed - 100];
 }
 
-/* --- The entry "Lock with XFS" is only on the drives that are unlocked --- */
-static void
-update_menu(void)
-{
-	WCHAR		where[1024] = L"", one[64];
-	struct volume	v;
-	HANDLE		h;
-	HKEY		key;
-	WCHAR		l;
-
-	for (l = L'A'; l <= L'Z'; l++) {
-		_snwprintf(v.path, 300, L"\\\\.\\%lc:", l);
-		if (!(GetLogicalDrives() & 1u << (l - L'A')))
-			continue;
-		h = open_volume(&v, GENERIC_READ);
-		if (h == INVALID_HANDLE_VALUE)
-			continue;
-		if (control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0)) {
-			_snwprintf(one, 64, L"%lsSystem.ItemPathDisplay:=\"%lc:\\\"", where[0] ? L" OR " : L"", l);
-			wcscat(where, one);
-		}
-		CloseHandle(h);
-	}
-	/* the entry exists since the installation; without drives, it is hidden */
-	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, DRIVE_MENU, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key))
-		return;
-	if (where[0]) {
-		RegSetValueExW(key, L"AppliesTo", 0, REG_SZ, (BYTE *)where, (DWORD)(wcslen(where) + 1) * 2);
-		RegDeleteValueW(key, L"LegacyDisable");
-	} else {
-		RegSetValueExW(key, L"LegacyDisable", 0, REG_SZ, (BYTE *)L"", 2);
-	}
-	RegCloseKey(key);
-}
-
 /* --- Letters --- */
 
 /*
@@ -529,11 +493,9 @@ lock(struct volume *v, BOOL force)
 	yes = h != INVALID_HANDLE_VALUE && control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0);
 	if (h != INVALID_HANDLE_VALUE)
 		CloseHandle(h);
-	if (!yes) {
-		update_menu();
+	if (!yes)
 		return say(NOT_LUKS, T("This drive is not a LUKS volume unlocked with XFS for Windows.",
 				       "Ce lecteur n'est pas un volume LUKS déverrouillé avec XFS for Windows."));
-	}
 	if (!dismount(v, force, &error)) {
 		if (error)
 			return say_error(T("The volume could not be locked.", "Le volume n'a pas pu être verrouillé."), error);
@@ -553,7 +515,6 @@ lock(struct volume *v, BOOL force)
 	} else {
 		tell_explorer(SHCNE_UPDATEDIR, v);
 	}
-	update_menu();
 	return script ? say(DONE, T("Locked.", "Verrouillé.")) : DONE;
 }
 
@@ -725,7 +686,6 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 		give_letter(v);
 	tell_explorer(SHCNE_DRIVEADD, v);
 	tell_explorer(SHCNE_UPDATEITEM, v);
-	update_menu();
 	if (script)
 		return say(DONE, v->letter);
 	_snwprintf(root, 304, L"%ls\\", v->letter);
@@ -871,7 +831,6 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *line, int show)
 			script = only_list = TRUE;
 		else if (!_wcsicmp(argv[i], L"/menu")) {	/* installer */
 			add_pc_menu();
-			update_menu();
 			return 0;
 		} else
 			drive = argv[i];

@@ -873,6 +873,24 @@ static NTSTATUS give_key(PFILE_OBJECT owner, const XFSWIN_UNLOCK *key, ULONG len
 	return s;
 }
 
+/* What the context menu asks: which entries for this drive? */
+static ULONG look(void)
+{
+	static FILE_OBJECT	volume, owner;
+	ULONGLONG		data = (ULONG_PTR)&volume;
+	PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &owner);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+
+	volume.DeviceObject = &disk.dev;
+	sp->Parameters.FileSystemControl.FsControlCode = FSCTL_XFSWIN_LOOK;
+	sp->Parameters.FileSystemControl.InputBufferLength = sizeof(data);
+	sp->Parameters.FileSystemControl.OutputBufferLength = sizeof(data);
+	irp->AssociatedIrp.SystemBuffer = &data;
+	expect(send(fs_device, irp), STATUS_SUCCESS, "menu");
+	free_irp(irp);
+	return (ULONG)data;
+}
+
 static void give_up(PFILE_OBJECT owner)
 {
 	PIRP	irp = new_irp(IRP_MJ_CLEANUP, 0, owner);
@@ -896,6 +914,7 @@ static void luks(const char *path)
 		return;
 	}
 	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "sans cle : pas a nous");
+	expect(look(), XFSWIN_LUKS_LOCKED, "menu : verrouille");
 	check_clean("sans cle");
 	no_privilege = TRUE;
 	expect(give_key(&owner, &key, sizeof(key)), STATUS_PRIVILEGE_NOT_HELD, "sans privilege");
@@ -977,6 +996,7 @@ static void luks(const char *path)
 	expect(mount(), STATUS_SUCCESS, "montage");
 	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle en attente");
 	expect(open_path(&f, L"\\dossier\\fichier", FILE_READ_DATA, 0), STATUS_SUCCESS, "fichier");
+	expect(look(), XFSWIN_LUKS_UNLOCKED, "menu : deverrouille");
 	power_changed(NULL, (PVOID)PO_CB_SYSTEM_STATE_LOCK, (PVOID)1);
 	expect(read_at(&f, buf, 4096, 0, TRUE, &got), STATUS_SUCCESS, "reveil : rien ne change");
 	power_changed(NULL, (PVOID)PO_CB_SYSTEM_STATE_LOCK, NULL);
@@ -984,6 +1004,7 @@ static void luks(const char *path)
 	close(&f);
 	run_work_items();
 	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "veille : de nouveau verrouille");
+	expect(look(), XFSWIN_LUKS_LOCKED, "menu : verrouille par la veille");
 	check_clean("veille");
 
 	/* the whole content, compared with Linux */

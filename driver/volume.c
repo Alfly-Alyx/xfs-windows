@@ -124,6 +124,8 @@ do_mount(void *arg)
 		.damaged = set_damaged,
 	};
 
+	struct mask_job		mask = { job->vcb, FALSE, STATUS_SUCCESS };
+
 	if (job->vcb->writable && (job->vcb->exposed ||
 				   (job->vcb->nr_areas && is_exposed(job->vcb, disk)))) {
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
@@ -133,6 +135,9 @@ do_mount(void *arg)
 		disk.write = NULL;
 		disk.flush = NULL;
 	}
+	/* the machine stopped while BitLocker was being turned on: the superblock comes back */
+	if (job->vcb->masked && !job->vcb->mask_owner && job->vcb->writable)
+		do_mask(&mask);
 	job->error = xc_mount(&disk, &job->vcb->vol, &job->replayed);
 	if (job->error) {
 		job->vcb->vol = NULL;
@@ -358,6 +363,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	struct crypt		*crypt = NULL;
 	struct vcb		*vcb;
 	PUCHAR			super;
+	BOOLEAN			masked = FALSE;
 	NTSTATUS		status;
 	KIRQL			irql;
 
@@ -378,8 +384,10 @@ mount_volume(PIO_STACK_LOCATION sp)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	status = disk_read(target, geometry.BytesPerSector, super,
 			   geometry.BytesPerSector, 0);
-	if (NT_SUCCESS(status))
+	if (NT_SUCCESS(status)) {
+		masked = mask_remove(super);
 		crypt = luks_claim(vpb->RealDevice, super);
+	}
 	if (crypt) {
 		length.Length.QuadPart = min(length.Length.QuadPart, (LONGLONG)luks_length(crypt));
 		status = luks_read(crypt, target, geometry.BytesPerSector, super,
@@ -406,6 +414,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->target = target;
 	ObReferenceObject(target);
 	vcb->crypt = crypt;
+	vcb->masked = masked;
 	vcb->vpb = vpb;
 	vcb->sector = geometry.BytesPerSector;
 	vcb->size = length.Length.QuadPart;
@@ -919,6 +928,7 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_UNLOCK_VOLUME:
 	case FSCTL_DISMOUNT_VOLUME:
 	case FSCTL_ALLOW_EXTENDED_DASD_IO:
+	case FSCTL_XFSWIN_MASK:
 		break;
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;
@@ -942,6 +952,11 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 			unlock_volume(vcb);
 		else
 			status = STATUS_NOT_LOCKED;
+		break;
+	case FSCTL_XFSWIN_MASK:
+		status = mask_fsctl(vcb, file, irp->AssociatedIrp.SystemBuffer,
+				    sp->Parameters.FileSystemControl.InputBufferLength, max,
+				    &irp->IoStatus.Information);
 		break;
 	case FSCTL_DISMOUNT_VOLUME:
 		if (vcb->flags & VCB_DISMOUNTED)
@@ -976,10 +991,16 @@ fsd_fsctl(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 				STATUS_INVALID_DEVICE_REQUEST;
 	case IRP_MN_USER_FS_REQUEST:
 	case IRP_MN_KERNEL_CALL:
-		return dev != global.device ?
-				user_fsctl(dev->DeviceExtension, irp, sp) :
-		       sp->Parameters.FileSystemControl.FsControlCode == FSCTL_XFSWIN_UNLOCK ?
-				luks_unlock(irp, sp) : STATUS_INVALID_DEVICE_REQUEST;
+		if (dev != global.device)
+			return user_fsctl(dev->DeviceExtension, irp, sp);
+		switch (sp->Parameters.FileSystemControl.FsControlCode) {
+		case FSCTL_XFSWIN_UNLOCK:
+			return luks_unlock(irp, sp);
+		case FSCTL_XFSWIN_LOOK:
+			return luks_look(irp, sp);
+		default:
+			return STATUS_INVALID_DEVICE_REQUEST;
+		}
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;
 	}
