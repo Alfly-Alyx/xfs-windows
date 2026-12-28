@@ -532,7 +532,7 @@ static void damage(void)
 	s = fsctl(&v, FSCTL_IS_VOLUME_DIRTY, &dirty, sizeof(dirty), &got);
 	check(s == STATUS_SUCCESS && got == sizeof(dirty) && dirty <= VOLUME_IS_DIRTY, "FSCTL_IS_VOLUME_DIRTY");
 	check(chkdsk_events <= 1, "un seul signalement");
-	check(logged_events == chkdsk_events, "evenement 55 avec chaque signalement");
+	check(logged_events == chkdsk_events, "evenement 55 avec le signalement");
 	host_printf("# abime : %u, signale %d fois\n", dirty, chkdsk_events);
 	close(&v);
 

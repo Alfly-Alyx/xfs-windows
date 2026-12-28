@@ -135,7 +135,7 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		has_trim, trim_on_delete;
 	BOOLEAN		dirty;			/* changes to be journaled */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
-	LONG		told;			/* Windows knows that it is damaged */
+	LONG		told, logged;		/* Windows knows that it is damaged */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
 	PVOID		super;			/* first sector, for verification */
 	struct dirindex	*indexes;		/* under the core lock */
@@ -171,6 +171,7 @@ NTSTATUS core_run(void (*fn)(void *), void *arg);
 NTSTATUS core_status(int error);
 
 /* disk.c */
+void		log_damaged(struct vcb *vcb);
 NTSTATUS disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 		ULONGLONG off, ULONG_PTR *done);

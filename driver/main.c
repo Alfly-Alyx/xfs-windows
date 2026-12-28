@@ -87,8 +87,8 @@ filter(NTSTATUS code)
 /* IO_FILE_SYSTEM_CORRUPT_WITH_NAME of ntiologc.h: event 55 of the System log */
 #define CORRUPT_WITH_NAME	((NTSTATUS)0xC0040037)
 
-/* NTFS writes it too. VolFormat waits for it to offer a repair. */
-static void
+/* Once per mount. NTFS writes it too. VolFormat waits for it to offer a repair. No lock held. */
+void
 log_damaged(struct vcb *vcb)
 {
 	UCHAR			buf[sizeof(OBJECT_NAME_INFORMATION) + ERROR_LOG_MAXIMUM_SIZE];
@@ -96,6 +96,9 @@ log_damaged(struct vcb *vcb)
 	PIO_ERROR_LOG_PACKET	entry;
 	ULONG			size;
 
+	if (!vcb->damaged || (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)) ||
+	    InterlockedExchange(&vcb->logged, 1))
+		return;
 	/* \Device\HarddiskVolume5: the other devices of the volume may have no name */
 	if (!NT_SUCCESS(ObQueryNameString(vcb->vpb->RealDevice, name, sizeof(buf), &size)))
 		return;
@@ -137,6 +140,7 @@ tell_damaged(PDEVICE_OBJECT dev, PIRP irp)
 	case IRP_MJ_QUERY_INFORMATION:
 	case IRP_MJ_SET_INFORMATION:
 	case IRP_MJ_QUERY_VOLUME_INFORMATION:
+	case IRP_MJ_CLEANUP:
 		break;
 	default:
 		return;
@@ -145,10 +149,9 @@ tell_damaged(PDEVICE_OBJECT dev, PIRP irp)
 	if (!sp->FileObject || !FCB(sp->FileObject) || !vcb->damaged || vcb->told ||
 	    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
 		return;
-	if (!InterlockedExchange(&vcb->told, 1)) {
+	if (!InterlockedExchange(&vcb->told, 1))
 		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_NEEDS_CHKDSK);
-		log_damaged(vcb);
-	}
+	log_damaged(vcb);
 }
 
 static NTSTATUS NTAPI

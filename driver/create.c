@@ -763,6 +763,8 @@ fsd_create(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		else
 			status = do_create(vcb, irp);
 		ExReleaseResourceLite(&vcb->lock);
+		/* now: a program may ask nothing more after a folder that does not open */
+		log_damaged(vcb);
 	}
 	if (status == STATUS_VOLUME_DISMOUNTED) {
 		/* another disk took its place: Windows starts again with that one */
