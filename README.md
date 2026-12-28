@@ -44,8 +44,10 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
 ## Installation
 
 `XFS-for-Windows-setup.exe` installs everything, in English or French depending on
-Windows; `/S` installs silently. It first removes openXFS if it is there. The driver is
-only installed when Windows is in test mode:
+Windows; `/S` installs silently. It first removes openXFS if it is there. A newer version can be
+installed over the old one, which stays in use until Windows restarts. After an uninstall, Windows
+must restart before XFS for Windows can be installed again: the installer says so and stops (exit
+code 4). The driver is only installed when Windows is in test mode:
 
     bcdedit /set testsigning on       (administrator, then restart; Secure Boot must be off)
 

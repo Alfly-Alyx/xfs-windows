@@ -101,6 +101,8 @@ foreach ($tour in 1..$(if ($court) { 40 } else { 10 })) {
 }
 Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujours'
 Note "$((verifier /query | Select-String 'xfsfsd|Alloc|Fault') -join ' ; ')"
+# installed again twice over a running driver: its files must still be there after the restart
+foreach ($i in 1, 2) { $r = Run 'installation' 300 C:\t\XFS-for-Windows-setup.exe /S; Verdict ($r -eq 0 -and (Test-Path C:\Windows\System32\drivers\xfsfsd.sys) -and (Test-Path C:\Windows\System32\uxfs.dll)) "installe a nouveau sans redemarrer ($i) : code $r" }
 # internal disk: same letter after a restart, without doing anything
 Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
 Restart-Computer -Force

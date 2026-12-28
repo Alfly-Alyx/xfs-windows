@@ -48,6 +48,10 @@ LangString NOSTART ${LANG_ENGLISH} "The driver did not start (code $0)."
 LangString NOSTART ${LANG_FRENCH} "Le driver n'a pas démarré (code $0)."
 LangString NOSTARTBOX ${LANG_ENGLISH} "The XFS driver is installed, but did not start (code $0). Restart Windows."
 LangString NOSTARTBOX ${LANG_FRENCH} "Le driver XFS est installé, mais n'a pas démarré (code $0). Redémarrez Windows."
+LangString LATER ${LANG_ENGLISH} "The previous version of the driver stays in use until Windows restarts."
+LangString LATER ${LANG_FRENCH} "La version précédente du driver reste active jusqu'au redémarrage de Windows."
+LangString RESTART ${LANG_ENGLISH} "XFS for Windows was just uninstalled: restart Windows, then run this installer again."
+LangString RESTART ${LANG_FRENCH} "XFS for Windows vient d'être désinstallé : redémarrez Windows, puis relancez cette installation."
 LangString SEARCH ${LANG_ENGLISH} "Looking for VolFormat..."
 LangString SEARCH ${LANG_FRENCH} "Recherche de VolFormat..."
 LangString NOVF ${LANG_ENGLISH} "VolFormat is not installed (code $0): XFS is not added to it."
@@ -62,6 +66,14 @@ Function .onInit
         Quit
     ${EndIf}
     SetRegView 64
+    ; the service of a loaded driver is only deleted at the next restart, even if it is created again
+    ReadRegDWORD $0 HKLM "${DRIVER}" "DeleteFlag"
+    ${If} $0 == 1
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(RESTART)" /SD IDOK
+        SetErrorLevel 4
+        Quit
+    ${EndIf}
+    ClearErrors
     StrCpy $INSTDIR "$PROGRAMFILES64\${NAME}"     ; the scheduled task assumes it
 FunctionEnd
 Function un.onInit
@@ -78,6 +90,29 @@ FunctionEnd
     System::Free $R0
     IntOp $R2 $R2 & 2
     StrCpy ${result} $R2
+!macroend
+
+; A file in use can be renamed, not deleted: its name is free at once, and nothing that waits
+; for the restart can then take away a newer file of this name. $R9: 1 if it was in use.
+!macro Remove path directory
+    StrCpy $R9 0
+    ${If} ${FileExists} "${path}"
+        ClearErrors
+        Delete "${path}"
+        ${If} ${Errors}
+            StrCpy $R9 1
+            GetTempFileName $R8 "${directory}"
+            Delete "$R8"
+            ClearErrors
+            Rename "${path}" "$R8"
+            ${If} ${Errors}
+                Delete /REBOOTOK "${path}"
+            ${Else}
+                Delete /REBOOTOK "$R8"
+            ${EndIf}
+        ${EndIf}
+    ${EndIf}
+    ClearErrors
 !macroend
 
 ; Before version 0.2, the product was called openXFS.
@@ -148,16 +183,15 @@ Section
         DetailPrint "$(NOTEST)"
         MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOTESTBOX)" /SD IDOK
     ${Else}
-        ; a loaded driver keeps its file open: replaced at the next restart
         ${DisableX64FSRedirection}
         SetOutPath "$WINDIR\System32\drivers"
         File /oname=xfsfsd.new "..\build\signed\xfsfsd.sys"
-        ClearErrors
-        Delete "$OUTDIR\xfsfsd.sys"
+        !insertmacro Remove "$OUTDIR\xfsfsd.sys" "$OUTDIR"
+        ${If} $R9 == 1
+            DetailPrint "$(LATER)"
+        ${EndIf}
         Rename "$OUTDIR\xfsfsd.new" "$OUTDIR\xfsfsd.sys"
         ${If} ${Errors}
-            ClearErrors
-            Delete /REBOOTOK "$OUTDIR\xfsfsd.sys"
             Rename /REBOOTOK "$OUTDIR\xfsfsd.new" "$OUTDIR\xfsfsd.sys"
         ${EndIf}
         ; the repair window of Windows loads "U<filesystem>.dll" from System32
@@ -170,12 +204,9 @@ Section
         ${Else}
             WriteRegDWORD HKLM "Software\XFS for Windows" "RepairLibrary" 1
             File /oname=uxfs.new "..\build\uxfs.dll"
-            ClearErrors
-            Delete "$OUTDIR\uxfs.dll"
+            !insertmacro Remove "$OUTDIR\uxfs.dll" "$OUTDIR"
             Rename "$OUTDIR\uxfs.new" "$OUTDIR\uxfs.dll"
             ${If} ${Errors}
-                ClearErrors
-                Delete /REBOOTOK "$OUTDIR\uxfs.dll"
                 Rename /REBOOTOK "$OUTDIR\uxfs.new" "$OUTDIR\uxfs.dll"
             ${EndIf}
         ${EndIf}
@@ -243,13 +274,13 @@ Section "Uninstall"
         nsExec::ExecToLog '"$SYSDIR\sc.exe" delete xfsfsd'
         Pop $0
         ${DisableX64FSRedirection}
-        Delete /REBOOTOK "$WINDIR\System32\drivers\xfsfsd.sys"
+        !insertmacro Remove "$WINDIR\System32\drivers\xfsfsd.sys" "$WINDIR\System32\drivers"
         ${EnableX64FSRedirection}
     ${EndIf}
     ReadRegDWORD $3 HKLM "Software\XFS for Windows" "RepairLibrary"
     ${If} $3 == 1
         ${DisableX64FSRedirection}
-        Delete /REBOOTOK "$WINDIR\System32\uxfs.dll"
+        !insertmacro Remove "$WINDIR\System32\uxfs.dll" "$WINDIR\System32"
         ${EnableX64FSRedirection}
     ${EndIf}
     DeleteRegKey HKLM "${EVENTS}"
