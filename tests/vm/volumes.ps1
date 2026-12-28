@@ -141,6 +141,20 @@ Check 'pas de systeme de fichiers' "$((Get-Volume -DriveLetter $l -EA 0).FileSys
 Check 'verification refusee' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" f) '*ChkdskEx 0 *'; Check 'defragmentation refusee' (Defrag "${l}:" /O) '1, *'
 Start-Sleep 5; Check 'rien n''est ecrit' ([Raw]::Look($raw, $MiB, 320 * $MiB)[0] -eq $sum) True; Disk LUKS detach
 
+Title 'partition plus petite que le volume XFS'
+Disk PETIT attach; $l = Letter PETIT; $raw = "\\.\PhysicalDrive$(Number PETIT)"; $sum = [Raw]::Look($raw, $MiB, 320 * $MiB)[0]
+Check 'ecriture refusee' $(try { [IO.File]::WriteAllText("${l}:\apres", 'x'); 'ecrit' } catch { 'refus' }) refus; Check 'etat, rien a reparer' (State $l) sain
+foreach ($m in '', 'f') { Check "verification $m refusee" (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" $m) '*ChkdskEx 0 *' }
+Check 'defragmentation refusee' (Defrag "${l}:" /O) '1, *'
+Start-Sleep 5; Check 'rien n''est ecrit' ([Raw]::Look($raw, $MiB, 320 * $MiB)[0] -eq $sum) True; Disk PETIT detach
+Title 'partition plus grande que le volume XFS'
+Disk GRAND attach; $l = Letter GRAND; $raw = "\\.\PhysicalDrive$(Number GRAND)"; $sum = [Raw]::Look($raw, 321 * $MiB, 80 * $MiB)[0]; $size = (New-Object IO.DriveInfo $l).TotalSize
+$b = New-Object byte[] 200000000; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes("${l}:\plein", $b); Write-VolumeCache $l
+Check 'taille du volume' ($size -gt 250 * $MiB -and $size -le 320 * $MiB -and (New-Object IO.DriveInfo $l).TotalSize -eq $size) True
+Disk GRAND detach; Disk GRAND attach; $l = Letter GRAND; Check 'fichier relu' (Get-Item "${l}:\plein").Length 200000000
+Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:") '*ChkdskEx 1 etat 0 *'
+Check 'rien apres XFS' ([Raw]::Look($raw, 321 * $MiB, 80 * $MiB)[0] -eq $sum) True; Disk GRAND detach
+
 'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }
 foreach ($name in 'DOSSIER', 'RACINE') {
   Title "disque abime $name, signale a Windows"

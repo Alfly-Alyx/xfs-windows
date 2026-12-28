@@ -107,6 +107,21 @@ cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x800b' v.
 sain && ok "fonction inconnue : rien a reparer" || ko "fonction inconnue (code $code)"
 cp sain.img v.img; truncate -s 200M v.img; fsd arbre
 sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
+# the partition is smaller than XFS, by little or by much, with a journal to replay or not: nothing is
+# written. Larger: XFS keeps its size, and nothing is written after it
+cp sain.img sale.img; mount -o loop sale.img mnt; mkdir mnt/n; touch mnt/n/{1..300}; xfs_io -x -c "shutdown -f" mnt; umount mnt
+printf '%s\n' "create n" "write a 0 100 1 n" "rm a 0" commit "mask 1" remount "write a 0 100 1 n" "trim 0" >ops
+for f in sain sale; do for n in 314572288 314568704 209715200 16777216 65536; do
+	cp $f.img v.img; truncate -s $n v.img; s=$(sha256sum <v.img)
+	fsd arbre; sain && a=1 || a=0; for op in {1..8}; do sed -n "${op}p" ops >op; fsd ecrire op trace 512; ! grep -aq "GRAVE" win.log || a=0; [ $code -le 1 ] || a=0; done
+	[ $a = 1 ] && [ "$s" = "$(sha256sum <v.img)" ] && ok "partition trop petite, $f, $n octets : rien n'est ecrit" || ko "partition trop petite, $f, $n octets (code $code)"
+done; done
+printf '%s\n' "create nouveau" "write a 0 90000000 1 n" commit remount "write b 0 90000000 2 n" "mask 1" "mask 0" "trim 0" >ops
+for f in sain sale; do
+	cp $f.img v.img; head -c 100000256 /dev/urandom >>v.img; s=$(tail -c 100000256 v.img | sha256sum); u=$(xfs_db -r -c 'sb 0' -c 'p dblocks' v.img)
+	fsd ecrire ops trace 512; [ $code = 0 ] && [ "$s" = "$(tail -c 100000256 v.img | sha256sum)" ] && [ "$u" = "$(xfs_db -r -c 'sb 0' -c 'p dblocks' v.img)" ] && mount -o loop,ro v.img mnt &&
+		[ "$(stat -c %s mnt/b)" = 90000000 ] && umount mnt && xfs_repair -n v.img >/dev/null 2>&1 && ok "partition plus grande, $f : ecriture, meme taille, rien apres XFS" || ko "partition plus grande, $f (code $code)"
+done; rm -f sale.img
 # an old XFS header under something else, with a readable root or not: neither mounted nor repaired
 for n in raid1.2 raid1.0 raid0.90 lvm ext swap bcache btrfs zfs; do for racine in lisible detruite; do
 	cp --sparse=always sain.img v.img

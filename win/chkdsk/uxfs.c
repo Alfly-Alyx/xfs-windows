@@ -152,6 +152,29 @@ static BOOL is_replaced(HANDLE h)
 	return name != NULL;
 }
 
+/* The partition was made smaller than XFS, or this disk is a part of a RAID: not a damage to repair. */
+static BOOL is_cut(HANDLE h, DWORD sector)
+{
+	GET_LENGTH_INFORMATION	length;
+	BYTE			*buf = VirtualAlloc(NULL, sector, MEM_COMMIT, PAGE_READWRITE);
+	ULONGLONG		blocks = 0;
+	BOOL			cut = FALSE;
+	int			i;
+
+	if (buf && !read_part(h, buf, sector, 0) &&
+	    control(h, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof(length))) {
+		for (i = 8; i < 16; i++)
+			blocks = blocks << 8 | buf[i];
+		cut = blocks > (ULONGLONG)length.Length.QuadPart / ((DWORD)buf[4] << 24 | buf[5] << 16 | buf[6] << 8 | buf[7]);
+	}
+	if (buf)
+		VirtualFree(buf, 0, MEM_RELEASE);
+	if (cut)
+		say(T("This partition is smaller than its XFS volume. Nothing was changed: give the partition its size back.",
+		      "Cette partition est plus petite que son volume XFS. Rien n'a ete modifie : redonnez sa taille a la partition."));
+	return cut;
+}
+
 /* Does the driver say that the volume is damaged? No, if the driver is missing. */
 static BOOL is_damaged(HANDLE h)
 {
@@ -266,7 +289,8 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	else if (!is_xfs(h, geometry.BytesPerSector, &ok))
 		error = ok ? ERROR_UNRECOGNIZED_VOLUME : GetLastError();
 	else
-		error = is_replaced(h) ? ERROR_UNRECOGNIZED_VOLUME : 0;
+		error = is_replaced(h) ? ERROR_UNRECOGNIZED_VOLUME :
+			is_cut(h, geometry.BytesPerSector) ? ERROR_NOT_SUPPORTED : 0;
 	CloseHandle(h);
 	if (error)
 		return error;
