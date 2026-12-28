@@ -60,7 +60,7 @@ function Spoiled($dir) { @($script:sums.Keys | ? { try { (Sha "$dir\$_") -ne $sc
 if (!$Unplug) {
 Title 'BitLocker To Go : volume FAT32 chiffre, puis formate en XFS'
 foreach ($used in $true, $false) {
-  $name = "TOGO$([int]$used)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary offset=1024', 'format fs=fat32 quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+  $name = "TOGO$([int]$used)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary offset=1024', "format fs=fat32 quick$(if (!$used) { ' unit=512' })", 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
   # as for a USB key: Windows 7 and older can read the start of the disk. Enable-BitLocker has no such choice
   $w = Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume | ? DriveLetter -eq V:
   function Wmi($m, $a) { $r = Invoke-CimMethod -InputObject $w -MethodName $m -Arguments $a; Write-Host "  $m : 0x$('{0:x8}' -f $r.ReturnValue)"; $r }
@@ -69,7 +69,7 @@ foreach ($used in $true, $false) {
   $s = Wait-BitLocker 'FullyEncrypted*'; "  espace utilise seulement : $used ; $s"
   if ($s -notlike 'FullyEncrypted*') { '  Windows ne cree pas ce volume : non essaye'; Disk $name detach; continue }
   $raw = "\\.\PhysicalDrive$(Number $name)"; $h = [Raw]::Sector($raw, $MiB); $at = if ([Text.Encoding]::ASCII.GetString($h, 3, 8) -eq '-FVE-FS-') { 176 } else { 440 }
-  $c = [Raw]::Sector($raw, $MiB + [BitConverter]::ToInt64($h, $at)); "  en-tete [$([Text.Encoding]::ASCII.GetString($h, 3, 8))] identifiant $([BitConverter]::ToString($h, 424, 16)) ; copies $(0..2 | % { [BitConverter]::ToInt64($h, $at + 8 * $_) }) ; debut deplace $([BitConverter]::ToInt64($c, 56)), $([BitConverter]::ToInt32($c, 28) * 512) octets"
+  $c = [Raw]::Sector($raw, $MiB + [BitConverter]::ToInt64($h, $at)); "  en-tete [$([Text.Encoding]::ASCII.GetString($h, 3, 8))] identifiant $([BitConverter]::ToString($h, 424, 16)) ; copies $(0..2 | % { [BitConverter]::ToInt64($h, $at + 8 * $_) }) ; reste de la division par 4096 : $(0..2 | % { [BitConverter]::ToInt64($h, $at + 8 * $_) % 4096 }) ; debut deplace $([BitConverter]::ToInt64($c, 56)), $([BitConverter]::ToInt32($c, 28) * 512) octets"
   Format-Xfs; if ((Fs) -ne 'XFS') { Disk $name detach; continue }
   Check 'ecriture permise' "$(fsutil fsinfo volumeinfo V:)" '*Is ReadWrite*'; Check 'reservation, plus de 5 Mo si To Go' ((Get-Item V:\.bitlocker-reserved -Force).Length -ge $(if ($at -eq 440) { 5MB } else { 192KB })) True
   "  fichiers de 1 Mio, volume plein : $(Pack V:\plein)"; $bitlocker = $true

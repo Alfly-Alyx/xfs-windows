@@ -120,6 +120,15 @@ DWORD find_areas(const VOLUME *vol)
 	rc = buf ? from_disk(disk, e.Extents[0].StartingOffset.QuadPart, vol, buf) : ERROR_NOT_ENOUGH_MEMORY;
 	CloseHandle(disk);
 
+	/*
+	 * BitLocker To Go follows the clusters of a FAT volume: its places only begin at a sector.
+	 * Whole blocks are kept; what BitLocker does not use in them is lost.
+	 */
+	for (i = 0; i < areas.nr; i++) {
+		end = (areas.a[i].off + areas.a[i].len + 4095) & ~4095ULL;
+		areas.a[i].off &= ~4095ULL;
+		areas.a[i].len = end - areas.a[i].off;
+	}
 	/* touching parts become one */
 	qsort(areas.a, areas.nr, sizeof(areas.a[0]), by_place);
 	for (i = n = 0; i < areas.nr; i++) {
@@ -135,7 +144,7 @@ DWORD find_areas(const VOLUME *vol)
 	/* better no format than a place that XFS would use by mistake */
 	for (i = 0; !rc && i < areas.nr; i++) {
 		end = areas.a[i].off + areas.a[i].len;
-		if (areas.a[i].off % 4096 || end % 4096 || !writable(vol, buf, areas.a[i].off - 4096) ||
+		if (end > vol->Size || !writable(vol, buf, areas.a[i].off - 4096) ||
 		    writable(vol, buf, areas.a[i].off) || writable(vol, buf, end - 4096) ||
 		    (end < vol->Size && !writable(vol, buf, end)))
 			rc = ERROR_NOT_SUPPORTED;
