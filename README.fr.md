@@ -14,7 +14,7 @@ contenu peut être perdu.
 | `xfsfsd.sys` | le driver : monte, lit et écrit les volumes XFS |
 | `xfsfmt.dll` | ajoute XFS à [VolFormat](https://github.com/Alfly-Alyx/VolFormat), l'utilitaire de formatage |
 | `xfsdefrag.exe` | TRIM et défragmentation |
-| `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour un module chkdsk |
+| `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour `chkdsk` et la fenêtre de réparation |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | les outils de Linux, pour des fichiers image seulement ; non installés |
 
 Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pas WinFsp.
@@ -53,9 +53,10 @@ que si Windows est en mode test :
 
     bcdedit /set testsigning on       (administrateur, puis redémarrer ; Secure Boot désactivé)
 
-Si VolFormat manque, `get_volformat.exe` télécharge la version 1.0 depuis GitHub, vérifie
-son empreinte SHA-256 et l'installe sans fenêtre. Si ce n'est pas possible, le reste est
-quand même installé, sans entrée XFS dans VolFormat ; relancer l'installation plus tard.
+Si VolFormat manque ou est plus ancien que la version 1.1, `get_volformat.exe` télécharge la
+version 1.1 depuis GitHub, vérifie son empreinte SHA-256 et l'installe sans fenêtre. Si ce n'est
+pas possible, le reste est quand même installé, sans l'entrée XFS s'il n'y a pas de VolFormat ;
+relancer l'installation plus tard.
 
 ## Formatage
 
@@ -89,9 +90,9 @@ L'installation déclare aussi `xfsdefrag.exe` à VolFormat (valeurs `Optimize...
 
 `uxfs.dll` exporte `ChkdskEx`, qui lance `xfs_repair` sur le volume dans un processus à
 part. Elle vérifie d'abord que le volume est en XFS et n'écrit jamais sur un autre. Le chkdsk
-de Windows voit un disque XFS comme RAW et charge `uraw.dll` ; une prochaine version de
-VolFormat en fournit une, qui trouve cette DLL grâce à la clé `Checkers\XFS` écrite par
-l'installation. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dll`.
+de Windows voit un disque XFS comme RAW et charge `uraw.dll` ; celle de
+VolFormat 1.1 trouve cette DLL grâce à la clé `Checkers\XFS` écrite par l'installation :
+`chkdsk X:` et `chkdsk X: /f` fonctionnent. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dll`.
 
 Quand le driver trouve un dégât, au montage ou en lisant, il le signale à Windows
 (`FSCTL_IS_VOLUME_DIRTY`, l'événement `FSRTL_VOLUME_NEEDS_CHKDSK` et l'événement 55 du journal

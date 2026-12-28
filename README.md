@@ -13,7 +13,7 @@ test mode. Try it in a virtual machine first, with disks whose content you can l
 | `xfsfsd.sys` | the driver: mounts, reads and writes XFS volumes |
 | `xfsfmt.dll` | adds XFS to [VolFormat](https://github.com/Alfly-Alyx/VolFormat), the formatting tool |
 | `xfsdefrag.exe` | TRIM and defragmentation |
-| `uxfs.dll`, `xfs_check.exe` | check and repair, for a chkdsk module |
+| `uxfs.dll`, `xfs_check.exe` | check and repair, for `chkdsk` and the repair window |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | the Linux tools, for image files only; not installed |
 
 The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use WinFsp.
@@ -49,9 +49,9 @@ only installed when Windows is in test mode:
 
     bcdedit /set testsigning on       (administrator, then restart; Secure Boot must be off)
 
-If VolFormat is missing, `get_volformat.exe` downloads version 1.0 from GitHub, checks its
-SHA-256 hash and installs it silently. If this is not possible, the rest is still
-installed, without the XFS entry in VolFormat; run the installer again later.
+If VolFormat is missing or older than 1.1, `get_volformat.exe` downloads version 1.1 from GitHub,
+checks its SHA-256 hash and installs it silently. If this is not possible, the rest is still
+installed, without the XFS entry if there is no VolFormat; run the installer again later.
 
 ## Formatting
 
@@ -85,8 +85,8 @@ key), for the `defrag` command that a future version of VolFormat may provide.
 
 `uxfs.dll` exports `ChkdskEx`, which runs `xfs_repair` on the volume in a separate process.
 It first checks that the volume is XFS, and never writes to another one. The chkdsk of Windows
-sees an XFS disk as RAW and loads `uraw.dll`; a future version of VolFormat provides one, which
-finds this DLL with the `Checkers\XFS` key written by setup. XFS for Windows does not install,
+sees an XFS disk as RAW and loads `uraw.dll`; the one of VolFormat 1.1 finds this DLL with the
+`Checkers\XFS` key written by setup, so `chkdsk X:` and `chkdsk X: /f` work. XFS for Windows does not install,
 change or remove `uraw.dll`.
 
 When the driver finds damage, at the mount or while reading, it reports it to Windows

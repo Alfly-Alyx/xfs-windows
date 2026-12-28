@@ -17,6 +17,10 @@
  *                          and separated by spaces, like "1024 2048 4096".
  *   LabelMax    REG_DWORD  Optional, maximum length of the volume label in
  *                          characters, the default is 32.
+ *   Description REG_SZ     Optional, the tooltip of the list: for which systems
+ *                          and devices it is, and its limits. Up to 399
+ *                          characters. "Description-fr" is used in a French
+ *                          Windows, and so on for other languages.
  *
  * A 32-bit installer can use its own view of the registry, both are read.
  */

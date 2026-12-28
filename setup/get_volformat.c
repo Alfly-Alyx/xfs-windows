@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Installs VolFormat if it is missing. Started by the XFS for Windows installer, as administrator,
+ * Installs VolFormat if it is missing or too old. Started by the XFS for Windows installer, as administrator,
  * from its own directory: only an administrator can thus replace the downloaded file.
  *
  * The expected SHA-256 hash is written in this program. A file that does not have this hash
@@ -12,11 +12,11 @@
 #include <winhttp.h>
 
 #ifndef VOLFORMAT_VERSION
-#define VOLFORMAT_VERSION	L"1.0"
+#define VOLFORMAT_VERSION	L"1.1"
 #endif
 #ifndef VOLFORMAT_SHA256
 #define VOLFORMAT_SHA256 \
-	"69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
+	"cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166"
 #endif
 #ifndef VOLFORMAT_URL
 #define VOLFORMAT_URL	L"https://github.com/Alfly-Alyx/VolFormat/releases/download/v" \
@@ -33,14 +33,35 @@
 /* exit codes, 0: VolFormat is installed */
 enum { NO_HASH = 10, NO_DOWNLOAD, BAD_HASH, NOT_INSTALLED };
 
-static BOOL installed(void)
+enum { MISSING, OLD, RECENT };
+
+/* "1.10" is more recent than "1.9", and the same as "1.10.0" */
+static BOOL is_older(const WCHAR *a, const WCHAR *b)
+{
+	unsigned long	x, y;
+
+	while (*a || *b) {
+		x = wcstoul(a, (WCHAR **)&a, 10);
+		y = wcstoul(b, (WCHAR **)&b, 10);
+		if (x != y)
+			return x < y;
+		if ((*a && *a != L'.') || (*b && *b != L'.'))
+			return FALSE;		/* not a number: leave it */
+		a += *a == L'.';
+		b += *b == L'.';
+	}
+	return FALSE;
+}
+
+static int installed(void)
 {
 	WCHAR version[64];
 	DWORD size = sizeof(version);
 
-	return RegGetValueW(HKEY_LOCAL_MACHINE, KEY, L"DisplayVersion",
-			    RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL,
-			    version, &size) == ERROR_SUCCESS;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, KEY, L"DisplayVersion",
+			 RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, version, &size))
+		return MISSING;
+	return is_older(version, VOLFORMAT_VERSION) ? OLD : RECENT;
 }
 
 /* Writes the reply to file and computes its hash */
@@ -161,7 +182,7 @@ static int install(const WCHAR *path)
 		held = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
 				   OPEN_EXISTING, 0, NULL);
 		if (held == INVALID_HANDLE_VALUE || !run_silently(path) ||
-		    !installed())
+		    installed() != RECENT)
 			rc = NOT_INSTALLED;
 		if (held != INVALID_HANDLE_VALUE)
 			CloseHandle(held);
@@ -176,7 +197,7 @@ int main(void)
 	DWORD	len;
 	int	rc;
 
-	if (installed()) {
+	if (installed() == RECENT) {
 		printf("VolFormat is already installed.\n");
 		return 0;
 	}
@@ -196,6 +217,10 @@ int main(void)
 	case NO_DOWNLOAD:	printf("VolFormat could not be downloaded.\n"); break;
 	case BAD_HASH:		printf("Wrong SHA-256 hash, file deleted without being run.\n"); break;
 	default:		printf("The installation of VolFormat failed.\n");
+	}
+	if (rc && installed() != MISSING) {
+		printf("The version of VolFormat that was there is kept.\n");
+		return 0;
 	}
 	return rc;
 }

@@ -133,6 +133,7 @@ Check 'pas de systeme de fichiers' "$((Get-Volume -DriveLetter $l -EA 0).FileSys
 Check 'verification refusee' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" f) '*ChkdskEx 0 *'; Check 'defragmentation refusee' (Defrag "${l}:" /O) '1, *'
 Start-Sleep 5; Check 'rien n''est ecrit' ([Raw]::Look($raw, $MiB, 320 * $MiB)[0] -eq $sum) True; Disk LUKS detach
 
+'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }
 foreach ($name in 'DOSSIER', 'RACINE') {
   Title "disque abime $name, signale a Windows"
   $t = Get-Date; Disk $name attach; $l = Letter $name; $r = Get-Date; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null
@@ -142,6 +143,43 @@ foreach ($name in 'DOSSIER', 'RACINE') {
   Check 'reparation par Windows (fmifs)' (Uxfs fmifs $l) '*fin 1*'; Check 'etat' (State $l) sain
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach
 }
+# chkdsk.exe of Windows, through the uraw.dll of VolFormat
+function Chkdsk { $o = @(cmd /c "echo n| chkdsk $args 2>&1") | ? { "$_".Trim() }; $code = $LASTEXITCODE; $o | select -First 3 | % { Write-Host "  $_" }; $o | select -Last 3 | % { Write-Host "  $_" }; $code }
+$vfkey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat'; $entry = 'HKLM:\SOFTWARE\VolFormat\FileSystems\XFS', 'HKLM:\SOFTWARE\VolFormat\Checkers\XFS'
+function Version { "$((Get-ItemProperty $vfkey -EA 0).DisplayVersion)" }
+function Entries { "$(@($entry | ? { Test-Path $_ }).Count)" }
+function Setup { (Start-Process $Files\XFS-for-Windows-setup.exe /S -Wait -PassThru).ExitCode }
+function Uraw { "$((Get-Item C:\Windows\System32\uraw.dll -EA 0).VersionInfo.ProductName)" }
+$vfexe = "$env:ProgramFiles\VolFormat\VolFormat.exe"
+Title 'chkdsk de Windows sur un volume XFS'
+Check 'VolFormat, absent avant, installe' (Version) 1.1; Check 'inscriptions' (Entries) 2; Check 'uraw.dll' (Uraw) VolFormat
+$c = Get-ItemProperty $entry[1]; Check 'bibliotheque' "$($c.Library) $(Test-Path $c.Library) $($c.Signatures)" '*uxfs.dll True 0:58465342'
+"create vdisk file=$Files\SAIN.vhdx maximum=400 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
+Check 'NTFS : toujours la verification de Windows' (Chkdsk V:) 0
+Check 'formatage en XFS' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' SAIN 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Copy-Item C:\Windows\System32\drivers\ntfs.sys V:\f; $h = Sha V:\f
+Check 'volume sain' (Chkdsk V:) 0; Check 'volume sain, /f' (Chkdsk V: /f) 0
+$f = [IO.File]::OpenRead('V:\f'); Check 'volume utilise, /f : refuse' (Chkdsk V: /f) 3; $f.Close()
+Check 'fichier intact' ((Sha V:\f) -eq $h) True; Disk SAIN detach
+foreach ($name in 'CHKDOSSIER', 'CHKRACINE') {
+  Disk $name attach; $l = Letter $name; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null; $raw = "\\.\PhysicalDrive$(Number $name)"; $size = (Get-Disk (Number $name)).Size; $size -= $size % $MiB
+  $sum = [Raw]::Look($raw, 0, $size)[0]; Check "$name, lecture seule : degats trouves" (Chkdsk "${l}:") 3; Check 'rien n''est ecrit' ([Raw]::Look($raw, 0, $size)[0] -eq $sum) True; Check 'etat' (State $l) abime
+  Check "$name, /f : repare" (Chkdsk "${l}:" /f) 1; Check 'etat' (State $l) sain; Check 'ensuite' (Chkdsk "${l}:") 0
+  Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach }
+
+Title 'installation avec VolFormat plus recent, plus ancien, absent'
+$hosts = 'C:\Windows\System32\drivers\etc\hosts'; $text = [IO.File]::ReadAllText($hosts)
+function Offline($on) { [IO.File]::WriteAllText($hosts, $(if ($on) { "$text`r`n127.0.0.1 github.com`r`n" } else { $text })); ipconfig /flushdns | Out-Null; Start-Sleep 1 }
+function Remove-VolFormat { $u = (Get-ItemProperty $vfkey).UninstallString.Trim('"'); Copy-Item $u vfu.exe; Start-Process .\vfu.exe "/S _?=$(Split-Path $u)" -Wait; Remove-Item $entry -Recurse -EA 0 }
+$h = (Get-FileHash $vfexe).Hash; Set-ItemProperty $vfkey DisplayVersion 9.9; Remove-Item $entry -Recurse
+Check 'plus recent : installation' (Setup) 0; Check 'version laissee en place' "$(Version) $((Get-FileHash $vfexe).Hash -eq $h)" '9.9 True'; Check 'inscriptions' (Entries) 2
+Set-ItemProperty $vfkey DisplayVersion 1.1; Remove-VolFormat; Check 'retire' "$(Version)$(Uraw)" ''
+curl.exe -sfL --retry 5 -o vf10.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe
+Check 'VolFormat 1.0' (Get-FileHash vf10.exe).Hash 69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea; Start-Process .\vf10.exe /S -Wait; Check 'plus ancien' (Version) 1.0
+Offline $true; Check 'plus ancien, hors ligne : installation' (Setup) 0; Check 'version gardee, inscriptions' "$(Version) $(Entries)" '1.0 2'
+Offline $false; Check 'plus ancien, en ligne : installation' (Setup) 0; Check 'mis a jour, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
+Remove-VolFormat; Offline $true; Check 'absent, hors ligne : installation' (Setup) 0; Check 'pas d''inscription' "$(Version)$(Entries)" 0; Check 'driver' (Get-Service xfsfsd).Status Running
+Offline $false; Check 'absent, en ligne : installation' (Setup) 0; Check 'installe, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
+Disk SAIN attach; $l = Letter SAIN; Check 'chkdsk apres toutes ces installations' (Chkdsk "${l}:") 0; Disk SAIN detach
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
 "echecs : $script:bad"; exit $script:bad

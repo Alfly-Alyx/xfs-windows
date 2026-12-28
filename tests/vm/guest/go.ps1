@@ -28,7 +28,9 @@ if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Note 'FIN'; Stop-Computer
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
 $uraw = Test-Path C:\Windows\System32\uraw.dll
 $r = Run 'installation' 300 C:\t\XFS-for-Windows-setup.exe /S; Verdict ($r -eq 0) "programme d'installation : code $r"
-Verdict ((Test-Path C:\Windows\System32\uraw.dll) -eq $uraw) 'uraw.dll : ni ajoute, ni retire'
+# only VolFormat adds uraw.dll, if it can be downloaded
+$vf = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat -ErrorAction SilentlyContinue; Note "VolFormat : [$($vf.DisplayVersion)]"
+if (!$vf) { Verdict ((Test-Path C:\Windows\System32\uraw.dll) -eq $uraw) 'uraw.dll : ni ajoute, ni retire' } else { Verdict ((Get-Item C:\Windows\System32\uraw.dll).VersionInfo.ProductName -eq 'VolFormat') 'uraw.dll : celui de VolFormat' }
 Note "installe : $((Get-ChildItem 'C:\Program Files\XFS for Windows').Name -join ' ')"
 $r = & C:\t\load.exe xfsfsd
 Verdict ($r -eq '0xc000010e') "xfsfsd.sys deja demarre par l'installation : $r"
