@@ -37,6 +37,7 @@ static uint64_t	written, expected;
 static ULONG	percent_base, percent_shown;
 static jmp_buf	leave;
 static DWORD	result;
+struct areas	areas;
 
 static void __attribute__((noreturn)) stop(DWORD error)
 {
@@ -82,13 +83,37 @@ static void read_sectors(uint64_t off, void *buf, DWORD len)
 		memcpy(buf, sector0, volume->SectorSize);
 }
 
+/* mkfs only erases with zeros in the areas; they already read as zeros */
+static void put(uint64_t off, const uint8_t *buf, DWORD len)
+{
+	uint64_t	from, to, end = off + len;
+	unsigned int	i;
+
+	for (i = 0; i < areas.nr && off < end; i++) {
+		from = areas.a[i].off;
+		to = from + areas.a[i].len;
+		if (to <= off || from >= end)
+			continue;
+		if (from > off) {
+			check(VolumeWrite(volume, off, buf, (DWORD)(from - off)));
+			buf += from - off;
+			off = from;
+		}
+		for (; off < to && off < end; off++)
+			if (*buf++)
+				stop(ERROR_WRITE_PROTECT);
+	}
+	if (off < end)
+		check(VolumeWrite(volume, off, buf, (DWORD)(end - off)));
+}
+
 static void write_sectors(uint64_t off, uint8_t *buf, DWORD len)
 {
 	if (!off) {
 		memcpy(sector0, buf, volume->SectorSize);
 		memset(buf, 0, volume->SectorSize);
 	}
-	check(VolumeWrite(volume, off, buf, len));
+	put(off, buf, len);
 }
 
 static void zero(uint64_t from, uint64_t to, BOOL show)
@@ -99,7 +124,7 @@ static void zero(uint64_t from, uint64_t to, BOOL show)
 	memset(bounce, 0, CHUNK);
 	for (off = from; off < to; off += len) {
 		len = to - off < CHUNK ? (DWORD)(to - off) : CHUNK;
-		check(VolumeWrite(volume, off, bounce, len));
+		put(off, bounce, len);
 		if (show)
 			progress(off + len - from, to - from, 0, percent_base);
 	}

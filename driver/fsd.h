@@ -268,6 +268,7 @@ int	make_inode(struct make *m);
 int	get_inode(struct vcb *vcb, uint64_t ino, struct xc_inode **ip, struct fcb **fcb);
 void	put_inode(struct xc_inode *ip, struct fcb *fcb);
 ULONG	dos_attributes(struct xc_inode *ip);
+BOOLEAN	dir_is_fixed(struct vcb *vcb, uint64_t dir);
 int	set_dos_attributes(struct xc_inode *ip, struct xc_stat *st, ULONG attributes);
 NTSTATUS delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file);
 void	report(struct vcb *vcb, const UNICODE_STRING *path, ULONG filter, ULONG action);

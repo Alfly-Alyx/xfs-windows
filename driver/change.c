@@ -313,14 +313,45 @@ do_is_empty(void *arg)
 		job->error = xc_readdir(job->fcb->ip, &pos, &eof, not_dots, job);
 }
 
+struct fixed_job {
+	struct vcb	*vcb;
+	uint64_t	dir;
+	BOOLEAN		fixed;
+};
+
+static void
+do_dir_is_fixed(void *arg)
+{
+	struct fixed_job	*job = arg;
+	struct xc_inode		*dir;
+	struct fcb		*dir_fcb;
+	struct xc_stat		st;
+
+	if (get_inode(job->vcb, job->dir, &dir, &dir_fcb))
+		return;		/* the operation will tell */
+	xc_getattr(dir, &st);
+	job->fixed = !!st.fixed;
+	put_inode(dir, dir_fcb);
+}
+
+/* The names of a directory protected by "chattr" on Linux don't change. */
+BOOLEAN
+dir_is_fixed(struct vcb *vcb, uint64_t dir)
+{
+	struct fixed_job	job = { vcb, dir };
+
+	return NT_SUCCESS(core_run(do_dir_is_fixed, &job)) && job.fixed;
+}
+
 static NTSTATUS
-check_delete(struct fcb *fcb)
+check_delete(struct fcb *fcb, struct name *name)
 {
 	struct empty_job	job = { fcb };
 	NTSTATUS		status;
 
-	if (fcb->st.ino == fcb->vcb->info.root_ino ||
-	    (fcb->attributes & FILE_ATTRIBUTE_READONLY))
+	if (fcb->st.ino == fcb->vcb->info.root_ino || fcb->st.fixed ||
+	    (fcb->attributes & FILE_ATTRIBUTE_READONLY) ||
+	    dir_is_fixed(fcb->vcb, name->parent))
 		return STATUS_CANNOT_DELETE;
 	if (fcb->section.ImageSectionObject &&
 	    !MmFlushImageSection(&fcb->section, MmFlushForDelete))
@@ -341,7 +372,7 @@ set_disposition(struct fcb *fcb, struct ccb *ccb, BOOLEAN delete)
 	NTSTATUS	status = STATUS_SUCCESS;
 
 	if (delete)
-		status = check_delete(fcb);
+		status = check_delete(fcb, ccb->name);
 	if (NT_SUCCESS(status))
 		ccb->name->deleting = delete;
 	return status;
@@ -557,6 +588,12 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		goto out;
 	}
 
+	/* before anything is prepared for the change */
+	if (fcb->st.fixed || dir_is_fixed(vcb, job->r.to) || (rename && dir_is_fixed(vcb, name->parent))) {
+		status = STATUS_ACCESS_DENIED;
+		goto out;
+	}
+
 	/* destination path */
 	dir = target ? &CCB(target)->name->path : &name->path;
 	above = target ? dir->Length : last_name(dir);
@@ -604,7 +641,8 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		goto out;
 	}
 	if ((job->f.st.mode & XC_IFMT) == XC_IFDIR || fcb->kind == FCB_DIR ||
-	    ((job->f.st.mode & XC_IFMT) == XC_IFREG && !(job->f.st.mode & 0222))) {
+	    ((job->f.st.mode & XC_IFMT) == XC_IFREG && !(job->f.st.mode & 0222)) ||
+	    job->f.st.fixed) {
 		status = STATUS_ACCESS_DENIED;
 		goto out;
 	}

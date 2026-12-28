@@ -29,6 +29,7 @@ enum xc_error {
 	XC_EXISTS,
 	XC_NOT_EMPTY,
 	XC_READ_ONLY,
+	XC_DENIED,		/* file protected by chattr */
 	XC_TOO_BIG,
 };
 enum xc_error xc_error(int error);
@@ -61,6 +62,7 @@ struct xc_stat {
 	struct xc_time	atime, mtime, ctime;
 	struct xc_time	crtime;		/* zero in v4 */
 	int		shared;		/* blocks that may be shared with another file */
+	int		fixed;		/* chattr +i or +a: every change is refused */
 };
 
 #define XC_IFMT		0170000

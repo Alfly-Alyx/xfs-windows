@@ -5,11 +5,13 @@
  *
  *   MOCK_SECTOR  sector size (512)
  *   MOCK_FAIL    number of the write that fails
+ *   MOCK_AREAS   "off:len off:len": parts that can't be written, as with BitLocker
  *   MOCK_BUSY    1: volume in use, except with VOLFMT_FORCE
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include "volume.h"
+#include "../win/volformat/areas.h"
 
 static unsigned long	writes, fail_at;
 static int		sector0_written, dirty;
@@ -44,6 +46,22 @@ DWORD VolumeAcquire(const VOLFMT_REQUEST *req, PVOLUME vol)
 	return ERROR_SUCCESS;
 }
 
+DWORD find_areas(const VOLUME *vol)
+{
+	char	text[200], *p = text;
+
+	(void)vol;
+	areas.nr = 0;
+	if (!GetEnvironmentVariableA("MOCK_AREAS", text, sizeof(text)))
+		return ERROR_SUCCESS;
+	while (*p && areas.nr < AREAS_MAX) {
+		areas.a[areas.nr].off = strtoull(p, &p, 10);
+		areas.a[areas.nr++].len = strtoull(p + 1, &p, 10);
+		p += *p != 0;
+	}
+	return ERROR_SUCCESS;
+}
+
 DWORD VolumeWrite(PVOLUME vol, ULONGLONG off, const void *data, ULONG len)
 {
 	LARGE_INTEGER	pos = { .QuadPart = (LONGLONG)off };
@@ -69,6 +87,12 @@ DWORD VolumeWrite(PVOLUME vol, ULONGLONG off, const void *data, ULONG len)
 				return ERROR_INTERNAL_ERROR;
 			}
 			sector0_written = 1;
+		}
+	}
+	for (i = 0; i < areas.nr; i++) {
+		if (off < areas.a[i].off + areas.a[i].len && areas.a[i].off < off + len) {
+			printf("MOCK: ecriture dans une zone reservee\n");
+			return ERROR_WRITE_PROTECT;
 		}
 	}
 	if (++writes == fail_at)

@@ -416,7 +416,8 @@ check_open(struct fcb *fcb, struct name *name, const struct open_job *job, ULONG
 	if (!writable && (access & WRITE_ACCESS))
 		return STATUS_ACCESS_DENIED;
 	if ((options & FILE_DELETE_ON_CLOSE) &&
-	    (!writable || !name->len || (fcb->attributes & FILE_ATTRIBUTE_READONLY)))
+	    (!writable || !name->len || fcb->st.fixed ||
+	     (fcb->attributes & FILE_ATTRIBUTE_READONLY) || dir_is_fixed(fcb->vcb, name->parent)))
 		return STATUS_CANNOT_DELETE;
 	if (replace) {
 		if (is_dir)

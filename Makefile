@@ -34,7 +34,7 @@ WIN_SRC := win/src/win_posix.c win/src/win_platform.c win/src/win_image.c
 # VolFormat library: same code, but only one volume can be accessed and there is
 # no exit(). Its objects are therefore compiled separately.
 V	:= third_party/volformat
-DLL_SRC := $(MKFS_SRC) $(filter-out $(X)/libxlog/%,$(LIB_SRC))
+DLL_SRC := win/volformat/reserve.c $(MKFS_SRC) $(filter-out $(X)/libxlog/%,$(LIB_SRC))
 DLL_WIN_SRC := win/src/win_posix.c win/src/win_platform.c \
 	win/volformat/volume_io.c win/volformat/xfsfmt.c
 
@@ -138,10 +138,10 @@ $(B)/open_test.exe: $(call obj,tests/open_test.c $(WIN_SRC)) $(B)/libxfs.a
 	@echo "  LD $@"; $(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 dllobj = $(patsubst %.c,$(B)/dll/%.o,$(1))
-$(B)/xfsfmt.dll: $(call dllobj,$(DLL_SRC) $(DLL_WIN_SRC) $(V)/volume.c)
+$(B)/xfsfmt.dll: $(call dllobj,$(DLL_SRC) $(DLL_WIN_SRC) win/volformat/bitlocker.c $(V)/volume.c)
 $(B)/xfsfmt_test.dll: $(call dllobj,$(DLL_SRC) $(DLL_WIN_SRC) tests/volume_mock.c)
 %.dll: win/volformat/xfsfmt.def
-	@echo "  LD $@"; $(CC) $(LDFLAGS) -shared -o $@ $(filter %.o,$^) $< $(LDLIBS) -lntdll
+	@echo "  LD $@"; $(CC) $(LDFLAGS) -shared -Wl,--wrap=parse_proto -o $@ $(filter %.o,$^) $< $(LDLIBS) -lntdll
 $(B)/volfmt_test.exe: tests/volfmt_test.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -municode -I$(V) -o $@ $<
 
@@ -156,14 +156,14 @@ $(B)/obj/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC $<"; $(CC) $(CFLAGS) $(CPPFLAGS) -MMD -c -o $@ $<
 
-$(call dllobj,$(DLL_WIN_SRC) $(V)/volume.c tests/volume_mock.c): $(B)/dll/%.o: %.c
+$(call dllobj,$(DLL_WIN_SRC) win/volformat/bitlocker.c $(V)/volume.c tests/volume_mock.c): $(B)/dll/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC (dll) $<"; $(CC) $(CFLAGS) -Iwin/include -I$(V) -MMD -c -o $@ $<
 $(call dllobj,win/src/win_posix.c win/src/win_platform.c): \
 	CFLAGS += -include win/volformat/dll_compat.h
 $(call dllobj,$(DLL_SRC)): $(B)/dll/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
-	@echo "  CC (dll) $<"; $(CC) $(CFLAGS) $(CPPFLAGS) -include win/volformat/dll_compat.h \
+	@echo "  CC (dll) $<"; $(CC) $(CFLAGS) $(CPPFLAGS) -Iwin/volformat -include win/volformat/dll_compat.h \
 		-Dmain=mkfs_main -MMD -c -o $@ $<
 
 $(B)/gen/crc32table.h: $(X)/libfrog/gen_crc32table.c

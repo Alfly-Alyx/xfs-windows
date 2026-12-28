@@ -774,6 +774,40 @@ do_setxattr(
 
 /* --- Public functions --- */
 
+/* "chattr +i" or "chattr +a" on Linux: nothing may change this file or directory. */
+static int
+fixed(
+	struct xc_inode		*ip)
+{
+	return XI(ip)->i_diflags & (XFS_DIFLAG_IMMUTABLE | XFS_DIFLAG_APPEND) ? -EPERM : 0;
+}
+
+/* The file of a name that disappears, or is replaced. */
+static NOINLINE int
+fixed_name(
+	struct xc_inode		*dir,
+	const char		*str,
+	unsigned int		len)
+{
+	struct xfs_name		name = NAME(str, len, XFS_DIR3_FT_UNKNOWN);
+	struct xfs_inode	*ip;
+	xfs_ino_t		ino;
+	int			error = fixed(dir);
+
+	if (!error)
+		error = libxfs_dir_lookup(NULL, XI(dir), &name, &ino, NULL);
+	if (!error)
+		error = libxfs_iget(XI(dir)->i_mount, NULL, ino, 0, &ip);
+	if (error)
+		return error;
+	if (ip->i_diflags & (XFS_DIFLAG_IMMUTABLE | XFS_DIFLAG_APPEND))
+		error = -EPERM;
+	libxfs_irele(ip);
+	return error;
+}
+
+#define FIRST(check, call)	({ int e_ = (check); e_ ? e_ : (call); })
+
 int
 xc_writable(
 	struct xc_vol		*vol)
@@ -824,7 +858,7 @@ xc_create(
 	const struct xc_owner	*owner,
 	struct xc_inode		**ipp)
 {
-	return CHANGE(VOL(dir), do_create(dir, name, len, mode, owner, ipp));
+	return CHANGE(VOL(dir), FIRST(fixed(dir), do_create(dir, name, len, mode, owner, ipp)));
 }
 
 int
@@ -833,7 +867,25 @@ xc_remove(
 	const char		*name,
 	unsigned int		len)
 {
-	return CHANGE(VOL(dir), do_remove(dir, name, len));
+	return CHANGE(VOL(dir), FIRST(fixed_name(dir, name, len), do_remove(dir, name, len)));
+}
+
+static int
+rename_allowed(
+	struct xc_inode		*from,
+	const char		*name,
+	unsigned int		len,
+	struct xc_inode		*to,
+	const char		*newname,
+	unsigned int		newlen)
+{
+	int			error = fixed_name(from, name, len);
+
+	if (!error)
+		error = fixed_name(to, newname, newlen);
+	if (error && error != -ENOENT)
+		return error;
+	return do_rename(from, name, len, to, newname, newlen);
 }
 
 int
@@ -845,7 +897,7 @@ xc_rename(
 	const char		*newname,
 	unsigned int		newlen)
 {
-	return CHANGE(VOL(from), do_rename(from, name, len, to, newname, newlen));
+	return CHANGE(VOL(from), rename_allowed(from, name, len, to, newname, newlen));
 }
 
 int
@@ -854,7 +906,7 @@ xc_allocate(
 	uint64_t		off,
 	uint64_t		len)
 {
-	return CHANGE(VOL(ip), do_allocate(ip, off, len));
+	return CHANGE(VOL(ip), FIRST(fixed(ip), do_allocate(ip, off, len)));
 }
 
 int
@@ -862,7 +914,7 @@ xc_truncate(
 	struct xc_inode		*ip,
 	uint64_t		size)
 {
-	return CHANGE(VOL(ip), do_truncate(ip, size));
+	return CHANGE(VOL(ip), FIRST(fixed(ip), do_truncate(ip, size)));
 }
 
 int
@@ -874,7 +926,8 @@ xc_symlink(
 	const struct xc_owner	*owner,
 	struct xc_inode		**ipp)
 {
-	return CHANGE(VOL(dir), do_symlink(dir, name, len, target, owner, ipp));
+	return CHANGE(VOL(dir), FIRST(fixed(dir),
+		      do_symlink(dir, name, len, target, owner, ipp)));
 }
 
 int
@@ -884,7 +937,7 @@ xc_link(
 	const char		*name,
 	unsigned int		len)
 {
-	return CHANGE(VOL(dir), do_link(ip, dir, name, len));
+	return CHANGE(VOL(dir), FIRST(fixed(ip), FIRST(fixed(dir), do_link(ip, dir, name, len))));
 }
 
 int
@@ -893,7 +946,10 @@ xc_setattr(
 	const struct xc_stat	*st,
 	unsigned int		what)
 {
-	return CHANGE(VOL(ip), do_setattr(ip, st, what));
+	/* reading must not fail because its date can't be noted */
+	if (what == XC_SET_ATIME && fixed(ip))
+		return 0;
+	return CHANGE(VOL(ip), FIRST(fixed(ip), do_setattr(ip, st, what)));
 }
 
 int
@@ -920,5 +976,5 @@ xc_setxattr(
 	const void		*buf,
 	unsigned int		len)
 {
-	return CHANGE(VOL(ip), do_setxattr(ip, name, buf, len));
+	return CHANGE(VOL(ip), FIRST(fixed(ip), do_setxattr(ip, name, buf, len)));
 }

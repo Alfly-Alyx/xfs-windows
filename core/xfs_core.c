@@ -147,6 +147,7 @@ xc_error(
 	case EEXIST:		return XC_EXISTS;
 	case ENOTEMPTY:		return XC_NOT_EMPTY;
 	case EROFS:		return XC_READ_ONLY;
+	case EPERM:		return XC_DENIED;
 	case EFBIG:
 	case EMLINK:		return XC_TOO_BIG;
 	default:		return XC_IO;
@@ -663,6 +664,7 @@ xc_getattr(
 	if (xfs_has_v3inodes(ip->i_mount))
 		get_time(&st->crtime, &ip->i_crtime);
 	st->shared = xfs_is_reflink_inode(ip);
+	st->fixed = !!(ip->i_diflags & (XFS_DIFLAG_IMMUTABLE | XFS_DIFLAG_APPEND));
 }
 
 static NOINLINE int

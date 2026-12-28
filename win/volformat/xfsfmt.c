@@ -53,13 +53,59 @@ static DWORD get_label(PCWSTR text, char *label)
 	return ERROR_SUCCESS;
 }
 
+/* Does this part of the volume, in blocks, touch an area that can't be written? */
+static BOOL blocked(uint64_t first, uint64_t count, ULONG block)
+{
+	unsigned int i;
+
+	for (i = 0; i < areas.nr; i++)
+		if (areas.a[i].off < (first + count) * block &&
+		    first * block < areas.a[i].off + areas.a[i].len)
+			return TRUE;
+	return FALSE;
+}
+
+/*
+ * Keep the headers of all groups, the root directory and the journal away from the areas.
+ * Same sizes as mkfs.xfs otherwise: 4 groups, or groups of 1 TiB from 4 TiB.
+ */
+static BOOL avoid_areas(uint64_t size, ULONG block, uint64_t *group, unsigned int *journal)
+{
+	uint64_t	blocks = size / block, max = ((1ULL << 40) - 1) / block, ag;
+	BOOL		big = size >= 4ULL << 40;
+	unsigned int	i, n;
+
+	for (i = 0; i < 1000; i++) {
+		*group = big ? max - 64 * i : (blocks + 3) / 4 + 64 * i;
+		if (*group > max || blocked(0, 512, block))
+			break;
+		n = (unsigned int)((blocks + *group - 1) / *group);
+		for (ag = 1; ag < n && !blocked(ag * *group, 64, block); ag++)
+			;
+		if (ag < n)
+			continue;
+		for (ag = 0; ag < n; ag++) {
+			*journal = (unsigned int)((n / 2 + ag) % n);
+			/* the last group can be too small */
+			if (*journal == n - 1 && blocks - *journal * *group < *group / 10 * 9)
+				continue;
+			if (!blocked(*journal * *group, *group, block))
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static DWORD format(const VOLFMT_REQUEST *req, VOLUME *vol, ULONG block,
 		    char *label, BOOL *wrote)
 {
-	char	prog[] = "mkfs.xfs", b[32], s[32];	/* basename() writes into it */
+	char	prog[] = "mkfs.xfs", b[32], s[32], d[48], l[32];	/* basename() writes into it */
 	char	*argv[] = { prog, "-q", "-f", "-K", "-b", b, "-s", s,
-			    VOL_NAME, NULL, NULL, NULL };
-	int	argc = 9;
+			    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	int	argc = 8;
+	uint64_t group;
+	unsigned int journal;
+	DWORD	rc;
 
 	if (!power_of_2(vol->SectorSize) || vol->SectorSize < 512 ||
 	    vol->SectorSize > MAX_SECTOR)
@@ -72,11 +118,23 @@ static DWORD format(const VOLFMT_REQUEST *req, VOLUME *vol, ULONG block,
 	sprintf(b, "size=%lu", block);
 	sprintf(s, "size=%lu", best_sector(vol, block));
 	if (label[0]) {
-		argv[8] = "-L";
-		argv[9] = label;
-		argv[10] = VOL_NAME;
-		argc = 11;
+		argv[argc++] = "-L";
+		argv[argc++] = label;
 	}
+	rc = find_areas(vol);
+	if (rc)
+		return rc;
+	if (areas.nr) {
+		if (!avoid_areas(vol->Size, block, &group, &journal))
+			return ERROR_NOT_SUPPORTED;
+		sprintf(d, "agsize=%llu", group * block);
+		sprintf(l, "agnum=%u", journal);
+		argv[argc++] = "-d";
+		argv[argc++] = d;
+		argv[argc++] = "-l";
+		argv[argc++] = l;
+	}
+	argv[argc++] = VOL_NAME;
 	return vol_run_mkfs(req, vol, argc, argv, wrote);
 }
 

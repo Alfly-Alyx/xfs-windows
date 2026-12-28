@@ -208,7 +208,7 @@ attributes_of(struct vcb *vcb, struct xc_inode *ip, const struct xc_stat *st,
 	      uint64_t parent, ULONG *tag)
 {
 	struct extra	*x;
-	ULONG		a = st->mode & 0222 ? 0 : FILE_ATTRIBUTE_READONLY;
+	ULONG		a = st->mode & 0222 && !st->fixed ? 0 : FILE_ATTRIBUTE_READONLY;
 
 	*tag = 0;
 	switch (st->mode & XC_IFMT) {

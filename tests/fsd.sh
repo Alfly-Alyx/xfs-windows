@@ -116,6 +116,17 @@ for n in raid1.2 raid1.0 raid0.90 lvm ext swap bcache btrfs zfs; do for racine i
 	[ $code = 10 ] && grep -aq "old XFS superblock" win.log && cmp -s v.img avant.img && remplaces=$((${remplaces:-0} + 1)) || ko "ancien en-tete sous $n, racine $racine (code $code)"
 done; done
 [ "${remplaces:-0}" = 18 ] && ok "ancien en-tete XFS sous un autre systeme : 18 cas, ni monte ni modifie"; rm avant.img
+# "chattr +i" and "+a" on Linux: nothing changes, and the volume stays usable
+cp sain.img v.img; mount -o loop v.img mnt
+(cd mnt; mkdir fixe; echo 1 >fixe/f; for f in i j; do head -c 900000 /dev/urandom >$f; done; echo b >b; chattr +i i fixe; chattr +a j)
+(cd mnt; find . -type f -exec sha256sum {} +; stat -c '%n %h %s %y' i j fixe fixe/f) | sort >avant; umount mnt
+for f in i j; do printf 'refuse %s\n' "write $f 0 100 1 n" "append $f 900000 10 1" "truncate $f 10" "replace $f 10 1" "rm $f 0" "rm $f 1" "rm $f 2" \
+	"mv $f k" "mv b $f" "link $f k" "attr $f 6" "move $f"; echo "hash $f"; done >ops
+printf 'refuse %s\n' "create fixe/n" "mkdir fixe/d" "rm fixe/f 0" "rm fixe/f 2" "mv b fixe/b" "mv b fixe/f" "mv fixe/f k" "mv fixe k" "link b fixe/b" >>ops
+printf '%s\n' commit remount "write nouveau 0 100 1 n" "rm nouveau 0" >>ops
+fsd ecrire ops trace 512; mount -o loop v.img mnt
+(cd mnt; find . -type f -exec sha256sum {} +; stat -c '%n %h %s %y' i j fixe fixe/f) | sort >apres; chattr -ia mnt/i mnt/j mnt/fixe; umount mnt
+[ $code = 0 ] && cmp avant apres && ok "fichiers proteges par chattr : intacts" || ko "fichiers proteges par chattr (code $code)"
 cp sain.img v.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"

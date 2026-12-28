@@ -61,6 +61,48 @@ good 1G "" "full" 0 $FULL 512
 good 8T "" "grand" 0 $QUICK 512
 good 1073742336 "" "impair" 0 $QUICK 512
 
+# --- BitLocker: parts of the volume that can't be written, in a file that nobody can change
+areas()	# size block flags "MOCK_AREAS value"
+{
+	local n="zones reservees, $1 bloc=$2 drapeaux=$3 $4" r=0 a
+	fresh "$1"; fmt "MOCK_AREAS=$4" zones "$2" "$3"
+	check "$n : code 0" code_is 0
+	mount -o loop v.img mnt || { ko "$n : montage"; return; }
+	xfs_io -r -c 'fiemap -v' mnt/.bitlocker-reserved >map
+	python3 - "$4" <<-'E' || r=1
+	import re, sys
+	have = []
+	for l in open("map"):
+	    m = re.search(r"\]: +(\d+)\.\.(\d+) ", l)
+	    if m: have.append((int(m[1]) * 512, (int(m[2]) + 1) * 512))
+	for a in sys.argv[1].split(","):
+	    off, n = map(int, a.split(":"))
+	    while n > 0:
+	        part = [h for h in have if h[0] <= off < h[1]]
+	        if not part: sys.exit("absent : %d" % off)
+	        n -= part[0][1] - off; off = part[0][1]
+	E
+	check "$n : zones dans le fichier" [ $r = 0 ]
+	check "$n : fichier protege" eval '! rm -f mnt/.bitlocker-reserved && ! (echo x >mnt/.bitlocker-reserved) && python3 -c "import os; assert os.getxattr(\"mnt/.bitlocker-reserved\", \"user.DOSATTRIB\") == b\"0x6\""'
+	umount mnt
+	case $1 in *[MG]) [ ${#1} -lt 4 ] || [ "${1%M}" != "$1" ] || return;; *) return;; esac
+	# fill the volume: the areas must stay as they were
+	for a in ${4//,/ }; do printf 'zone intacte' | dd of=v.img bs=1 seek="${a%:*}" conv=notrunc status=none; done
+	mount -o loop v.img mnt; head -c 100G /dev/zero 2>/dev/null | tr '\0' z >mnt/plein; umount mnt
+	r=0; for a in ${4//,/ }; do [ "$(dd if=v.img bs=1 skip="${a%:*}" count=12 status=none)" = "zone intacte" ] || r=1; done
+	check "$n : intactes sur un volume plein" [ $r = 0 ]
+	check "$n : xfs_repair" xfs_repair -n -f v.img
+}
+areas 599M 4096 $QUICK 67043328:73728,145338368:65536,223633408:65536
+areas 599M 4096 $FULL 67043328:73728,145338368:65536,223633408:65536
+areas 400M 1024 $QUICK 104857600:65536,209719296:8192,314572800:73728
+areas 1G 65536 $QUICK 268500992:65536,536870912:65536,805306368:73728
+areas 600G 4096 $QUICK 67043328:73728,161061273600:65536,322122547200:65536
+areas 6T 4096 $QUICK 67043328:73728,1099511623680:65536,3298534883328:65536
+areas 2G 2048 $FULL 536870912:65536,1073741824:73728,1610612736:65536
+fresh 1G; fmt MOCK_AREAS=65536:65536 x 0 $QUICK
+check "zone reservee trop pres du debut : refus" eval 'code_is 50 && no_fs'
+
 # --- volumes that contained another filesystem
 over()	# name command...
 {

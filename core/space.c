@@ -137,6 +137,8 @@ do_move(
 	struct xfs_trans	*tp;
 	int			nr, error;
 
+	if (ip->i_diflags & (XFS_DIFLAG_IMMUTABLE | XFS_DIFLAG_APPEND))
+		return -EPERM;
 	if (!S_ISREG(VFS_I(ip)->i_mode) || !len || (disk | off | len) & mp->m_blockmask)
 		return -EINVAL;
 	while (first < end) {
