@@ -98,7 +98,7 @@ function New-Copy($name) { Copy-Item $Files\RESIZE.vhdx "$Files\$name.vhdx"; Dis
 function Drop($name) { Disk $name detach; Start-Sleep 1 }
 function Size($name) { "$((Get-Partition -DiskNumber (Number $name) | ? Size -gt 100MB).Size / 1MB) Mio" }
 function Fs($l) { "[$((Get-Volume -DriveLetter $l -EA 0).FileSystem)]" }
-function Diskpart($l, $command) { "select volume $l", $command | Set-Content dp.txt; $o = diskpart /s dp.txt; "$LASTEXITCODE : $(@($o | select -Skip 5 | ? { "$_".Trim() }) -join ' | ')" }
+function Ask-Diskpart($l, $command) { "select volume $l", $command | Set-Content dp.txt; $o = diskpart /s dp.txt; "$LASTEXITCODE : $(@($o | select -Skip 5 | ? { "$_".Trim() }) -join ' | ')" }
 function Files($l) { if (!(Test-Path "${l}:\sums.txt")) { return 'illisible' }; $good = $all = 0
   foreach ($k in Get-Content "${l}:\sums.txt") { $all++; $s, $f = $k -split '\s+'; if ((Get-FileHash "${l}:\$f" -EA 0).Hash -eq $s) { $good++ } }; "$good bons sur $all" }
 function Trace($all) { $t = [Probe]::Log() -split "`n" | ? { $_ -and $_ -notmatch '^(powershell|pwsh)' -or $_ -match '900f0|901b0|90064' }
@@ -130,13 +130,13 @@ function Picture($name) { $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b 
   $t = [Convert]::ToBase64String($m.ToArray()); for ($i = 0; $i -lt $t.Length; $i += 4000) { "IMAGE $name $($t.Substring($i, [Math]::Min(4000, $t.Length - $i)))" } }
 
 $actions = [ordered]@{
-  'diskpart shrink' = { param($l) Diskpart $l 'shrink desired=150' }
-  'diskpart extend' = { param($l) Diskpart $l 'extend size=200' }
+  'diskpart shrink' = { param($l) Ask-Diskpart $l 'shrink desired=150' }
+  'diskpart extend' = { param($l) Ask-Diskpart $l 'extend size=200' }
   'Resize-Partition 350 Mio' = { param($l) try { Resize-Partition -DriveLetter $l -Size 350MB -EA Stop; 'accepte' } catch { "refuse : $_" } }
   'Resize-Partition 700 Mio' = { param($l) try { Resize-Partition -DriveLetter $l -Size 700MB -EA Stop; 'accepte' } catch { "refuse : $_" } } }
 function Ask($l) {
-  "  diskpart filesystems : $(Diskpart $l 'filesystems')"
-  "  diskpart shrink querymax : $(Diskpart $l 'shrink querymax')"
+  "  diskpart filesystems : $(Ask-Diskpart $l 'filesystems')"
+  "  diskpart shrink querymax : $(Ask-Diskpart $l 'shrink querymax')"
   "  Get-PartitionSupportedSize : $(try { $s = Get-PartitionSupportedSize -DriveLetter $l -EA Stop; "$($s.SizeMin / 1MB) a $($s.SizeMax / 1MB) Mio" } catch { "$_" })" }
 function Install { Check 'XFS for Windows' (Start-Process $Files\XFS-for-Windows-setup.exe /S -Wait -PassThru).ExitCode 0; Check 'driver' (Get-Service xfsfsd).Status Running }
 
@@ -152,7 +152,7 @@ if ($Part -eq 'sans') {
 }
 if ($Part -eq 'driver') {
   Install; Title 'NTFS, pour comparer'
-  foreach ($k in 'extend', 'shrink') { New-Ntfs "NTFS$k" N; if ($k -eq 'extend') { Ask N; Menu '(N:)' }; "  $k : $(Diskpart N $(if ($k -eq 'extend') { 'extend size=200' } else { 'shrink desired=150' })), $(Size "NTFS$k")"; Drop "NTFS$k" }
+  foreach ($k in 'extend', 'shrink') { New-Ntfs "NTFS$k" N; if ($k -eq 'extend') { Ask N; Menu '(N:)' }; "  $k : $(Ask-Diskpart N $(if ($k -eq 'extend') { 'extend size=200' } else { 'shrink desired=150' })), $(Size "NTFS$k")"; Drop "NTFS$k" }
   foreach ($mode in 0, 1, 7, 9, 16, 22) {
     Title "driver, mode $mode (1 : dit oui sans rien faire ; 2 : nom NTFS ; 4 : chiffres de NTFS ; 8 : nom ReFS ; 16 : change vraiment la taille)"
     "  mode : $([Probe]::Mode($mode))"; $l = New-Copy "M$mode"; "  $(Fs $l), $(Files $l)"; [Probe]::Log() | Out-Null
@@ -209,10 +209,10 @@ if ($Part -eq 'chiffre') {
     foreach ($i in 1..60) { $s = "$((Get-BitLockerVolume V:).VolumeStatus)"; if ($s -like 'FullyEncrypted*') { break }; Start-Sleep 2 }; "  $s"; if ($s -notlike 'Fully*') { Drop $k; continue }
     if ($how -like 'XFS*') { Format-V }; Fill-V; $v = '\\.\V:'; $p = Part-Of V; $disk = Number $k; "  avant : partition $($p.Size / 1MB) Mio, volume $([Probe]::Length($v)), $(Total V)"; [Probe]::Log() | Out-Null
     switch ($how) {
-      'NTFS shrink' { "  diskpart : $(Diskpart V 'shrink desired=100')" }
+      'NTFS shrink' { "  diskpart : $(Ask-Diskpart V 'shrink desired=100')" }
       'XFS agrandir' { "  partition : $([Probe]::Grow($disk, $p.PartitionNumber, 300MB)), volume $([Probe]::Length($v))"; $to = (Part-Of V).Size; $len = [double](([Probe]::Length($v)) -replace ' Mio').Replace(',', '.') * 1MB; Check 'agrandir XFS' ([Probe]::Extend($v, [long]$len)) 0 }
       'XFS reduire' { $to = [Probe]::Least($v) + 8MB; Check "reduire a $($to / 1MB) Mio" ([Probe]::Shrink($v, $to)) 0; "  partition : $([Probe]::Grow($disk, $p.PartitionNumber, $to - $p.Size))" }
-      default { "  diskpart : $(Diskpart V 'extend size=200')" } }
+      default { "  diskpart : $(Ask-Diskpart V 'extend size=200')" } }
     Trace; "  apres : partition $((Part-Of V).Size / 1MB) Mio, volume $([Probe]::Length($v)), $(Fs V), $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0
     Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2
     "  verrouille puis deverrouille : $($u.LockStatus), $($u.VolumeStatus), $(Fs V), $(Total V), $(fsutil fsinfo volumeinfo V: | Select-String 'Read')"; Check 'fichiers abimes' (Wrong-V) 0; if ($how -like 'XFS*') { Check 'verification' (Check-Volume V) '*ChkdskEx 1 etat 0 *' }; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 }
