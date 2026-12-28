@@ -1,8 +1,9 @@
 # What still limits XFS on encrypted volumes, and what NTFS does in the same place: BitLocker
 # turned on or off with XFS inside, XFS without the reserved parts, TRIM through VeraCrypt,
 # encrypted disk unplugged during writes. Same conditions as volumes.ps1.
-#   volume_limits.ps1 -Files directory -VeraCrypt VeraCrypt_Setup_x64.msi
-param($Files, $VeraCrypt)
+#   volume_limits.ps1 -Files directory -VeraCrypt VeraCrypt_Setup_x64.msi [-Unplug]
+# -Unplug: only the disks unplugged; without it, everything else.
+param($Files, $VeraCrypt, [switch]$Unplug)
 . $PSScriptRoot\volume_tools.ps1
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.IO; using System.Runtime.InteropServices; using System.Threading;
@@ -48,6 +49,7 @@ $list = @(Get-ChildItem C:\Windows\System32\drivers -Recurse -File -Force -EA 0 
 function Different { @($list | ? { (Get-FileHash "V:\copie$($_.Path)" -EA 0).Hash -ne $_.Hash }).Count }
 function Fs { "$((New-Object IO.DriveInfo 'V').DriveFormat)" }
 
+if (!$Unplug) {
 Title 'BitLocker active sur un volume deja en XFS'
 New-Disk DEJA 700 V; Format-Xfs; Fill
 $Error.Clear(); New-BitLocker -used 2>$null; $e = $Error[0]; $o = "$(manage-bde -on V: -used -rp 2>&1)"; Start-Sleep 3
@@ -59,7 +61,7 @@ Title 'formatage pendant le chiffrement, puis BitLocker desactive'
 New-Disk OFF 700 V; New-BitLocker; "  au formatage : $((Get-BitLockerVolume V:).VolumeStatus) $((Get-BitLockerVolume V:).EncryptionPercentage) %"
 Format-Xfs; Fill; Check 'chiffre' (Wait-BitLocker 'FullyEncrypted') FullyEncrypted; Check 'fichiers differents' (Different) 0
 $bitlocker = $true; Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers differents' (Different) 0; $bitlocker = $false
-Disable-BitLocker V: | Out-Null; Check 'dechiffre' (Wait-BitLocker 'FullyDecrypted') FullyDecrypted
+"  manage-bde -off : $(manage-bde -off V: 2>&1)"; Check 'dechiffre' (Wait-BitLocker 'FullyDecrypted') FullyDecrypted
 Check 'fichiers differents' (Different) 0; Disk OFF detach; Disk OFF attach; Start-Sleep 3
 Check 'XFS en clair, rebranche' (Fs) XFS; Check 'fichiers differents' (Different) 0; Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'
 Disk OFF detach
@@ -113,18 +115,21 @@ foreach ($p in $z) { $first = $p[0] / 4096; $last = ($p[0] + $p[1]) / 4096 - 1
 Check 'verrouille' (Lock V) 0; Check 'deverrouille' (Unlock bitlocker V) 0; Check 'fichiers abimes a la relecture' ([Big]::Bad('V:\plein', $count)) 0
 Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *'; $u = Lock V; $bitlocker = $false
 "select vdisk file=C:\GRAND.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item C:\GRAND.vhdx
+}
 
-$p = Start-Process "$vc\VeraCrypt Format.exe" "/create $Files\petit.hc /size 300M /password $pass /encryption AES /hash sha512 /filesystem None /pim 1 /silent" -PassThru
+$p = Start-Process "$vc\VeraCrypt Format.exe" "/create $Files\petit.hc /size 400M /password $pass /encryption AES /hash sha512 /filesystem None /pim 1 /silent" -PassThru
 if (!$p.WaitForExit(120000)) { $p.Kill(); 'sans fin' }; $size = (Get-Item $Files\petit.hc).Length
-New-Disk PART 320; $disk = Number PART; $part = Get-Partition -DiskNumber $disk
+New-Disk PART 420; $disk = Number PART; $part = Get-Partition -DiskNumber $disk
 if ($part.DriveLetter) { Remove-PartitionAccessPath -InputObject $part -AccessPath "$($part.DriveLetter):\" }
 Set-Disk $disk -IsOffline $true; Set-Disk $disk -IsReadOnly $false; [Raw]::Copy("$Files\petit.hc", 0, "\\.\PhysicalDrive$disk", $part.Offset, $size); Set-Disk $disk -IsOffline $false; Start-Sleep 3
 $device = { "\Device\Harddisk$(Number PART)\Partition$((Get-Partition -DiskNumber (Number PART) | select -First 1).PartitionNumber)" }
 
+if (!$Unplug) {
 Title 'TRIM dans une partition VeraCrypt, option laissee desactivee'
 $u = Unlock (& $device) V; Format-Xfs; Fill
 $z = [Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]; Check 'TRIM : option de VeraCrypt demandee' (Defrag V: /L) '4, *VeraCrypt*'; Check 'ce qui convient au disque' (Defrag V: /O) '0, *'; "  fsutil : $(fsutil behavior query disabledeletenotify)"
 "  morceaux de 64 Kio a zero sur le disque : $z avant, $([Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]) apres"; $u = Lock V
+} else {
 function Ntfs { $o = cmd /c 'format V: /FS:NTFS /Q /Y /V:LIMITES 2>&1'; Start-Sleep 1; "  NTFS : $LASTEXITCODE $(Fs)" }
 
 # the place is prepared once for each file system, then the disk is unplugged several times
@@ -132,22 +137,24 @@ function Unplugged($what, $vhdx, $open, $close) {
   foreach ($fs in 'XFS', 'NTFS') {
     Title "disque debranche pendant l'ecriture : $what, $fs"
     & $open; if ($fs -eq 'XFS') { Format-Xfs } else { Ntfs }
-    foreach ($round in 1..4) {
-      $flush = $round -ne 4; New-Item -ItemType Directory "V:\t$round" -EA 0 | Out-Null
+    foreach ($round in 1..$(if ($fs -eq 'XFS') { 4 } else { 3 })) {
+      $flush = $round -ne 3; New-Item -ItemType Directory "V:\t$round" -EA 0 | Out-Null
       $t = Get-Date; $r = [Unplug]::Run("V:\t$round", "$Files\$vhdx.vhdx", $flush, 900 + 370 * $round, 4000)
       $s = "  $(if ($flush) { 'vide' } else { 'non vide' }) : retrait $r ; $([Unplug]::Before) ecrits avant, $([Unplug]::After) annonces reussis disque absent ; premiere erreur $([Unplug]::Error)"
       & $close; Disk $vhdx attach; Start-Sleep 3; & $open
-      $lost = [Unplug]::Lost("V:\t$round"); "$s ; perdus parmi ceux d'avant : $lost ; etat $(State V)"; if ($round -in 1, 4) { "    signale : $(Told $t)" }
+      foreach ($try in 1..3) { if (Test-Path "V:\t$round") { break }; "  volume absent, nouvel essai"; Stop-Process -Name VeraCrypt -Force -EA 0; & $close; Start-Sleep 2; & $open }
+      $lost = [Unplug]::Lost("V:\t$round"); Remove-Item "V:\t$round" -Recurse -Force -EA 0; "$s ; perdus parmi ceux d'avant : $lost ; etat $(State V)"; if ($round -in 1, 3) { "    signale : $(Told $t)" }
       if ($fs -eq 'XFS' -and $flush) { Check 'aucun fichier vide sur le disque n''est perdu' $lost 0; Check 'aucun faux succes, disque absent' ([Unplug]::After) 0 } }
     if ($fs -eq 'XFS') { Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *' } } }
-New-Disk CLAIR 320 V; Unplugged 'sans chiffrement' CLAIR { Start-Sleep 1 } { }; Disk CLAIR detach
+New-Disk CLAIR 420 V; Unplugged 'sans chiffrement' CLAIR { Start-Sleep 1 } { }; Disk CLAIR detach
 Unplugged 'partition VeraCrypt' PART { $u = Unlock (& $device) V; if ("$u" -ne '0') { "  deverrouillage $u" }; Start-Sleep 1 } { $u = Lock V /force; "  demontage $u" }
 $u = Lock V /force; Disk PART detach
-New-Disk HOTE 500 H; Copy-Item $Files\petit.hc H:\petit.hc
+New-Disk HOTE 600 H; Copy-Item $Files\petit.hc H:\petit.hc
 Unplugged 'fichier VeraCrypt sur le disque debranche' HOTE { $u = Unlock H:\petit.hc V; if ("$u" -ne '0') { "  deverrouillage $u" }; Start-Sleep 1 } { $u = Lock V /force; "  demontage $u" }
 $u = Lock V /force; Disk HOTE detach
 New-Disk BITL 500 V; New-BitLocker -used; "  $(Wait-BitLocker 'FullyEncrypted*')"
 $bitlocker = $true; Unplugged 'BitLocker' BITL { if ("$((Get-BitLockerVolume V:).LockStatus)" -eq 'Locked') { $u = Unlock bitlocker V; if ("$u" -ne '0') { "  deverrouillage $u" } }; Start-Sleep 1 } { }; $bitlocker = $false; Disk BITL detach
+}
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
 "echecs : $script:bad"; exit $script:bad
