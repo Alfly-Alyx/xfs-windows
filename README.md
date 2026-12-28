@@ -93,8 +93,8 @@ offered. Nothing is repaired without your consent. A disk that was only unplugge
 damaged: its journal is replayed.
 
 Setup also puts a copy of `uxfs.dll` in `System32`, where the repair window of Windows looks for
-the tool of a filesystem. Repairs are noted in the Application log of Windows (source
-`XFS for Windows`). If the driver can't replay the journal of the disk, a repair that you ask
+the tool of a filesystem. This window only shows whether the repair succeeded: the messages are
+in the Application log of Windows (source `XFS for Windows`). If the driver can't replay the journal of the disk, a repair that you ask
 for erases it, with a message there: the last changes made before the disk was unplugged can be
 lost.
 

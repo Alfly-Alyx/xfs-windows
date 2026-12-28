@@ -96,8 +96,8 @@ puisse être proposée. Rien n'est réparé sans votre accord. Un disque simplem
 pas abîmé : son journal est rejoué.
 
 L'installateur met aussi une copie de `uxfs.dll` dans `System32`, où la fenêtre de réparation de
-Windows cherche l'outil d'un système de fichiers. Les réparations sont notées dans le journal
-Application de Windows (source `XFS for Windows`). Si le driver ne peut pas rejouer le journal du
+Windows cherche l'outil d'un système de fichiers. Cette fenêtre montre seulement si la réparation
+a réussi : les messages sont dans le journal Application de Windows (source `XFS for Windows`). Si le driver ne peut pas rejouer le journal du
 disque, la réparation que vous demandez l'efface, avec un message à cet endroit : les dernières
 modifications faites avant le débranchement peuvent être perdues.
 
