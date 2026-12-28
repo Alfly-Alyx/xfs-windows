@@ -74,6 +74,25 @@ luks aes-xts-plain64 512 4096 512
 luks aes-xts-plain64 256 512 512 -b size=1024
 luks aes-cbc-essiv:sha256 256 512 512
 luks aes-xts-plain64 512 4096 4096 -s size=4096
+# the same in a logical volume of LVM, in several pieces out of order
+if command -v lvcreate >/dev/null; then
+	rm -f c.img p.img; truncate -s 700M p.img; dev=$(losetup -f --show p.img)
+	{ lvm_() { "$@" --driverloaded n --config 'devices{use_devicesfile=0} backup{backup=0 archive=0}'; }
+	lvm_ pvcreate "$dev"; lvm_ vgcreate -s 1M fedora "$dev"; lvm_ lvcreate -y -an -Zn -Wn -L 101M -n swap fedora; lvm_ lvcreate -y -an -Zn -Wn -L 7M -n root fedora
+	for i in 5 60 1 150; do lvm_ lvcreate -y -an -Zn -Wn -L 1M -n "t$i" fedora; lvm_ lvextend -L "+${i}M" fedora/root; done
+	lvm_ lvremove -y fedora/swap; lvm_ lvextend -L 320M fedora/root; } >lvm.log 2>&1
+	places=$("$here/lvm_places.sh" "$dev" fedora/root); at=0
+	truncate -s 320M c.img; mkfs.xfs -q -L Chiffre c.img; mount -o loop c.img mnt; fill 300; mkdir -p mnt/dossier; head -c 9000 /dev/urandom >mnt/dossier/fichier; python3 "$here/fsd_tree.py" mnt Chiffre | sort >lin.txt; umount mnt
+	for p in $places; do dd if=c.img of="$dev" bs=1M iflag=skip_bytes,count_bytes oflag=seek_bytes skip=$((at * 512)) count=$((${p#*+} * 512)) seek=$((${p%+*} * 512)) conv=notrunc status=none; at=$((at + ${p#*+})); done
+	losetup -d "$dev"; rm -f v.img; truncate -s 720M v.img; head -c 64 /dev/urandom >lk
+	cryptsetup luksFormat -q --type luks2 --cipher aes-xts-plain64 --key-size 512 --sector-size 4096 --volume-key-file lk --pbkdf pbkdf2 --pbkdf-force-iterations 1000 v.img mdp 2>/dev/null
+	at=$(cryptsetup luksDump v.img | awk '/offset:/ { print $2; exit }'); python3 "$here/luks_encrypt.py" v.img p.img "$at" aes-xts-plain64 4096 lk
+	env -i PATH="$PATH" HOME="$HOME" WINEDEBUG=-all WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" "$WINE" luks_test.exe v.img mdp d.img cle fedora/root >/dev/null 2>&1 || ko "LUKS et LVM : volume introuvable"
+	s=$(sha256sum <v.img); fsd unlock cle
+	if [ $code = 0 ] && cmp -s lin.txt win.txt; then ok "LUKS et LVM, $(echo "$places" | wc -w) morceaux : $(wc -l <win.txt) noms ;$(grep -a refusees win.log | tr -d '#')"
+	else ko "LUKS et LVM (code $code)"; diff lin.txt win.txt | head -5; fi
+	[ "$s" = "$(sha256sum <v.img)" ] || ko "LUKS et LVM : image modifiee"
+fi
 fi
 if partie regles; then
 # disk cut off: the driver replays the journal in memory

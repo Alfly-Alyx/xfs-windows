@@ -108,7 +108,7 @@ $(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h third_par
 $(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
 # LUKS: from the password to the key, in a program (the driver only gets the key)
-LUKS_SRC := luks/header.c luks/unlock.c luks/argon2.c luks/sectors.c
+LUKS_SRC := luks/header.c luks/unlock.c luks/argon2.c luks/sectors.c luks/lvm.c
 LUKS_CC := $(CC) -std=gnu11 -O3 -Wall -static -s -D_WIN32_WINNT=0x0A00
 $(B)/luks_test.exe: tests/luks_test.c $(LUKS_SRC) $(wildcard luks/*.h)
 	@mkdir -p $(@D)

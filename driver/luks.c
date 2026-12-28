@@ -25,6 +25,12 @@ struct crypt {
 	ULONG			sector;
 	ULONGLONG		offset, length;
 	CHAR			uuid[40];
+	/* XFS is in these parts of the decrypted data, one after the other */
+	ULONG			parts;
+	struct {
+		ULONGLONG	from, len;
+	} part[XFSWIN_MAX_PARTS];
+	ULONGLONG		size;		/* of all the parts */
 };
 
 static PVOID	power_callback, power_object;
@@ -60,12 +66,12 @@ luks_free(struct crypt *c)
 ULONGLONG
 luks_length(const struct crypt *c)
 {
-	return c->length;
+	return c->size;
 }
 
-/* off, len: any alignment, in the decrypted content. buf: nonpaged or locked memory. */
-NTSTATUS
-luks_read(struct crypt *c, PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
+/* off, len: any alignment, in all the decrypted data */
+static NTSTATUS
+read_clear(struct crypt *c, PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
 	PUCHAR		to = buf, in, out, mem;
 	ULONGLONG	start;
@@ -102,6 +108,30 @@ luks_read(struct crypt *c, PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG le
 		ExFreePoolWithTag(mem, TAG_LUKS);
 	else
 		ExReleaseFastMutex(&c->spare_lock);
+	return status;
+}
+
+/* off, len: any alignment, in the volume of XFS. buf: nonpaged or locked memory. */
+NTSTATUS
+luks_read(struct crypt *c, PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
+{
+	PUCHAR		to = buf;
+	ULONG		i, now;
+	NTSTATUS	status = STATUS_SUCCESS;
+
+	if (off > c->size || len > c->size - off)
+		return STATUS_END_OF_FILE;
+	for (i = 0; i < c->parts && len && NT_SUCCESS(status); i++) {
+		if (off >= c->part[i].len) {
+			off -= c->part[i].len;
+			continue;
+		}
+		now = (ULONG)min(len, c->part[i].len - off);
+		status = read_clear(c, dev, sector, to, now, c->part[i].from + off);
+		to += now;
+		len -= now;
+		off = 0;
+	}
 	return status;
 }
 
@@ -171,6 +201,34 @@ good_key_size(ULONG len)
 	return len == 16 || len == 24 || len == 32;
 }
 
+/* FALSE: a part is not inside the decrypted data. */
+static BOOLEAN
+accept_parts(struct crypt *c, const XFSWIN_UNLOCK *u)
+{
+	ULONGLONG	from, len;
+	ULONG		i;
+
+	if (u->Parts > XFSWIN_MAX_PARTS)
+		return FALSE;
+	c->parts = 1;
+	c->part[0].len = c->size = c->length;
+	if (!u->Parts)
+		return TRUE;
+	c->parts = u->Parts;
+	c->size = 0;
+	for (i = 0; i < u->Parts; i++) {
+		from = u->Part[i].From;
+		len = u->Part[i].Length;
+		if (!len || ((from | len) & 511) || from > c->length || len > c->length - from ||
+		    len > (ULONGLONG)MAXLONGLONG - c->size)
+			return FALSE;
+		c->part[i].from = from;
+		c->part[i].len = len;
+		c->size += len;
+	}
+	return TRUE;
+}
+
 static NTSTATUS
 accept_key(const XFSWIN_UNLOCK *u, PFILE_OBJECT owner, KPROCESSOR_MODE mode)
 {
@@ -198,6 +256,8 @@ accept_key(const XFSWIN_UNLOCK *u, PFILE_OBJECT owner, KPROCESSOR_MODE mode)
 	RtlCopyMemory(c->uuid, u->Uuid, sizeof(c->uuid));
 	c->spare = ExAllocatePoolWithTag(NonPagedPoolNx, SPARE, TAG_LUKS);
 	status = c->spare ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+	if (NT_SUCCESS(status) && !accept_parts(c, u))
+		status = STATUS_INVALID_PARAMETER;
 	if (NT_SUCCESS(status))
 		status = ObReferenceObjectByHandle((HANDLE)(ULONG_PTR)u->Volume, FILE_READ_DATA,
 				*__imp_IoFileObjectType, mode, (PVOID *)&volume, NULL);

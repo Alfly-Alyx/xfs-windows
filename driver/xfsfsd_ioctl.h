@@ -36,6 +36,8 @@ typedef struct {
 #define FSCTL_XFSWIN_UNLOCK	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5A, METHOD_BUFFERED, \
 					 FILE_READ_DATA | FILE_WRITE_DATA)
 
+#define XFSWIN_MAX_PARTS	128
+
 typedef struct {
 	ULONG		Size;		/* sizeof(XFSWIN_UNLOCK) */
 	ULONG		Mode;		/* AES: 1 XTS, 2 CBC */
@@ -48,6 +50,14 @@ typedef struct {
 	CHAR		Uuid[40];	/* as in the header: the volume must be the same */
 	UCHAR		Key[32];
 	UCHAR		IvKey[32];
+	/*
+	 * Where XFS is in the decrypted data, for a logical volume of LVM: these parts, one after the
+	 * other, in bytes (multiples of 512). 0 parts: all the decrypted data.
+	 */
+	ULONG		Parts, Reserved;
+	struct {
+		ULONGLONG	From, Length;
+	} Part[XFSWIN_MAX_PARTS];
 } XFSWIN_UNLOCK;
 
 /*
