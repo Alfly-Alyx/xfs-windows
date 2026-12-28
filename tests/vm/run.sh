@@ -84,7 +84,11 @@ dd if="$W/fs.img" of="$W/JOURNAL.raw" bs=1M seek=1 conv=notrunc,sparse status=no
 # --- Windows: the VHD stays intact, the writes go to a separate file
 if [ -z "${VHD:-}" ]; then
 	VHD=$W/win.vhd
-	curl -sL --retry 3 -o "$VHD" 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'
+	# the download is sometimes cut: it goes on where it stopped
+	for i in 1 2 3 4 5; do
+		curl -sL -C - -o "$VHD" 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us' && qemu-img info "$VHD" >/dev/null && break
+		sleep 5
+	done
 fi
 ls -lh "$VHD"; df -h "$W"
 F=$(qemu-img info "$VHD" | sed -n 's/^file format: //p'); [ "$F" = raw ] && F=vpc
