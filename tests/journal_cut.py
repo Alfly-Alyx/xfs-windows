@@ -124,7 +124,7 @@ class Model:
                     d[a[1] + p[len(a[0]):]] = d.pop(p)
         elif op == "xattr" and t[a[0]] == DIR:
             self.x[a[0]] = a[1]
-        elif op != "commit":
+        elif op not in ("commit", "resize"):
             size, parts, mode, attr = self.f[t[a[0]]]
             if op == "write":
                 off, n, seed = map(int, a[1:])
@@ -219,6 +219,11 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
     img, mnt = work + "/coupe.img", work + "/mnt"
     os.makedirs(mnt, exist_ok=True)
     places = [i for i, e in enumerate(trace) if e[0] in b"WF"]
+    if os.environ.get("CIBLE"):         # only during the operations of this kind
+        lines = {n + 1 for n, x in enumerate(ops) if x.split()[0] == os.environ["CIBLE"]}
+        marks = {e[1]: i for i, e in enumerate(trace) if e[0] in b"CO"}
+        places = [i for i in places if any(marks[n - 1] < i <= marks[n] + 40 for n in lines)]
+        print(len(places), "places")
     bad = replays = 0
     # cumulative: go through the trace only once
     cuts = sorted(r.choice(places) + 1 for _ in range(tries))

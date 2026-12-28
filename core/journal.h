@@ -46,6 +46,8 @@ int journal_start(struct journal *j, const struct xlog *log, int fd,
 /* The xfs_mount structure has just been made again. */
 void journal_remounted(struct journal *j);
 int journal_commit(struct journal *j);
+/* Commits, then a replay starts after everything that is already written. */
+int journal_empty(struct journal *j);
 /* Clean end: the next mount will have nothing to replay. */
 int journal_stop(struct journal *j);
 void journal_free(struct journal *j);

@@ -179,6 +179,10 @@ int xc_getxattr(struct xc_inode *ip, const char *name, void *buf,
 int xc_setxattr(struct xc_inode *ip, const char *name, const void *buf,
 		unsigned int len);
 
+/* Study: new size of the volume, and size of the disk, in bytes. The new size can be rounded. */
+int xc_resize(struct xc_vol *vol, uint64_t bytes, uint64_t disk);
+int xc_smallest(struct xc_vol *vol, uint64_t *bytes);
+
 /* --- Free space and moves --- */
 
 /* First free part starting at *off (bytes of the volume); zero *len: none. */

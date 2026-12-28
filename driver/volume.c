@@ -862,6 +862,108 @@ pin_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
  */
 extern ULONG probe_mode;
 
+/* 16: really changes the size (core/resize.c) */
+struct resize_job {
+	struct vcb	*vcb;
+	ULONGLONG	bytes, disk;
+	uint64_t	least;
+	int		error;
+};
+
+static void
+do_resize(void *arg)
+{
+	struct resize_job	*job = arg;
+
+	job->error = -EIO;
+	if (!job->vcb->vol)
+		return;
+	job->error = job->bytes ? xc_resize(job->vcb->vol, job->bytes, job->disk) :
+			xc_smallest(job->vcb->vol, &job->least);
+	xc_get_info(job->vcb->vol, &job->vcb->info);
+}
+
+static NTSTATUS
+probe_resize(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
+{
+	BOOLEAN				grow = sp->Parameters.FileSystemControl.FsControlCode ==
+						FSCTL_EXTEND_VOLUME;
+	ULONG				len = sp->Parameters.FileSystemControl.InputBufferLength;
+	PVOID				in = irp->AssociatedIrp.SystemBuffer;
+	SHRINK_VOLUME_INFORMATION	*s = in;
+	GET_LENGTH_INFORMATION		length;
+	struct resize_job		job = { .vcb = vcb };
+	NTSTATUS			status;
+
+	if (!in || len < (grow ? sizeof(LONGLONG) : sizeof(*s)))
+		return STATUS_INVALID_PARAMETER;
+	if (FCB(sp->FileObject)->kind != FCB_VOLUME)
+		return STATUS_INVALID_PARAMETER;
+	if (!vcb->writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	status = commit(vcb, TRUE);
+	if (!NT_SUCCESS(status))
+		return status;
+	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+	if (vcb->flags & (VCB_DISMOUNTED | VCB_LOCKED | VCB_LOST)) {
+		status = STATUS_ACCESS_DENIED;
+		goto out;
+	}
+	status = disk_ioctl(vcb->target, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &length,
+			    sizeof(length));
+	if (!NT_SUCCESS(status))
+		goto out;
+	job.disk = length.Length.QuadPart;
+	if (grow) {
+		job.bytes = *(PULONGLONG)in * vcb->sector;
+		if (job.bytes > job.disk || job.bytes < vcb->info.total_blocks * vcb->info.block_size)
+			status = STATUS_INVALID_PARAMETER;
+	} else if (s->ShrinkRequestType == ShrinkPrepare) {
+		vcb->shrink_to = s->NewNumberOfSectors * vcb->sector;
+		goto out;
+	} else if (s->ShrinkRequestType == ShrinkCommit) {
+		job.bytes = vcb->shrink_to;
+		vcb->shrink_to = 0;
+		if (!job.bytes)
+			status = STATUS_INVALID_PARAMETER;
+	} else {
+		vcb->shrink_to = 0;
+		goto out;
+	}
+	if (NT_SUCCESS(status))
+		status = core_run(do_resize, &job);
+	if (NT_SUCCESS(status))
+		status = core_status(job.error);
+	if (NT_SUCCESS(status)) {
+		vcb->size = grow ? job.disk : job.bytes;
+		vcb->volume.header.AllocationSize.QuadPart =
+			vcb->volume.header.FileSize.QuadPart =
+			vcb->volume.header.ValidDataLength.QuadPart = vcb->size;
+	}
+out:
+	ExReleaseResourceLite(&vcb->lock);
+	return status;
+}
+
+/* on a volume: the smallest size, in bytes */
+#define FSCTL_PROBE_LEAST CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF72, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+static NTSTATUS
+probe_least(struct vcb *vcb, PIRP irp, ULONG max)
+{
+	struct resize_job	job = { .vcb = vcb };
+	NTSTATUS		status;
+
+	if (max < sizeof(ULONGLONG) || !irp->AssociatedIrp.SystemBuffer)
+		return STATUS_BUFFER_TOO_SMALL;
+	status = core_run(do_resize, &job);
+	if (NT_SUCCESS(status))
+		status = core_status(job.error);
+	*(PULONGLONG)irp->AssociatedIrp.SystemBuffer = job.least;
+	irp->IoStatus.Information = sizeof(ULONGLONG);
+	return status;
+}
+
 static NTSTATUS
 probe_ntfs_data(struct vcb *vcb, PIRP irp, ULONG max)
 {
@@ -892,6 +994,10 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 
 	if (!fcb)
 		return STATUS_INVALID_PARAMETER;
+	if ((code == FSCTL_SHRINK_VOLUME || code == FSCTL_EXTEND_VOLUME) && (probe_mode & 16))
+		return probe_resize(vcb, irp, sp);
+	if (code == FSCTL_PROBE_LEAST)
+		return probe_least(vcb, irp, max);
 	if ((code == FSCTL_SHRINK_VOLUME || code == FSCTL_EXTEND_VOLUME) && (probe_mode & 1))
 		return STATUS_SUCCESS;
 	if (code == FSCTL_GET_NTFS_VOLUME_DATA && (probe_mode & 4))

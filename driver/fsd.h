@@ -146,6 +146,7 @@ struct vcb {				/* extension of the volume device */
 	ULONG		nr_areas;
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
 	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
+	ULONGLONG	shrink_to;		/* study: between the two requests of Windows */
 	struct dirindex	*indexes;		/* under the core lock */
 };
 

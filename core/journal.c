@@ -608,6 +608,19 @@ journal_commit(
 	return j->error;
 }
 
+int
+journal_empty(
+	struct journal		*j)
+{
+	int			error = journal_commit(j);
+
+	if (!error)
+		error = xc_disk_flush(j->fd);
+	if (!error)
+		forget(j);
+	return error;
+}
+
 void
 journal_remounted(
 	struct journal		*j)

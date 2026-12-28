@@ -203,6 +203,22 @@ int main(int argc, char **argv)
 		} else if (!strcmp(op, "truncate") && sscanf(text, "%*s %*s %llu", &x) == 1) {
 			ip = get(a, line);
 			error = xc_truncate(ip, x);
+		} else if (!strcmp(op, "resize") && sscanf(text, "%*s %llu", &x) == 1) {
+			uint64_t	least = 0;
+
+			xc_smallest(vol, &least);
+			error = xc_resize(vol, x ? x : least, disk.size);
+			if (!x && error == -28) {	/* no room left for the trees of the group */
+				x = least + (8 << 20);
+				error = xc_resize(vol, x, disk.size);
+			}
+			if (!x)
+				x = least;
+			xc_get_info(vol, &info);
+			printf("ligne %d : taille %llu, minimum %llu, erreur %d, libre %llu\n", line, x,
+			       (unsigned long long)least, error, (unsigned long long)info.free_blocks);
+			if (error == -28 || error == -22)	/* refused: nothing changed */
+				error = 0;
 		} else {
 			die("operation inconnue", line, 0);
 		}

@@ -95,6 +95,17 @@ xc_disk_close(
 }
 
 void
+xc_disk_resize(
+	int			fd,
+	uint64_t		size)
+{
+	struct slot		*s = get_slot(fd);
+
+	if (s)
+		s->disk.size = size;
+}
+
+void
 xc_disk_kill(
 	int			fd)
 {
