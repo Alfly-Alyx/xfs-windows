@@ -8,6 +8,7 @@ if (!$apres) { $s = Lettre 'ARBRE'; Verdict ((Sale $s) -eq 0) 'disque sain : rie
 $s = Lettre 'DEBRANCHE'; Verdict ((Sale $s) -eq 0) 'disque debranche sans demontage : rien a reparer'
 # not "ready" for .NET: its letter comes from the partition
 $k = Disque 'ABIME'; $s = "$((Get-Partition -DiskNumber $k.Number | ? DriveLetter | select -First 1).DriveLetter)"
+$o = "$(& C:\t\uxfs_test.exe state $s 2>&1)"; Note "  $o"; Verdict ($o -like '*sans droit : etat 1 erreur 0') 'disque illisible : connu aussi d''un programme sans droit'
 Note "  Get-Volume : $((Get-Volume -DriveLetter $s | select HealthStatus, OperationalStatus) -join ' ')"
 Verdict ($s -and (Sale $s) -eq 1) "disque illisible, lettre $s : signale a Windows"
 if (!$s) { Etat (Disque 'ABIME').Number }
@@ -19,11 +20,18 @@ Verdict ((Get-Content "${s}:\bon") -eq 'bon') 'le reste du disque abime se lit'
 if ($apres) {
   Note "journal de Windows : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-Wininit', 'Chkdsk' } -ErrorAction SilentlyContinue | select -First 5 | % { "$($_.Id) $($_.Message -replace '\s+', ' ')" }) -join ' ; ')"
   Note "BootExecute : $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').BootExecute -join ' ; ')"
-  Verdict ((Repare "${s}:", 'f') -match 'ChkdskEx 1 etat [01] ') 'reparation demandee'
+  # what the repair window of Windows needs: the DLL in System32, no console, and a log
+  $dll = "$env:windir\System32\uxfs.dll"; Verdict (Test-Path $dll) 'uxfs.dll dans System32'
+  $o = & C:\t\uxfs_test.exe $dll "${s}:" f s 2>&1; Verdict ("$(@($o)[-1])" -match 'ChkdskEx 1 etat [01] ') "reparation demandee, sans console : $o"
   $k = Disque 'JOURNAL'; $j = "$((Get-Partition -DiskNumber $k.Number | ? DriveLetter | select -First 1).DriveLetter)"
   Verdict ((Sale $j) -eq 1) 'journal impossible a rejouer : signale a Windows'
   Verdict ((Repare "${j}:") -like '* etat 3 *' -and (Sale $j) -eq 1) 'journal impossible a rejouer : sans /f, rien n''est repare'
-  Verdict ((Repare "${j}:", 'f') -match 'ChkdskEx 1 etat 1 ') 'journal impossible a rejouer : reparation demandee'
+  $o = & C:\t\uxfs_test.exe fmifs $j 2>&1; Note "  fmifs ${j}: $($o -join ' ; ')"
+  $o = Sale $j; Verdict ($o -eq 0) 'journal impossible a rejouer : repare par le composant de Windows (fmifs)'
+  if ($o -ne 0) { Verdict ((Repare "${j}:", 'f') -match 'ChkdskEx 1 etat 1 ') 'journal impossible a rejouer : reparation demandee' }
+  $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'XFS for Windows' } -ErrorAction SilentlyContinue)
+  $e | % { Note "  journal de Windows : $($_.LevelDisplayName) $($_.Message)" }
+  Verdict ($e.Count -ge 3 -and "$($e.Message)" -match 'erased|efface') 'reparations notees dans le journal de Windows'
   Verdict ((Lettre 'JOURNAL') -and (Sale $j) -eq 0) 'journal impossible a rejouer : disque de nouveau utilisable'
   $s = Lettre 'BLESSE'; cmd /c "dir ${s}:\ /s" 2>&1 | Out-Null
   Verdict ((Sale $s) -eq 0) 'disque repare : plus rien a signaler'

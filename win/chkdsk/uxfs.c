@@ -4,6 +4,9 @@
  *
  * The chkdsk of Windows sees an XFS disk as RAW and loads uraw.dll. The one of VolFormat
  * finds this DLL in the registry; XFS for Windows never installs nor changes uraw.dll.
+ *
+ * The repair window of Windows loads System32\uxfs.dll, in dllhost.exe: no console, and this
+ * code must never end the process.
  */
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +17,8 @@
 
 #define T(en, fr)	(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH ? fr : en)
 #define MAX_PATH_CHARS	600
+#define SETTINGS	L"SOFTWARE\\XFS for Windows"	/* written by setup */
+#define EVENT_SOURCE	L"XFS for Windows"
 
 static HMODULE	self;
 
@@ -27,12 +32,38 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD reason, LPVOID reserved)
 	return TRUE;
 }
 
+/* NULL without a console */
+static HANDLE standard(DWORD id)
+{
+	HANDLE	h = GetStdHandle(id);
+
+	return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
 static void say(const char *text)
 {
+	HANDLE	out = standard(STD_OUTPUT_HANDLE);
 	DWORD	n;
 
-	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, (DWORD)strlen(text), &n, NULL);
-	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "\r\n", 2, &n, NULL);
+	if (out) {
+		WriteFile(out, text, (DWORD)strlen(text), &n, NULL);
+		WriteFile(out, "\r\n", 2, &n, NULL);
+	}
+}
+
+/* Application log of Windows, like chkdsk: the only trace of a repair without a console. */
+static void record(WORD type, PCWSTR volume, const char *text)
+{
+	WCHAR	line[MAX_PATH_CHARS + 400];
+	PCWSTR	lines = line;
+	HANDLE	log = RegisterEventSourceW(NULL, EVENT_SOURCE);
+
+	if (!log)
+		return;
+	_snwprintf(line, MAX_PATH_CHARS + 400, L"%ls: %hs", volume, text);
+	line[MAX_PATH_CHARS + 399] = 0;
+	ReportEventW(log, type, 0, 1, NULL, 1, 0, &lines, NULL);
+	DeregisterEventSource(log);
 }
 
 /* Path accepted by CreateFile, without a final \: the volume, not its root. */
@@ -96,37 +127,63 @@ static BOOL is_damaged(HANDLE h)
 	       n == sizeof(state) && (state & VOLUME_IS_DIRTY);
 }
 
+/* xfs_check.exe is next to this DLL, or, for the copy in System32, where setup put it. */
+static BOOL find_program(WCHAR *exe)
+{
+	static const WCHAR	name[] = L"\\xfs_check.exe";
+	const DWORD		max = MAX_PATH_CHARS - sizeof(name) / sizeof(*name);
+	DWORD			n = GetModuleFileNameW(self, exe, max), len = max * sizeof(WCHAR);
+	WCHAR			*slash;
+
+	if (n && n < max && (slash = wcsrchr(exe, L'\\'))) {
+		wcscpy(slash, name);
+		if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES)
+			return TRUE;
+	}
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"InstallDir", RRF_RT_REG_SZ, NULL, exe, &len))
+		return FALSE;
+	wcscat(exe, name);
+	return TRUE;
+}
+
 /* Starts xfs_check.exe with these handles only. */
 static DWORD run(HANDLE volume, ULONGLONG size, DWORD sector, DWORD flags, BOOL drop_journal,
 		 DWORD *code)
 {
 	STARTUPINFOEXW		si = { .StartupInfo.cb = sizeof(si) };
 	PROCESS_INFORMATION	pi;
+	SECURITY_ATTRIBUTES	inherit = { sizeof(inherit), NULL, TRUE };
 	HANDLE			list[4], std;
-	WCHAR			exe[MAX_PATH_CHARS], line[MAX_PATH_CHARS + 200], name[200], *slash;
+	WCHAR			exe[MAX_PATH_CHARS], line[MAX_PATH_CHARS + 200], name[200];
 	SIZE_T			room = 0;
 	DWORD			error = 0, n = 0, i;
 	const DWORD		ids[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
 	HANDLE			*slots[3] = { &si.StartupInfo.hStdInput, &si.StartupInfo.hStdOutput,
 					      &si.StartupInfo.hStdError };
 
-	if (!GetModuleFileNameW(self, exe, MAX_PATH_CHARS) || !(slash = wcsrchr(exe, L'\\')) ||
-	    slash - exe + 20 > MAX_PATH_CHARS)
+	if (!find_program(exe))
 		return ERROR_FILE_NOT_FOUND;
-	wcscpy(slash + 1, L"xfs_check.exe");
 	_snwprintf(name, 200, L"" VOLUME_NAME, (unsigned long long)(ULONG_PTR)volume, size,
 		   (unsigned)sector, (unsigned)!!(flags & XFSCHECK_FIX));
 	_snwprintf(line, MAX_PATH_CHARS + 200, L"\"%ls\" %ls%ls%ls\"%ls\"", exe,
-		   flags & XFSCHECK_FIX ? L"-e " : L"-n ", drop_journal ? L"-L " : L"", flags & XFSCHECK_VERBOSE ? L"-v " : L"", name);
+		   flags & XFSCHECK_FIX ? L"-e " : L"-n ", drop_journal ? L"-L " : L"",
+		   flags & XFSCHECK_VERBOSE ? L"-v " : L"", name);
 
 	list[n++] = volume;
 	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
 	for (i = 0; i < 3; i++) {
-		std = GetStdHandle(ids[i]);
-		if (std && std != INVALID_HANDLE_VALUE &&
-		    DuplicateHandle(GetCurrentProcess(), std, GetCurrentProcess(), slots[i], 0, TRUE,
-				    DUPLICATE_SAME_ACCESS))
-			list[n++] = *slots[i];
+		std = standard(ids[i]);
+		if (!std || !DuplicateHandle(GetCurrentProcess(), std, GetCurrentProcess(), slots[i], 0,
+					     TRUE, DUPLICATE_SAME_ACCESS)) {
+			*slots[i] = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
+						FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+						OPEN_EXISTING, 0, NULL);
+			if (*slots[i] == INVALID_HANDLE_VALUE) {
+				*slots[i] = NULL;
+				continue;
+			}
+		}
+		list[n++] = *slots[i];
 	}
 	InitializeProcThreadAttributeList(NULL, 1, 0, &room);
 	si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, room);
@@ -137,8 +194,10 @@ static DWORD run(HANDLE volume, ULONGLONG size, DWORD sector, DWORD flags, BOOL 
 	} else {
 		if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
 					       list, n * sizeof(HANDLE), NULL, NULL) ||
-		    !CreateProcessW(exe, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL,
-				    NULL, &si.StartupInfo, &pi))
+		    /* without a console, Windows would open one for it */
+		    !CreateProcessW(exe, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT |
+				    (GetConsoleWindow() || standard(STD_OUTPUT_HANDLE) ? 0 : CREATE_NO_WINDOW),
+				    NULL, NULL, &si.StartupInfo, &pi))
 			error = GetLastError();
 		DeleteProcThreadAttributeList(si.lpAttributeList);
 	}
@@ -219,8 +278,11 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 		 * could not replay it. No other way to get the files back.
 		 */
 		if (!error && code == 2 && fix && damaged) {
-			say(T("The journal can't be replayed. It is erased: the last changes made before the disk was unplugged can be lost.",
-			      "Le journal ne peut pas etre rejoue. Il est efface : les dernieres modifications faites avant le debranchement peuvent etre perdues."));
+			const char *text = T("The journal can't be replayed. It is erased: the last changes made before the disk was unplugged can be lost.",
+					     "Le journal ne peut pas etre rejoue. Il est efface : les dernieres modifications faites avant le debranchement peuvent etre perdues.");
+
+			say(text);
+			record(EVENTLOG_WARNING_TYPE, path, text);
 			error = run(h, length.Length.QuadPart - length.Length.QuadPart % geometry.BytesPerSector,
 				    geometry.BytesPerSector, flags, TRUE, &code);
 		}
@@ -249,6 +311,25 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	return error;
 }
 
+static void record_result(PCWSTR path, DWORD error, ULONG status)
+{
+	char	text[200];
+
+	if (error)
+		snprintf(text, sizeof(text), T("The repair could not be done (error %lu).",
+			 "La reparation n'a pas pu etre faite (erreur %lu)."), error);
+	else
+		snprintf(text, sizeof(text), "%s", status == XFSCHECK_OK ?
+			 T("No problem was found.", "Aucun probleme n'a ete trouve.") :
+			 status == XFSCHECK_FIXED ?
+			 T("The problems were repaired. Files without a name are in the lost+found folder.",
+			   "Les problemes ont ete repares. Les fichiers sans nom sont dans le dossier lost+found.") :
+			 T("Some problems could not be repaired.",
+			   "Des problemes n'ont pas pu etre repares."));
+	record(error || status == XFSCHECK_FAILED ? EVENTLOG_ERROR_TYPE : EVENTLOG_INFORMATION_TYPE,
+	       path, text);
+}
+
 BOOL WINAPI XfsCheckVolume(PCWSTR volume, DWORD flags, PULONG status)
 {
 	WCHAR	path[MAX_PATH_CHARS];
@@ -259,6 +340,8 @@ BOOL WINAPI XfsCheckVolume(PCWSTR volume, DWORD flags, PULONG status)
 		status = &unused;
 	*status = XFSCHECK_FAILED;
 	error = volume && device_path(volume, path) ? check(path, flags, status) : ERROR_INVALID_PARAMETER;
+	if ((flags & XFSCHECK_FIX) && error != ERROR_INVALID_PARAMETER && error != ERROR_UNRECOGNIZED_VOLUME)
+		record_result(path, error, *status);
 	SetLastError(error);
 	return !error;
 }

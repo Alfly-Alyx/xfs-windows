@@ -14,6 +14,7 @@ Unicode true
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define FORMAT    "Software\VolFormat\FileSystems"
 !define CHECK     "Software\VolFormat\Checkers"
+!define EVENTS    "System\CurrentControlSet\Services\EventLog\Application\XFS for Windows"
 
 Name "${NAME} ${VERSION}"
 OutFile "..\build\XFS-for-Windows-setup.exe"
@@ -38,6 +39,8 @@ LangString NOTEST ${LANG_ENGLISH} "Windows is not in test mode: the driver is no
 LangString NOTEST ${LANG_FRENCH} "Windows n'est pas en mode test : le driver n'est pas installé."
 LangString NOTESTBOX ${LANG_ENGLISH} "The XFS driver was not installed: it has a test signature, and Windows is not in test mode. In an administrator command prompt: bcdedit /set testsigning on, then restart and run this installer again."
 LangString NOTESTBOX ${LANG_FRENCH} "Le driver XFS n'a pas été installé : il a une signature d'essai, et Windows n'est pas en mode test. Dans une invite de commandes d'administrateur : bcdedit /set testsigning on, puis redémarrez et relancez cette installation."
+LangString OTHERDLL ${LANG_ENGLISH} "Another program already installed $WINDIR\System32\uxfs.dll: it is kept, the repair window of Windows will use it."
+LangString OTHERDLL ${LANG_FRENCH} "Un autre programme a déjà installé $WINDIR\System32\uxfs.dll : il est gardé, la fenêtre de réparation de Windows l'utilisera."
 LangString NOTASK ${LANG_ENGLISH} "The optimization task was not created (code $0)."
 LangString NOTASK ${LANG_FRENCH} "La tâche d'optimisation n'a pas été créée (code $0)."
 LangString NOSTART ${LANG_ENGLISH} "The driver did not start (code $0)."
@@ -132,6 +135,11 @@ Section
     WriteRegDWORD HKLM "${UNINSTALL}" "NoModify" 1
     WriteRegDWORD HKLM "${UNINSTALL}" "NoRepair" 1
 
+    ; for the copy of uxfs.dll in System32, and the messages of a repair
+    WriteRegStr HKLM "Software\XFS for Windows" "InstallDir" "$INSTDIR"
+    WriteRegExpandStr HKLM "${EVENTS}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
+    WriteRegDWORD HKLM "${EVENTS}" "TypesSupported" 7
+
     !insertmacro TestMode $1
     ${If} $1 == 0
         DetailPrint "$(NOTEST)"
@@ -148,6 +156,25 @@ Section
             ClearErrors
             Delete /REBOOTOK "$OUTDIR\xfsfsd.sys"
             Rename /REBOOTOK "$OUTDIR\xfsfsd.new" "$OUTDIR\xfsfsd.sys"
+        ${EndIf}
+        ; the repair window of Windows loads "U<filesystem>.dll" from System32
+        ReadRegDWORD $3 HKLM "Software\XFS for Windows" "RepairLibrary"
+        ClearErrors
+        SetOutPath "$WINDIR\System32"
+        ${If} $3 != 1
+        ${AndIf} ${FileExists} "$OUTDIR\uxfs.dll"
+            DetailPrint "$(OTHERDLL)"
+        ${Else}
+            WriteRegDWORD HKLM "Software\XFS for Windows" "RepairLibrary" 1
+            File /oname=uxfs.new "..\build\uxfs.dll"
+            ClearErrors
+            Delete "$OUTDIR\uxfs.dll"
+            Rename "$OUTDIR\uxfs.new" "$OUTDIR\uxfs.dll"
+            ${If} ${Errors}
+                ClearErrors
+                Delete /REBOOTOK "$OUTDIR\uxfs.dll"
+                Rename /REBOOTOK "$OUTDIR\uxfs.new" "$OUTDIR\uxfs.dll"
+            ${EndIf}
         ${EndIf}
         ${EnableX64FSRedirection}
         SetOutPath $INSTDIR
@@ -216,6 +243,13 @@ Section "Uninstall"
         Delete /REBOOTOK "$WINDIR\System32\drivers\xfsfsd.sys"
         ${EnableX64FSRedirection}
     ${EndIf}
+    ReadRegDWORD $3 HKLM "Software\XFS for Windows" "RepairLibrary"
+    ${If} $3 == 1
+        ${DisableX64FSRedirection}
+        Delete /REBOOTOK "$WINDIR\System32\uxfs.dll"
+        ${EnableX64FSRedirection}
+    ${EndIf}
+    DeleteRegKey HKLM "${EVENTS}"
     DeleteRegKey HKLM "${FORMAT}\XFS"
     DeleteRegKey HKLM "${CHECK}\XFS"
     DeleteRegKey /ifempty HKLM "${CHECK}"
