@@ -122,6 +122,8 @@ partitions LUKS sont ignorées.
   supprimé. Un volume formaté là par un outil qui ne le fait pas, comme `mkfs.xfs` sous Linux, est
   en lecture seule : XFS pourrait perdre des fichiers à ces endroits. Copiez ses fichiers, puis
   formatez-le à nouveau.
+  Windows ne peut pas désactiver BitLocker sur un volume XFS : il refuse et ne change rien. Copiez
+  les fichiers, puis formatez à nouveau le volume sans BitLocker.
 
 ## Liens
 
