@@ -161,8 +161,13 @@ key to the driver. It asks for administrator rights.
 - `chkdsk X:` checks an unlocked volume. `chkdsk X: /f`, defragmentation and TRIM are refused.
 - Supported: LUKS1 and LUKS2, on a partition, with AES-XTS or AES-CBC (`plain`, `plain64`, `essiv:sha256`),
   and passwords of at most 255 characters (PBKDF2, Argon2i or Argon2id). Refused, with a message:
-  Serpent, Twofish and other ciphers, LVM, a detached header, dm-integrity, a reencryption that
+  Serpent, Twofish and other ciphers, a detached header, dm-integrity, a reencryption that
   is not finished. Key files and tokens are not supported.
+- **LVM inside LUKS**, as the installers of Linux do: XFS is found in the logical volumes. If several
+  have XFS, the program asks which one to open; only one is open at a time. Supported: ordinary (linear)
+  volumes, in up to 128 pieces, on one disk. Refused, with their names and the reason: thin volumes,
+  mirrors and RAID, stripes, caches, volumes on several disks, and a volume whose snapshot is being merged.
+  LVM without LUKS is not supported.
 
 The password and the key are never written to a file or a log. The key only stays in memory that
 Windows does not write to its paging file, and is erased when the volume is locked, when the disk
@@ -233,6 +238,9 @@ the part of the Windows kernel, and compare what it reads and writes with Linux,
 after simulated power cuts. `tests/vm/run.sh` installs and tests it in a virtual machine
 with Windows Server 2022, under Driver Verifier.
 
+`tests/luks.sh` opens LUKS headers made by cryptsetup, and `tests/lvm.sh` finds the logical volumes of
+disks made by the LVM tools.
+
 These tests do not replace a trial on Windows 10 or 11.
 
 ## Contents
@@ -245,7 +253,7 @@ These tests do not replace a trial on Windows 10 or 11.
 - `core/`: access to an XFS volume, used by the driver; `driver/`: the Windows part.
 - `replay/`: `xfs_replay` and the layer between this code and libxfs.
 - `third_party/volformat`: VolFormat interfaces (MIT), unmodified.
-- `luks/`: LUKS headers, keys and decryption; `win/luks`: `xfsunlock.exe`.
+- `luks/`: LUKS headers, keys and decryption, LVM metadata; `win/luks`: `xfsunlock.exe`.
 - `win/bitlocker`: `xfsbitlocker.exe`; `win/menu`: `xfsmenu.dll`.
 - `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
 - `win/`: Windows adaptation layer.

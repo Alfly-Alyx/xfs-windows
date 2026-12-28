@@ -172,8 +172,14 @@ qu'il contient du XFS et donner la clé au driver. Il demande les droits d'admin
 - `chkdsk X:` vérifie un volume déverrouillé. `chkdsk X: /f`, la défragmentation et TRIM sont refusés.
 - Pris en charge : LUKS1 et LUKS2, sur une partition, avec AES-XTS ou AES-CBC (`plain`, `plain64`, `essiv:sha256`),
   et des mots de passe de 255 caractères au plus (PBKDF2, Argon2i ou Argon2id). Refusés, avec un
-  message : Serpent, Twofish et les autres chiffrements, LVM, un en-tête séparé, dm-integrity, un
+  message : Serpent, Twofish et les autres chiffrements, un en-tête séparé, dm-integrity, un
   rechiffrement pas terminé. Les fichiers de clé et les jetons ne sont pas pris en charge.
+- **LVM dans LUKS**, comme le font les installateurs de Linux : le XFS est trouvé dans les volumes
+  logiques. Si plusieurs en contiennent, le programme demande lequel ouvrir ; un seul est ouvert à la
+  fois. Pris en charge : les volumes ordinaires (linéaires), en 128 morceaux au plus, sur un seul disque.
+  Refusés, avec leur nom et la raison : volumes minces (thin), miroirs et RAID, bandes, caches, volumes
+  sur plusieurs disques, et un volume dont la copie instantanée est en cours de fusion. LVM sans LUKS
+  n'est pas pris en charge.
 
 Le mot de passe et la clé ne sont jamais écrits dans un fichier ni dans un journal. La clé reste
 seulement dans une mémoire que Windows n'écrit pas dans son fichier d'échange ; elle est effacée au
@@ -247,6 +253,9 @@ tient le rôle du noyau Windows, et comparent ce qu'il lit et écrit à Linux, y
 des coupures simulées. `tests/vm/run.sh` l'installe et l'essaie dans une machine virtuelle
 Windows Server 2022, sous Driver Verifier.
 
+`tests/luks.sh` ouvre des en-têtes LUKS faits par cryptsetup, et `tests/lvm.sh` retrouve les volumes
+logiques de disques faits par les outils LVM.
+
 Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 
 ## Contenu
@@ -259,7 +268,7 @@ Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 - `core/` : accès à un volume XFS, utilisé par le driver ; `driver/` : la partie Windows.
 - `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
 - `third_party/volformat` : interface de VolFormat (MIT), sans modification.
-- `luks/` : en-têtes LUKS, clés et déchiffrement ; `win/luks` : `xfsunlock.exe`.
+- `luks/` : en-têtes LUKS, clés et déchiffrement, description de LVM ; `win/luks` : `xfsunlock.exe`.
 - `win/bitlocker` : `xfsbitlocker.exe` ; `win/menu` : `xfsmenu.dll`.
 - `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
 - `win/` : couche d'adaptation Windows.
