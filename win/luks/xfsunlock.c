@@ -628,10 +628,10 @@ static int
 give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 {
 	const WCHAR	*text = T("The volume could not be unlocked.", "Le volume n'a pas pu être déverrouillé.");
-	WCHAR		root[304], fs[32] = L"";
+	WCHAR		root[304];
 	XFSWIN_UNLOCK	*k = &secret.key;
 	HANDLE		driver, h;
-	DWORD		error = 0, done;
+	DWORD		error = 0, reason = 0, done;
 	int		i;
 
 	if (!privilege(L"SeManageVolumePrivilege"))
@@ -658,27 +658,30 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 		error = GetLastError();
 	SecureZeroMemory(&secret, sizeof(secret));
 	leave_disk(d);
-	if (!error && dismount(v, TRUE, &error)) {
-		_snwprintf(root, 304, L"%ls\\", v->path);
-		for (i = 0; i < 20; i++) {
-			h = CreateFileW(root, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-					OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-			if (h != INVALID_HANDLE_VALUE)
-				CloseHandle(h);
-			if (GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 32))
-				break;
-			error = GetLastError();
-			Sleep(100);
-		}
-		h = open_volume(v, GENERIC_READ);
-		if (h != INVALID_HANDLE_VALUE) {
-			if (control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0))
-				error = 0;
-			else if (!error)
-				error = GetLastError();
+	/*
+	 * Any opening of the volume can cause the mount that takes the key: only what is not XFS
+	 * yet is dismounted. The volume can also be mounted by the raw filesystem of Windows
+	 * between two steps.
+	 */
+	for (i = 0; !error && i < 30; i++) {
+		h = open_volume(v, GENERIC_READ | GENERIC_WRITE);
+		if (h == INVALID_HANDLE_VALUE) {
+			reason = GetLastError();
+		} else if (control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0)) {
+			CloseHandle(h);
+			break;
+		} else {
+			reason = ERROR_UNRECOGNIZED_VOLUME;
+			control(h, FSCTL_LOCK_VOLUME, NULL, 0);
+			if (!control(h, FSCTL_DISMOUNT_VOLUME, NULL, 0))
+				reason = GetLastError();
 			CloseHandle(h);
 		}
+		if (i)
+			Sleep(100);
 	}
+	if (i == 30)
+		error = reason;
 	CloseHandle(driver);		/* a key that was not used is erased here */
 	if (error)
 		return say_error(text, error);
