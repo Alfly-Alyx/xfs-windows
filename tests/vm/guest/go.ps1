@@ -47,7 +47,10 @@ foreach ($n in 'ARBRE', 'DEBRANCHE', 'SECTEUR4K') {
   if ($n -eq 'ARBRE') {
     # four readers at the same time
     $p = 1..4 | % { $q = Start-Process C:\t\win_tree.exe "${x}:" -PassThru -WindowStyle Hidden -RedirectStandardOutput "C:\t\p$_.txt"; $null = $q.Handle; $q }
-    foreach ($q in $p) { if (!$q.WaitForExit(900000)) { Note 'ECHEC lectures simultanees : bloque' } }
+    # the host stops everything after 7 minutes without a message
+    foreach ($t in 1..15) { if (!@($p | ? { !$_.HasExited })) { break }; $null = ($p | ? { !$_.HasExited })[0].WaitForExit(60000)
+      Note "  lectures simultanees : $(@($p | % { [int]$_.TotalProcessorTime.TotalSeconds }) -join ' ') s de calcul, $((Get-Item C:\t\p?.txt).Length -join ' ') octets" }
+    if (@($p | ? { !$_.HasExited })) { Note 'ECHEC lectures simultanees : bloque' }
     $h = 1..4 | % { (Get-FileHash "C:\t\p$_.txt").Hash } | select -Unique
     Verdict ($h -eq (Get-FileHash C:\t\out\ARBRE.txt).Hash) 'quatre lectures simultanees identiques'
     Verdict ((Get-Item "${x}:\DONNEES").Length -eq 5000000) 'nom en majuscules'

@@ -137,7 +137,7 @@ plugged=0 unplugged=0
 tail --pid=$Q -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' &
 set +x
 size=0 last=$SECONDS begin=$SECONDS
-while [ $((SECONDS - begin)) -lt 1700 ]; do
+while [ $((SECONDS - begin)) -lt 2400 ]; do
 	n=$(stat -c %s "$out/serie.log" 2>/dev/null); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; break; }
 	[ "$(df --output=avail -m "$W" | tail -1)" -gt 1000 ] || { echo "ECHEC  disque de la machine d'essai plein"; break; }
