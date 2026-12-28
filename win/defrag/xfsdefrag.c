@@ -491,15 +491,15 @@ static DWORD take(struct turn *t, const WCHAR *name)
 /*
  * 0, or the error: ERROR_BUSY if one of the disks is taken. *disk: number of the only disk
  * of the volume, or -1. Encryption programs give no disk for some volumes, such as one kept
- * in a file: the turn is then for the volume alone.
+ * in a file: all of these share one turn.
  */
-static DWORD take_turn(HANDLE volume, WCHAR letter, struct turn *t, LONG *disk)
+static DWORD take_turn(HANDLE volume, struct turn *t, LONG *disk)
 {
 	union {
 		VOLUME_DISK_EXTENTS	e;
 		BYTE			room[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)];
 	}	d;
-	WCHAR	name[300], drive[] = { letter, L':', 0 }, *c;
+	WCHAR	name[64];
 	DWORD	i, r = 0, got;
 
 	t->nr = 0;
@@ -508,21 +508,14 @@ static DWORD take_turn(HANDLE volume, WCHAR letter, struct turn *t, LONG *disk)
 			     NULL)) {
 		if (GetLastError() != ERROR_INVALID_FUNCTION && GetLastError() != ERROR_NOT_SUPPORTED)
 			return GetLastError();
-		wcscpy(name, L"Global\\VolFormatOptimize-Volume");
-		c = name + wcslen(name);
-		if (!QueryDosDeviceW(drive, c, 200))
-			return GetLastError();
-		for (; *c; c++)
-			if (*c == L'\\')
-				*c = L'-';
-		return take(t, name);
+		return take(t, L"Global\\VolFormatOptimize-NoDisk");
 	}
 	/* same order for all, and each disk only once */
 	qsort(d.e.Extents, d.e.NumberOfDiskExtents, sizeof(DISK_EXTENT), by_number);
 	for (i = 0; i < d.e.NumberOfDiskExtents && !r; i++) {
 		if (i && d.e.Extents[i].DiskNumber == d.e.Extents[i - 1].DiskNumber)
 			continue;
-		swprintf(name, 300, L"Global\\VolFormatOptimize-Disk%lu", d.e.Extents[i].DiskNumber);
+		swprintf(name, 64, L"Global\\VolFormatOptimize-Disk%lu", d.e.Extents[i].DiskNumber);
 		r = take(t, name);
 	}
 	if (r)
@@ -579,7 +572,7 @@ static int one_volume(WCHAR letter, WCHAR action)
 			CloseHandle(v.h);
 		return NO_ACCESS;
 	}
-	a = action == L'A' ? 0 : take_turn(v.h, letter, &turn, &disk);
+	a = action == L'A' ? 0 : take_turn(v.h, &turn, &disk);
 	if (a) {
 		if (a == ERROR_BUSY)
 			fwprintf(stderr, T("%lc: the disk is already being optimized.\n",

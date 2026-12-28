@@ -112,7 +112,7 @@ function Volume($what, $volume, $kind) {
   Check "morceaux de frag1 : $n, puis moins" (@(fsutil file queryextents $v\frag1).Count -lt $n) True
   Check 'contenu intact' (!(Compare-Object $before (0..3 | % { Sha "$v\frag$_" }))) True
   Check 'ce qui convient au disque' (Defrag $v /O /V) '0, *'
-  $m = New-Object Threading.Mutex $true, $(if ($kind -eq 'file') { "Global\VolFormatOptimize-Volume$((Uxfs device V).Replace('\', '-'))" } else { $script:turn })
+  $m = New-Object Threading.Mutex $true, $script:turn
   Check 'une seule optimisation a la fois' (Defrag $v /D) '6, *'; $m.ReleaseMutex(); $m.Dispose()
   Check 'fichiers differents' (& $same) 0
   Remove-Item $v\frag*, $v\ouvert; Start-Sleep 1
@@ -154,7 +154,7 @@ if ($part.DriveLetter) { Remove-PartitionAccessPath -InputObject $part -AccessPa
 Copy-Item $Files\coffre.hc $Files\copie.hc
 Set-Disk $disk -IsOffline $true; Set-Disk $disk -IsReadOnly $false
 [Raw]::Copy("$Files\copie.hc", 0, $raw, $MiB, $size); Set-Disk $disk -IsOffline $false; Start-Sleep 5
-$script:turn = "Global\VolFormatOptimize-Volume$('\Device\VeraCryptVolumeV'.Replace('\', '-'))"
+$script:turn = 'Global\VolFormatOptimize-NoDisk'
 Title 'partition encore verrouillee : ignoree'
 $sum = [Raw]::Look($raw, $MiB, $size)[0]; $part = Get-Partition -DiskNumber $disk; Set-Partition -InputObject $part -NewDriveLetter P -EA 0; Start-Sleep 2
 Check 'pas de systeme de fichiers' "$((Get-Volume -DriveLetter P -EA 0).FileSystem)$(Test-Path P:\)" 'False'

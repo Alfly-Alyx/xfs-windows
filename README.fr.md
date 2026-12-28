@@ -79,7 +79,8 @@ incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec ou
 (`/L` sur un disque sans TRIM, par exemple), 5 interrompu,
 6 disque déjà en cours d'optimisation
 (avec `/S` : 0, la tâche repassera). Pendant une optimisation, le mutex
-`Global\VolFormatOptimize-Disk<numéro du disque>` est pris. Avec `/C`, c'est le dernier code non nul.
+`Global\VolFormatOptimize-Disk<numéro du disque>` est pris, ou `Global\VolFormatOptimize-NoDisk`
+si Windows ne donne pas de disque pour un volume chiffré. Avec `/C`, c'est le dernier code non nul.
 
 L'installation déclare aussi `xfsdefrag.exe` à VolFormat (valeurs `Optimize...` de la clé
 `Checkers\XFS`), pour la commande `defrag` qu'une prochaine version de VolFormat pourra fournir.

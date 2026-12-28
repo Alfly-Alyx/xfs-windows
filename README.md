@@ -74,7 +74,8 @@ at most once a month. Exit codes: 0 success, 1 not an XFS volume, 2 bad argument
 (administrator rights are needed), 4 failure or impossible request (`/L`
 on a disk without TRIM, for example), 5 interrupted, 6 the disk is already being
 optimized (0 with `/S`: the task will come back). The mutex
-`Global\VolFormatOptimize-Disk<disk number>` is held during an optimization. With `/C`,
+`Global\VolFormatOptimize-Disk<disk number>` is held during an optimization, or
+`Global\VolFormatOptimize-NoDisk` when Windows gives no disk for an encrypted volume. With `/C`,
 the last non-zero code is returned.
 
 Setup also registers `xfsdefrag.exe` with VolFormat (`Optimize...` values of the `Checkers\XFS`
