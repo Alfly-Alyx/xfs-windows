@@ -91,8 +91,9 @@ VolFormat en fournit une, qui trouve cette DLL grâce à la clé `Checkers\XFS` 
 l'installation. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dll`.
 
 Quand le driver trouve un dégât, au montage ou en lisant, il le signale à Windows
-(`FSCTL_IS_VOLUME_DIRTY` et l'événement `FSRTL_VOLUME_NEEDS_CHKDSK`), pour qu'une réparation
-puisse être proposée. Rien n'est réparé sans votre accord. Un disque simplement débranché n'est
+(`FSCTL_IS_VOLUME_DIRTY`, l'événement `FSRTL_VOLUME_NEEDS_CHKDSK` et l'événement 55 du journal
+Système), pour qu'une réparation puisse être proposée : une future version de VolFormat pose la
+question. Rien n'est réparé sans votre accord. Un disque simplement débranché n'est
 pas abîmé : son journal est rejoué.
 
 L'installateur met aussi une copie de `uxfs.dll` dans `System32`, où la fenêtre de réparation de

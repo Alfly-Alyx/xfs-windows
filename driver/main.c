@@ -84,6 +84,36 @@ filter(NTSTATUS code)
 			EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* IO_FILE_SYSTEM_CORRUPT_WITH_NAME of ntiologc.h: event 55 of the System log */
+#define CORRUPT_WITH_NAME	((NTSTATUS)0xC0040037)
+
+/* NTFS writes it too. VolFormat waits for it to offer a repair. */
+static void
+log_damaged(struct vcb *vcb)
+{
+	UCHAR			buf[sizeof(OBJECT_NAME_INFORMATION) + ERROR_LOG_MAXIMUM_SIZE];
+	POBJECT_NAME_INFORMATION name = (POBJECT_NAME_INFORMATION)buf;
+	PIO_ERROR_LOG_PACKET	entry;
+	ULONG			size;
+
+	/* \Device\HarddiskVolume5: the other devices of the volume may have no name */
+	if (!NT_SUCCESS(ObQueryNameString(vcb->vpb->RealDevice, name, sizeof(buf), &size)))
+		return;
+	size = sizeof(*entry) + name->Name.Length + sizeof(WCHAR);
+	if (!name->Name.Length || size > ERROR_LOG_MAXIMUM_SIZE)
+		return;
+	entry = IoAllocateErrorLogEntry(global.driver, (UCHAR)size);
+	if (!entry)
+		return;
+	RtlZeroMemory(entry, size);
+	entry->ErrorCode = CORRUPT_WITH_NAME;
+	entry->FinalStatus = STATUS_DISK_CORRUPT_ERROR;
+	entry->NumberOfStrings = 1;
+	entry->StringOffset = sizeof(*entry);
+	RtlCopyMemory(entry + 1, name->Name.Buffer, name->Name.Length);
+	IoWriteErrorLogEntry(entry);
+}
+
 /*
  * Once per mount, tell Windows that the volume needs chkdsk, as NTFS does. The event needs an
  * open file, and no lock held: it is sent at the end of an ordinary request.
@@ -94,9 +124,13 @@ tell_damaged(PDEVICE_OBJECT dev, PIRP irp)
 	PIO_STACK_LOCATION	sp = SP(irp);
 	struct vcb		*vcb = dev->DeviceExtension;
 
-	if (dev == global.device)
+	if (dev == global.device || (irp->Flags & IRP_PAGING_IO))
 		return;
 	switch (sp->MajorFunction) {
+	case IRP_MJ_FILE_SYSTEM_CONTROL:
+		if (sp->MinorFunction != IRP_MN_USER_FS_REQUEST)
+			return;
+		break;
 	case IRP_MJ_READ:
 	case IRP_MJ_WRITE:
 	case IRP_MJ_DIRECTORY_CONTROL:
@@ -107,11 +141,14 @@ tell_damaged(PDEVICE_OBJECT dev, PIRP irp)
 	default:
 		return;
 	}
-	if (!vcb->damaged || vcb->told || (vcb->flags & (VCB_DISMOUNTED | VCB_LOST)) ||
-	    (irp->Flags & IRP_PAGING_IO) || !sp->FileObject || !FCB(sp->FileObject))
+	/* the open file keeps the volume in memory */
+	if (!sp->FileObject || !FCB(sp->FileObject) || !vcb->damaged || vcb->told ||
+	    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
 		return;
-	if (!InterlockedExchange(&vcb->told, 1))
+	if (!InterlockedExchange(&vcb->told, 1)) {
 		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_NEEDS_CHKDSK);
+		log_damaged(vcb);
+	}
 }
 
 static NTSTATUS NTAPI

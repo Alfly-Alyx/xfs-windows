@@ -9,6 +9,8 @@ $s = Lettre 'DEBRANCHE'; Verdict ((Sale $s) -eq 0) 'disque debranche sans demont
 # not "ready" for .NET: its letter comes from the partition
 $k = Disque 'ABIME'; $s = "$((Get-Partition -DiskNumber $k.Number | ? DriveLetter | select -First 1).DriveLetter)"
 $o = "$(& C:\t\uxfs_test.exe state $s 2>&1)"; Note "  $o"; Verdict ($o -like '*sans droit : etat 1 erreur 0') 'disque illisible : connu aussi d''un programme sans droit'
+Verdict ($o -like "GetVolumeInformation 'XFS' erreur 0*") 'disque illisible : Windows connait son systeme de fichiers'
+Verdict (!(Test-Path "${s}:\")) 'disque illisible : pas montre comme un dossier vide'
 Note "  Get-Volume : $((Get-Volume -DriveLetter $s | select HealthStatus, OperationalStatus) -join ' ')"
 Verdict ($s -and (Sale $s) -eq 1) "disque illisible, lettre $s : signale a Windows"
 if (!$s) { Etat (Disque 'ABIME').Number }
@@ -17,11 +19,17 @@ $s = Lettre 'BLESSE'; Verdict $s "dossier abime, lettre $s"; $null = Sale $s
 $o = (cmd /c "dir ${s}:\casse" 2>&1) -join ' '; Note "  dir casse : $o"
 Verdict ((Sale $s) -eq 1) 'dossier abime lu : signale a Windows'
 Verdict ((Get-Content "${s}:\bon") -eq 'bon') 'le reste du disque abime se lit'
+Start-Sleep 2; $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } -ErrorAction SilentlyContinue)
+$e | % { Note "  evenement 55 : $($_.ProviderName) $($_.LevelDisplayName) $(@($_.Properties.Value) -join ',') : $($_.Message)" }
+foreach ($n in 'ABIME', 'BLESSE') { $p = (Get-Partition -DiskNumber (Disque $n).Number | ? DriveLetter | select -First 1).DriveLetter
+  $q = & C:\t\uxfs_test.exe device $p; Verdict (@($e | ? { "$(@($_.Properties.Value) -join ',')," -like "*$q,*" }).Count -ge 1) "${n} : un evenement 55 pour $q" }
 if ($apres) {
   Note "journal de Windows : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-Wininit', 'Chkdsk' } -ErrorAction SilentlyContinue | select -First 5 | % { "$($_.Id) $($_.Message -replace '\s+', ' ')" }) -join ' ; ')"
   Note "BootExecute : $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').BootExecute -join ' ; ')"
   # what the repair window of Windows needs: the DLL in System32, no console, and a log
   $dll = "$env:windir\System32\uxfs.dll"; Verdict (Test-Path $dll) 'uxfs.dll dans System32'
+  $o = & C:\t\uxfs_test.exe fmifs $s 2>&1; Note "  fmifs ${s}: $($o -join ' ; ')"
+  Verdict ((Sale $s) -eq 0) 'dossier abime : repare par le composant de Windows (fmifs)'
   $o = & C:\t\uxfs_test.exe $dll "${s}:" f s 2>&1; Verdict ("$(@($o)[-1])" -match 'ChkdskEx 1 etat [01] ') "reparation demandee, sans console : $o"
   $k = Disque 'JOURNAL'; $j = "$((Get-Partition -DiskNumber $k.Number | ? DriveLetter | select -First 1).DriveLetter)"
   Verdict ((Sale $j) -eq 1) 'journal impossible a rejouer : signale a Windows'

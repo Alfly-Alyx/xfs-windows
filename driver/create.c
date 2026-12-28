@@ -658,8 +658,22 @@ do_create(struct vcb *vcb, PIRP irp)
 		return open_volume(vcb, file, access, share, options);
 	}
 
-	if (!vcb->vol)
+	if (!vcb->vol) {
+		/*
+		 * GetVolumeInformation() opens the root only for the name of the filesystem;
+		 * without this name, Windows would not offer a repair.
+		 */
+		if (!related && chars == 1 && name[0] == L'\\' &&
+		    sp->Parameters.Create.Options >> 24 == FILE_OPEN &&
+		    !(sp->Flags & SL_OPEN_TARGET_DIRECTORY) &&
+		    !(options & (FILE_OPEN_BY_FILE_ID | FILE_DELETE_ON_CLOSE)) &&
+		    !(access & ~(FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE))) {
+			irp->IoStatus.Information = FILE_OPENED;
+			return open_volume(vcb, file, access, share,
+					   options & ~FILE_DIRECTORY_FILE);
+		}
 		return vcb->bad;
+	}
 	if (options & FILE_OPEN_BY_FILE_ID)
 		return STATUS_NOT_SUPPORTED;
 	if (target && !vcb->writable)

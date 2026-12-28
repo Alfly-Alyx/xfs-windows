@@ -156,7 +156,7 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (dev == global.device || !(fcb = FCB(file)) || !CCB(file) || !buf)
 		return STATUS_INVALID_PARAMETER;
 	if (fcb->kind == FCB_VOLUME && class != FilePositionInformation)
-		return STATUS_INVALID_PARAMETER;
+		return fcb->vcb->vol ? STATUS_INVALID_PARAMETER : fcb->vcb->bad;
 
 #define NEED(type) \
 	do { \

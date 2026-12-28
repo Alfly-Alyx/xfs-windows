@@ -15,6 +15,7 @@ Unicode true
 !define FORMAT    "Software\VolFormat\FileSystems"
 !define CHECK     "Software\VolFormat\Checkers"
 !define EVENTS    "System\CurrentControlSet\Services\EventLog\Application\XFS for Windows"
+!define DRIVEREVENTS "System\CurrentControlSet\Services\EventLog\System\xfsfsd"
 
 Name "${NAME} ${VERSION}"
 OutFile "..\build\XFS-for-Windows-setup.exe"
@@ -139,6 +140,8 @@ Section
     WriteRegStr HKLM "Software\XFS for Windows" "InstallDir" "$INSTDIR"
     WriteRegExpandStr HKLM "${EVENTS}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
     WriteRegDWORD HKLM "${EVENTS}" "TypesSupported" 7
+    WriteRegExpandStr HKLM "${DRIVEREVENTS}" "EventMessageFile" "%SystemRoot%\System32\IoLogMsg.dll"
+    WriteRegDWORD HKLM "${DRIVEREVENTS}" "TypesSupported" 7
 
     !insertmacro TestMode $1
     ${If} $1 == 0
@@ -250,6 +253,7 @@ Section "Uninstall"
         ${EnableX64FSRedirection}
     ${EndIf}
     DeleteRegKey HKLM "${EVENTS}"
+    DeleteRegKey HKLM "${DRIVEREVENTS}"
     DeleteRegKey HKLM "${FORMAT}\XFS"
     DeleteRegKey HKLM "${CHECK}\XFS"
     DeleteRegKey /ifempty HKLM "${CHECK}"

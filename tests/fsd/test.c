@@ -519,6 +519,10 @@ static void damage(void)
 	struct open	v;
 	ULONG		dirty = 9, got = 0, bits[70];
 	NTSTATUS	s;
+	static UCHAR	info[512];
+	PFILE_FS_ATTRIBUTE_INFORMATION fs = (PVOID)info;
+	PIRP		irp;
+	PIO_STACK_LOCATION sp;
 
 	if (open_path(&v, L"", FILE_READ_DATA, 0) != STATUS_SUCCESS) {
 		check(FALSE, "ouverture du volume");
@@ -528,7 +532,23 @@ static void damage(void)
 	s = fsctl(&v, FSCTL_IS_VOLUME_DIRTY, &dirty, sizeof(dirty), &got);
 	check(s == STATUS_SUCCESS && got == sizeof(dirty) && dirty <= VOLUME_IS_DIRTY, "FSCTL_IS_VOLUME_DIRTY");
 	check(chkdsk_events <= 1, "un seul signalement");
+	check(logged_events == chkdsk_events, "evenement 55 avec chaque signalement");
 	host_printf("# abime : %u, signale %d fois\n", dirty, chkdsk_events);
+	close(&v);
+
+	/* GetVolumeInformation(), also when the root can't be read */
+	if (open_path(&v, L"\\", FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0) != STATUS_SUCCESS) {
+		check(FALSE, "racine, pour le nom du systeme de fichiers");
+		return;
+	}
+	irp = new_irp(IRP_MJ_QUERY_VOLUME_INFORMATION, 0, &v.file);
+	sp = IoGetNextIrpStackLocation(irp);
+	irp->AssociatedIrp.SystemBuffer = info;
+	sp->Parameters.QueryVolume.Length = sizeof(info);
+	sp->Parameters.QueryVolume.FsInformationClass = FileFsAttributeInformation;
+	check(send(vdev(), irp) == STATUS_SUCCESS && fs->FileSystemNameLength == 6 &&
+	      !memcmp(fs->FileSystemName, L"XFS", 6), "nom du systeme de fichiers");
+	free_irp(irp);
 	close(&v);
 }
 

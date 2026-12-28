@@ -976,6 +976,37 @@ VOID NTAPI my_FsRtlNotifyCleanup(PNOTIFY_SYNC s, PLIST_ENTRY l, PVOID ctx)
 LONG chkdsk_events;
 NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
 
+LONG logged_events;
+NTSTATUS NTAPI my_ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG max, PULONG used)
+{
+	static const WCHAR	name[] = L"\\Device\\HarddiskVolume5";
+
+	check(o == &disk.dev, "ObQueryNameString : autre objet");
+	*used = sizeof(*n) + sizeof(name);
+	if (max < *used)
+		return STATUS_INFO_LENGTH_MISMATCH;
+	n->Name.Buffer = (PWSTR)(n + 1);
+	memcpy(n->Name.Buffer, name, sizeof(name));
+	n->Name.Length = sizeof(name) - sizeof(WCHAR);
+	n->Name.MaximumLength = sizeof(name);
+	return STATUS_SUCCESS;
+}
+PVOID NTAPI my_IoAllocateErrorLogEntry(PVOID d, UCHAR size)
+{
+	(void)d; check(size <= ERROR_LOG_MAXIMUM_SIZE, "evenement trop long");
+	return my_ExAllocatePoolWithTag(NonPagedPool, size, 'gLoI');
+}
+VOID NTAPI my_IoWriteErrorLogEntry(PVOID e)
+{
+	PIO_ERROR_LOG_PACKET	p = e;
+
+	check(!held, "IoWriteErrorLogEntry avec un verrou");
+	check(p->ErrorCode == (NTSTATUS)0xC0040037 && p->NumberOfStrings == 1 &&
+	      !wcscmp((PWSTR)((PUCHAR)p + p->StringOffset), L"\\Device\\HarddiskVolume5"), "evenement 55");
+	logged_events++;
+	my_ExFreePoolWithTag(e, 'gLoI');
+}
+
 BOOLEAN NTAPI my_FsRtlDoesNameContainWildCards(PUNICODE_STRING n)
 {
 	ULONG	i;
@@ -1135,6 +1166,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
+	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry),
 	{ "IoFileObjectType", &file_type },
 };
 

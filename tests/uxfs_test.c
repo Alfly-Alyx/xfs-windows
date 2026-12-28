@@ -4,7 +4,8 @@
  *	s: without a console, like the repair window of Windows
  * uxfs_test.exe fmifs X: asks fmifs.dll for a repair, like this window. It loads
  *	System32\uxfs.dll by itself.
- * uxfs_test.exe state X: what a program without any right on the volume can know
+ * uxfs_test.exe device X: \Device\HarddiskVolume5
+ * uxfs_test.exe state X: what a program without administrator rights can know
  */
 #include <stdio.h>
 #include <windows.h>
@@ -27,17 +28,21 @@ static BOOLEAN WINAPI progress(int command, ULONG action, PVOID data)
 
 static int through_windows(const wchar_t *volume)
 {
-	void	(WINAPI *chkdsk)(PCWSTR root, PCWSTR format, BOOLEAN fix, BOOLEAN verbose,
-				 BOOLEAN only_dirty, BOOLEAN scan, PVOID, PVOID, PVOID callback);
-	WCHAR	root[8];
+	void		(WINAPI *chkdsk)(PCWSTR root, PCWSTR format, BOOLEAN fix,
+					 VOLCHK_OPTIONS *options, PVOID callback);
+	struct {
+		VOLCHK_OPTIONS	known;
+		UCHAR		more[64];
+	}		options = { { 1, 1, 0 } };
+	WCHAR		root[8];
 
-	chkdsk = (void *)GetProcAddress(LoadLibraryW(L"fmifs.dll"), "Chkdsk");
+	chkdsk = (void *)GetProcAddress(LoadLibraryW(L"fmifs.dll"), "ChkdskEx");
 	if (!chkdsk) {
 		printf("fmifs : %lu\n", GetLastError());
 		return 2;
 	}
 	_snwprintf(root, 8, L"%lc:\\", volume[0]);
-	chkdsk(root, L"XFS", TRUE, FALSE, FALSE, FALSE, NULL, NULL, progress);
+	chkdsk(root, L"XFS", TRUE, &options.known, progress);
 	printf("fmifs %s, uxfs.dll %s\n", ended ? "termine" : "sans fin",
 	       GetModuleHandleW(L"uxfs.dll") ? "chargee" : "dechargee");
 	return 0;
@@ -54,7 +59,9 @@ static int state(const wchar_t *volume)
 		error = GetLastError();
 	printf("GetVolumeInformation '%ls' erreur %lu ; ", type, error);
 	_snwprintf(name, 16, L"\\\\.\\%lc:", volume[0]);
-	h = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	/* with less, Windows opens the disk without the driver */
+	h = CreateFileW(name, SYNCHRONIZE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 	error = 0;
 	if (h == INVALID_HANDLE_VALUE ||
 	    !DeviceIoControl(h, FSCTL_IS_VOLUME_DIRTY, NULL, 0, &dirty, sizeof(dirty), &n, NULL))
@@ -81,6 +88,11 @@ int wmain(int argc, wchar_t **argv)
 		return 2;
 	if (!wcscmp(argv[1], L"state"))
 		return state(argv[2]);
+	if (!wcscmp(argv[1], L"device")) {
+		argv[2][1] = 0;
+		QueryDosDeviceW(wcscat(wcscpy(name, argv[2]), L":"), name + 8, 290);
+		return !printf("%ls\n", name + 8);
+	}
 	if (!wcscmp(argv[1], L"fmifs"))
 		return through_windows(argv[2]);
 	for (i = 3; i < argc; i++) {
