@@ -90,7 +90,8 @@ change or remove `uraw.dll`.
 When the driver finds damage, at the mount or while reading, it reports it to Windows
 (`FSCTL_IS_VOLUME_DIRTY` and the `FSRTL_VOLUME_NEEDS_CHKDSK` event), so that a repair can be
 offered. Nothing is repaired without your consent. A disk that was only unplugged is not
-damaged: its journal is replayed.
+damaged: its journal is replayed. If the driver can't replay it, a repair that you ask for erases
+it, with a message: the last changes made before the disk was unplugged can be lost.
 
 ## Links
 

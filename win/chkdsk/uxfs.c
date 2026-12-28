@@ -87,8 +87,18 @@ static BOOL is_xfs(HANDLE h, DWORD sector, BOOL *ok)
 	return yes;
 }
 
+/* Does the driver say that the volume is damaged? No, if the driver is missing. */
+static BOOL is_damaged(HANDLE h)
+{
+	DWORD	state = 0, n;
+
+	return DeviceIoControl(h, FSCTL_IS_VOLUME_DIRTY, NULL, 0, &state, sizeof(state), &n, NULL) &&
+	       n == sizeof(state) && (state & VOLUME_IS_DIRTY);
+}
+
 /* Starts xfs_check.exe with these handles only. */
-static DWORD run(HANDLE volume, ULONGLONG size, DWORD sector, DWORD flags, DWORD *code)
+static DWORD run(HANDLE volume, ULONGLONG size, DWORD sector, DWORD flags, BOOL drop_journal,
+		 DWORD *code)
 {
 	STARTUPINFOEXW		si = { .StartupInfo.cb = sizeof(si) };
 	PROCESS_INFORMATION	pi;
@@ -106,8 +116,8 @@ static DWORD run(HANDLE volume, ULONGLONG size, DWORD sector, DWORD flags, DWORD
 	wcscpy(slash + 1, L"xfs_check.exe");
 	_snwprintf(name, 200, L"" VOLUME_NAME, (unsigned long long)(ULONG_PTR)volume, size,
 		   (unsigned)sector, (unsigned)!!(flags & XFSCHECK_FIX));
-	_snwprintf(line, MAX_PATH_CHARS + 200, L"\"%ls\" %ls%ls\"%ls\"", exe,
-		   flags & XFSCHECK_FIX ? L"-e " : L"-n ", flags & XFSCHECK_VERBOSE ? L"-v " : L"", name);
+	_snwprintf(line, MAX_PATH_CHARS + 200, L"\"%ls\" %ls%ls%ls\"%ls\"", exe,
+		   flags & XFSCHECK_FIX ? L"-e " : L"-n ", drop_journal ? L"-L " : L"", flags & XFSCHECK_VERBOSE ? L"-v " : L"", name);
 
 	list[n++] = volume;
 	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -150,7 +160,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	SECURITY_ATTRIBUTES	inherit = { sizeof(inherit), NULL, TRUE };
 	GET_LENGTH_INFORMATION	length;
 	DISK_GEOMETRY		geometry;
-	BOOL			fix = flags & XFSCHECK_FIX, locked, ok;
+	BOOL			fix = flags & XFSCHECK_FIX, locked, ok, damaged;
 	DWORD			error, code = ~0U, i;
 	HANDLE			h;
 
@@ -177,6 +187,7 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	if (h == INVALID_HANDLE_VALUE)
 		return GetLastError();
 	FlushFileBuffers(h);
+	damaged = is_damaged(h);
 	locked = control(h, FSCTL_LOCK_VOLUME, NULL, 0);
 	/* the next open mounts the volume again: another program may be faster */
 	for (i = 0; !locked && fix && (flags & XFSCHECK_DISMOUNT) && i < 10; i++) {
@@ -202,7 +213,17 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 			      "Volume en cours d'utilisation : des erreurs signalees peuvent etre fausses."));
 		/* without /f, xfs_check.exe refuses any write */
 		error = run(h, length.Length.QuadPart - length.Length.QuadPart % geometry.BytesPerSector,
-			    geometry.BytesPerSector, flags, &code);
+			    geometry.BytesPerSector, flags, FALSE, &code);
+		/*
+		 * The journal is not empty, though the driver mounted the volume just before: it
+		 * could not replay it. No other way to get the files back.
+		 */
+		if (!error && code == 2 && fix && damaged) {
+			say(T("The journal can't be replayed. It is erased: the last changes made before the disk was unplugged can be lost.",
+			      "Le journal ne peut pas etre rejoue. Il est efface : les dernieres modifications faites avant le debranchement peuvent etre perdues."));
+			error = run(h, length.Length.QuadPart - length.Length.QuadPart % geometry.BytesPerSector,
+				    geometry.BytesPerSector, flags, TRUE, &code);
+		}
 	}
 	if (locked) {
 		/* the driver will read everything again after a repair */

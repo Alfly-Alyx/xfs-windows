@@ -93,7 +93,9 @@ l'installation. XFS for Windows n'installe, ne modifie et ne retire pas `uraw.dl
 Quand le driver trouve un dégât, au montage ou en lisant, il le signale à Windows
 (`FSCTL_IS_VOLUME_DIRTY` et l'événement `FSRTL_VOLUME_NEEDS_CHKDSK`), pour qu'une réparation
 puisse être proposée. Rien n'est réparé sans votre accord. Un disque simplement débranché n'est
-pas abîmé : son journal est rejoué.
+pas abîmé : son journal est rejoué. Si le driver ne peut pas le rejouer, la réparation que vous
+demandez l'efface, avec un message : les dernières modifications faites avant le débranchement
+peuvent être perdues.
 
 ## Liens
 

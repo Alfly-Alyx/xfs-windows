@@ -74,6 +74,12 @@ damaged()	# name path: this folder becomes unreadable
 }
 disk ABIME 512 512; damaged ABIME /
 disk BLESSE 512 512; damaged BLESSE /casse
+# unplugged, and damaged: the driver can't replay its journal
+disk JOURNAL 512 512
+(cd "$W/mnt" && mkdir d && echo garde >d/garde); umount "$W/mnt"; mount -o loop "$W/fs.img" "$W/mnt"; ino=$(stat -c %i "$W/mnt")
+touch "$W"/mnt/d/{1..200}; xfs_io -x -c "shutdown -f" "$W/mnt"; umount "$W/mnt"
+xfs_db -x -c "inode $ino" -c 'write -c core.format 7' "$W/fs.img"
+dd if="$W/fs.img" of="$W/JOURNAL.raw" bs=1M seek=1 conv=notrunc,sparse status=none; rm "$W/fs.img"
 
 # --- Windows: the VHD stays intact, the writes go to a separate file
 if [ -z "${VHD:-}" ]; then
@@ -120,6 +126,7 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 	-drive if=none,id=d4,format=raw,file="$W/ECRIRE.raw",cache=unsafe,discard=unmap -device ide-hd,bus=ahci.2,drive=d4,serial=ECRIRE,rotation_rate=7200 \
 	-drive if=none,id=d5,format=raw,file="$W/ABIME.raw",cache=unsafe -device ide-hd,bus=ahci.3,drive=d5,serial=ABIME \
 	-drive if=none,id=d6,format=raw,file="$W/BLESSE.raw",cache=unsafe -device ide-hd,bus=ahci.4,drive=d6,serial=BLESSE \
+	-drive if=none,id=d7,format=raw,file="$W/JOURNAL.raw",cache=unsafe -device ide-hd,bus=ahci.5,drive=d7,serial=JOURNAL \
 	-device qemu-xhci -blockdev driver=qcow2,node-name=d3,file.driver=file,file.filename="$W/USB.qcow2" \
 	-nic none -vga std -display none -serial "file:$out/serie.log" -monitor "unix:$W/mon,server,nowait" -rtc base=utc \
 	-debugcon "file:$out/trace.log" &
@@ -164,9 +171,12 @@ for n in ECRIRE USB; do
 	losetup -d "$dev"
 done
 [ "$(sha256sum <"$W/ABIME.raw")" = "$(cat "$W/ABIME.sha")" ] && echo "OK     ABIME : disque abime laisse intact, redemarrage compris" || { echo "ECHEC  ABIME : disque modifie (secteur de 512, octets)"; cmp -l "$W/ABIME.avant" "$W/ABIME.raw" | awk '{n[int(($1-1)/512)]++} END {for (s in n) print s, n[s]}' | sort -n | head -40; fail=1; }
-dev=$(losetup -f --show -o 1M "$W/BLESSE.raw")
-xfs_repair -n "$dev" >"$out/repair" 2>&1 && echo "OK     BLESSE : repare a la demande" || { echo "ECHEC  BLESSE : xfs_repair"; tail -20 "$out/repair"; fail=1; }
-losetup -d "$dev"
+for n in BLESSE JOURNAL; do
+	dev=$(losetup -f --show -o 1M "$W/$n.raw")
+	xfs_repair -n "$dev" >"$out/repair" 2>&1 && echo "OK     $n : repare a la demande" || { echo "ECHEC  $n : xfs_repair"; tail -20 "$out/repair"; fail=1; }
+	[ $n = BLESSE ] || { mount "$dev" "$W/mnt"; grep -rqx garde "$W/mnt" && echo "OK     $n : fichier retrouve" || { echo "ECHEC  $n : fichier perdu"; fail=1; }; umount "$W/mnt"; }
+	losetup -d "$dev"
+done
 for n in ARBRE DEBRANCHE SECTEUR4K USB ECRIRE; do
 	f=$out/$n.txt
 	[ -z "${COURT:-}" ] || [ $n = ECRIRE ] || continue
