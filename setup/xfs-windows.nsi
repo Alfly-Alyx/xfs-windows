@@ -63,8 +63,6 @@ LangString UNLOCK ${LANG_ENGLISH} "Unlock with XFS"
 LangString UNLOCK ${LANG_FRENCH} "Déverrouiller avec XFS"
 LangString LOCK ${LANG_ENGLISH} "Lock with XFS"
 LangString LOCK ${LANG_FRENCH} "Verrouiller avec XFS"
-LangString LUKS ${LANG_ENGLISH} "LUKS volumes (XFS)..."
-LangString LUKS ${LANG_FRENCH} "Volumes LUKS (XFS)..."
 LangString NOVFBOX ${LANG_ENGLISH} "XFS for Windows is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
 LangString NOVFBOX ${LANG_FRENCH} "XFS for Windows est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
 
@@ -245,10 +243,6 @@ Section
         WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "Icon" "$INSTDIR\xfsunlock.exe"
         WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "HasLUAShield" ""
         WriteRegStr HKLM "${DRIVEMENU}\XFSLock\command" "" '"$INSTDIR\xfsunlock.exe" /lock "%1"'
-        WriteRegStr HKLM "${PCMENU}\XFSUnlock" "" "$(LUKS)"
-        WriteRegStr HKLM "${PCMENU}\XFSUnlock" "Icon" "$INSTDIR\xfsunlock.exe"
-        WriteRegStr HKLM "${PCMENU}\XFSUnlock" "HasLUAShield" ""
-        WriteRegStr HKLM "${PCMENU}\XFSUnlock\command" "" '"$INSTDIR\xfsunlock.exe"'
         nsExec::ExecToLog '"$SYSDIR\sc.exe" start xfsfsd'
         Pop $0
         ${If} $0 <> 0
@@ -256,6 +250,7 @@ Section
             DetailPrint "$(NOSTART)"
             MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOSTARTBOX)" /SD IDOK
         ${EndIf}
+        ; "Lock" only on the unlocked drives; the entry of "This PC", that WriteRegStr can't add
         ExecWait '"$INSTDIR\xfsunlock.exe" /menu'
     ${EndIf}
 

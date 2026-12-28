@@ -22,6 +22,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <cfgmgr32.h>
+#include <sddl.h>
 #include <wincred.h>
 #include "../../driver/xfsfsd_ioctl.h"
 #include "../../core/other_system.h"
@@ -54,6 +55,7 @@ static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
 #define TITLE	L"XFS for Windows"
 #define T(en, fr)	(french ? L##fr : L##en)
 #define DRIVE_MENU	L"Software\\Classes\\Drive\\shell\\XFSLock"
+#define PC_MENU		L"Software\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\XFSUnlock"
 #define MAX_VOLUMES	24
 
 enum { DONE, CANCELLED, NOT_LUKS, WRONG, NOT_XFS, UNSUPPORTED, IN_USE, FAILED };
@@ -65,6 +67,10 @@ struct volume {
 	WCHAR	name[200];
 	BOOL	unlocked, whole;	/* whole: a disk that Windows made no volume of */
 };
+
+/* a partition of a Linux type: Windows makes a volume of it, but does not show it */
+static const GUID hidden_interface = { 0x7f108a28, 0x9833, 0x4b3b,
+	{ 0xb7, 0x80, 0x2c, 0x6b, 0x5f, 0xa5, 0xc0, 0x62 } };
 
 /* the only secrets of this program: locked in memory, zeroed at the end whatever happens */
 static struct {
@@ -292,21 +298,20 @@ find_disks(struct volume *list, int nr)
 }
 
 static int
-find_volumes(struct volume *list)
+find_volumes_of(const GUID *interface_of, struct volume *list, int nr)
 {
 	struct volume	*v;
 	WCHAR		*names, *p;
 	ULONG		len = 0;
 	HANDLE		h;
-	int		nr = 0;
 
 	/* FindFirstVolumeW does not know the partitions of a Linux type */
-	if (CM_Get_Device_Interface_List_SizeW(&len, (GUID *)&volume_interface, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
-		return 0;
+	if (CM_Get_Device_Interface_List_SizeW(&len, (GUID *)interface_of, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
+		return nr;
 	names = calloc(len + 1, sizeof(WCHAR));
 	if (!names)
-		return 0;
-	if (CM_Get_Device_Interface_ListW((GUID *)&volume_interface, NULL, names, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
+		return nr;
+	if (CM_Get_Device_Interface_ListW((GUID *)interface_of, NULL, names, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
 		names[0] = 0;
 	for (p = names; *p && nr < MAX_VOLUMES; p += wcslen(p) + 1) {
 		v = &list[nr];
@@ -322,7 +327,15 @@ find_volumes(struct volume *list)
 			nr++;
 	}
 	free(names);
-	return find_disks(list, nr);
+	return nr;
+}
+
+static int
+find_volumes(struct volume *list)
+{
+	int	nr = find_volumes_of(&volume_interface, list, 0);
+
+	return find_disks(list, find_volumes_of(&hidden_interface, list, nr));
 }
 
 /* "X:", "X:\", or a path of the list */
@@ -634,7 +647,7 @@ look_inside(struct disk *d, struct luks_volume *l)
 }
 
 static BOOL
-privilege(void)
+privilege(const WCHAR *name)
 {
 	TOKEN_PRIVILEGES	p = { 1 };
 	HANDLE			token;
@@ -643,7 +656,7 @@ privilege(void)
 	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token))
 		return FALSE;
 	p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-	ok = LookupPrivilegeValueW(NULL, L"SeManageVolumePrivilege", &p.Privileges[0].Luid) &&
+	ok = LookupPrivilegeValueW(NULL, name, &p.Privileges[0].Luid) &&
 	     AdjustTokenPrivileges(token, FALSE, &p, 0, NULL, NULL) && !GetLastError();
 	CloseHandle(token);
 	return ok;
@@ -660,7 +673,7 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 	DWORD		error = 0, done;
 	int		i;
 
-	if (!privilege())
+	if (!privilege(L"SeManageVolumePrivilege"))
 		return say_error(text, GetLastError());
 	driver = CreateFileW(L"\\\\?\\GLOBALROOT\\Xfs", GENERIC_READ | GENERIC_WRITE,
 			     FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -797,6 +810,39 @@ unlock(struct volume *v)
 	}
 }
 
+/*
+ * The entry of "This PC". Windows lets only its own installer add keys there; an administrator can
+ * add one with the right to restore. Nothing that exists is changed. The new key belongs to the
+ * administrators, so that our uninstaller removes it as any other.
+ */
+static void
+add_pc_menu(void)
+{
+	SECURITY_ATTRIBUTES	sa = { sizeof(sa), NULL, FALSE };
+	const WCHAR		*text = T("LUKS volumes (XFS)...", "Volumes LUKS (XFS)...");
+	WCHAR			self[MAX_PATH], command[MAX_PATH + 3];
+	HKEY			key, sub;
+
+	if (!privilege(L"SeRestorePrivilege") || !GetModuleFileNameW(NULL, self, MAX_PATH) ||
+	    !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAG:BAD:P(A;CI;KA;;;BA)(A;CI;KA;;;SY)(A;CI;KR;;;BU)(A;CI;KR;;;AC)",
+			SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
+		return;
+	_snwprintf(command, MAX_PATH + 3, L"\"%ls\"", self);
+	if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, PC_MENU, 0, NULL, REG_OPTION_BACKUP_RESTORE,
+			     KEY_ALL_ACCESS | KEY_WOW64_64KEY, &sa, &key, NULL)) {
+		RegSetValueExW(key, NULL, 0, REG_SZ, (BYTE *)text, (DWORD)(wcslen(text) + 1) * 2);
+		RegSetValueExW(key, L"Icon", 0, REG_SZ, (BYTE *)self, (DWORD)(wcslen(self) + 1) * 2);
+		RegSetValueExW(key, L"HasLUAShield", 0, REG_SZ, (BYTE *)L"", 2);
+		if (!RegCreateKeyExW(key, L"command", 0, NULL, REG_OPTION_BACKUP_RESTORE,
+				     KEY_ALL_ACCESS | KEY_WOW64_64KEY, &sa, &sub, NULL)) {
+			RegSetValueExW(sub, NULL, 0, REG_SZ, (BYTE *)command, (DWORD)(wcslen(command) + 1) * 2);
+			RegCloseKey(sub);
+		}
+		RegCloseKey(key);
+	}
+	LocalFree(sa.lpSecurityDescriptor);
+}
+
 int WINAPI
 wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *line, int show)
 {
@@ -824,6 +870,7 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *line, int show)
 		else if (!_wcsicmp(argv[i], L"/list"))
 			script = only_list = TRUE;
 		else if (!_wcsicmp(argv[i], L"/menu")) {	/* installer */
+			add_pc_menu();
 			update_menu();
 			return 0;
 		} else

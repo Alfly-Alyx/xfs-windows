@@ -28,7 +28,8 @@ $k = 'HKLM:\Software\Classes\Drive\shell\XFSUnlock'; $pc = 'HKLM:\Software\Class
 "  BitLocker : $(Get-ChildItem HKLM:\Software\Classes\Drive\shell | % { "$($_.PSChildName) <$($_.GetValue('AppliesTo'))>" })"
 $l = "$(Attach LEXT)"; $was = (Get-ItemProperty $k).AppliesTo
 foreach ($p in "${l}:\", 'C:\') { $i = $shell.NameSpace(17).ParseName($p); "  $p systeme [$($i.ExtendedProperty('System.Volume.FileSystem'))] BitLocker [$($i.ExtendedProperty('System.Volume.BitLockerProtection'))] chemin [$($i.ExtendedProperty('System.ItemPathDisplay'))] nom [$($i.ExtendedProperty('System.ItemNameDisplay'))] taille [$($i.ExtendedProperty('System.Capacity'))]" }
-foreach ($q in 'System.Volume.FileSystem:=[]', 'System.Volume.FileSystem:=""', 'NOT System.Volume.FileSystem:[]', 'System.Volume.FileSystem:=System.StructuredQueryType.Null', 'NOT System.Volume.FileSystem:="NTFS"', 'System.Volume.FileSystem:<>"NTFS"', 'System.Volume.FileSystem:="NTFS"', 'System.Volume.FileSystem:NTFS', 'System.Capacity:=0', 'System.Capacity:=System.StructuredQueryType.Null', 'NOT System.Capacity:>0', "System.ItemPathDisplay:=`"${l}:\`"", "System.ItemPathDisplay:=`"${l}:`"", "System.ItemPathDisplay:~`"${l}:`"") {
+$b = 'System.Volume.BitLockerProtection'
+foreach ($q in "${b}:=7", "${b}:7", "${b}:>=7", "${b}:=$b#Unknown", "NOT (${b}:=$b#On OR ${b}:=$b#Off OR ${b}:=$b#Encrypting OR ${b}:=$b#Decrypting OR ${b}:=$b#Suspended OR ${b}:=$b#Locked)", "${b}:=$b#Off", 'System.Volume.BitLockerCanChangePin:=System.StructuredQueryType.Boolean#False') {
   Set-ItemProperty $k AppliesTo $q; "  <$q> : $l [$(Verbs $l)], C [$(Verbs C)]" }
 Set-ItemProperty $k AppliesTo $was; Disk LEXT detach
 
@@ -70,7 +71,7 @@ $l = "$(Attach LEXT)"; $sum = Sum LEXT; Check 'ext4 dedans' (Luks "/stdin ${l}:"
 Check 'disque NTFS' (Luks '/stdin C:') '2 *'
 
 Title 'disque entier, sans partition'
-$l = "$(Attach LENTIER)"; $sum = Sum LENTIER; "  lettre [$l], partitions $(@(Get-Partition -DiskNumber (Number LENTIER) -EA 0).Count), style $((Get-Disk (Number LENTIER)).PartitionStyle)"; $list = Luks '/list'; "  $list"; Check 'dans la liste' $list '*locked*'
+$l = "$(Attach LENTIER)"; $sum = Sum LENTIER; "  lettre [$l], partitions $(@(Get-Partition -DiskNumber (Number LENTIER) -EA 0).Count), style $((Get-Disk (Number LENTIER)).PartitionStyle)"; $list = Luks '/list'; "  $list"; Check 'dans la liste' $list '*| disk |*'
 Check 'rien n''est ecrit' ((Sum LENTIER) -eq $sum) True; Disk LENTIER detach
 
 Title 'fenetres'

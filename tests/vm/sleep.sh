@@ -49,12 +49,13 @@ fi
 mon() { echo "$*" | socat - "unix-connect:$W/mon"; }
 start()		# the same machine each time: Windows goes on from its hibernation file
 {
+	started=$((started + 1))
 	qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 3G "${fw[@]}" \
 		-global PIIX4_PM.disable_s3=0 -global PIIX4_PM.disable_s4=0 \
 		-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 		-drive if=none,id=d0,format=raw,file="$W/luks.raw",cache=unsafe -device ide-hd,bus=ahci.0,drive=d0,serial=CHIFFRE \
 		-nic none -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
-		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$((++started)).log" &
+		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$started.log" &
 	Q=$!
 }
 started=0; : >"$out/serie.log"; start

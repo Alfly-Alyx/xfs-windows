@@ -133,6 +133,7 @@ luks_claim(PDEVICE_OBJECT device, const UCHAR *first)
 	if (found)
 		RemoveEntryList(&found->link);
 	ExReleaseFastMutex(&global.unlocked_lock);
+	trace("LUKS on", (ULONG)(ULONG_PTR)device);
 	trace(found ? "key taken by a mount" : "LUKS volume, no key", 0);
 	if (found) {
 		ObDereferenceObject(found->device);
@@ -221,6 +222,7 @@ accept_key(const XFSWIN_UNLOCK *u, PFILE_OBJECT owner, KPROCESSOR_MODE mode)
 		status = luks_open_keys(&c->keys, &cipher);
 		RtlSecureZeroMemory(&cipher, sizeof(cipher));
 	}
+	trace("key for", (ULONG)(ULONG_PTR)c->device);
 	trace("key", status);
 	if (!NT_SUCCESS(status)) {
 		luks_free(c);
