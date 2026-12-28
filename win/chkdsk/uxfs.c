@@ -286,6 +286,14 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 		      "Ce volume n'a pas ete formate pour BitLocker, qui en garde des parties : il est en lecture seule. Copiez ses fichiers, puis formatez-le a nouveau."));
 		return ERROR_WRITE_PROTECT;
 	}
+	/* and it must not be dismounted: that would lock it */
+	if (fix && !DeviceIoControl(h, FSCTL_XFSWIN_CAN_REPAIR, NULL, 0, NULL, 0, &i, NULL) &&
+	    GetLastError() == ERROR_FILE_ENCRYPTED) {
+		CloseHandle(h);
+		say(T("This is a LUKS volume: XFS for Windows only reads it, so it can't be repaired here. Without /f, chkdsk checks it.",
+		      "C'est un volume LUKS : XFS for Windows ne fait que le lire, il ne peut donc pas etre repare ici. Sans /f, chkdsk le verifie."));
+		return ERROR_WRITE_PROTECT;
+	}
 	FlushFileBuffers(h);
 	damaged = is_damaged(h);
 	locked = control(h, FSCTL_LOCK_VOLUME, NULL, 0);

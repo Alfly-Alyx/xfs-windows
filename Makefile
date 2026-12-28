@@ -113,6 +113,12 @@ LUKS_CC := $(CC) -std=gnu11 -O3 -Wall -static -s -D_WIN32_WINNT=0x0A00
 $(B)/luks_test.exe: tests/luks_test.c $(LUKS_SRC) $(wildcard luks/*.h)
 	@mkdir -p $(@D)
 	$(LUKS_CC) -o $@ $(filter %.c,$^) -lbcrypt
+$(B)/xfsunlock.exe: win/luks/xfsunlock.c $(LUKS_SRC) win/luks/xfsunlock.rc $(wildcard luks/*.h win/luks/*.h) \
+		win/luks/xfsunlock.manifest core/other_system.h driver/xfsfsd_ioctl.h setup/xfs.ico
+	@mkdir -p $(@D)
+	$(CROSS)windres win/luks/xfsunlock.rc -o $(B)/xfsunlock.res.o
+	$(LUKS_CC) -municode -mwindows -o $@ $(filter %.c,$^) $(B)/xfsunlock.res.o \
+		-lbcrypt -lcredui -lcomctl32 -lshell32 -lole32 -ladvapi32
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description of a volume by Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c
@@ -183,7 +189,7 @@ $(B)/signed/xfsfsd.sys: $(B)/xfsfsd.sys setup/sign.sh
 	@mkdir -p $(@D)
 	bash setup/sign.sh $< $@
 setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/xfsfsd.sys $(B)/xfsdefrag.exe \
-		$(B)/uxfs.dll $(B)/xfs_check.exe
+		$(B)/uxfs.dll $(B)/xfs_check.exe $(B)/xfsunlock.exe
 	$(CROSS)strip -o $(B)/signed/xfs_check.exe $(B)/xfs_check.exe
 	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
 	makensis -V2 setup/xfs-windows.nsi

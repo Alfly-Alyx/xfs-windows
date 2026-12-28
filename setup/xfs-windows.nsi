@@ -14,6 +14,9 @@ Unicode true
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define FORMAT    "Software\VolFormat\FileSystems"
 !define CHECK     "Software\VolFormat\Checkers"
+!define DRIVEMENU "Software\Classes\Drive\shell"
+; "This PC"
+!define PCMENU    "Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell"
 !define EVENTS    "System\CurrentControlSet\Services\EventLog\Application\XFS for Windows"
 !define DRIVEREVENTS "System\CurrentControlSet\Services\EventLog\System\xfsfsd"
 
@@ -56,6 +59,12 @@ LangString SEARCH ${LANG_ENGLISH} "Looking for VolFormat..."
 LangString SEARCH ${LANG_FRENCH} "Recherche de VolFormat..."
 LangString NOVF ${LANG_ENGLISH} "VolFormat is not installed (code $0): XFS is not added to it."
 LangString NOVF ${LANG_FRENCH} "VolFormat n'est pas installé (code $0) : XFS n'y est pas ajouté."
+LangString UNLOCK ${LANG_ENGLISH} "Unlock with XFS"
+LangString UNLOCK ${LANG_FRENCH} "Déverrouiller avec XFS"
+LangString LOCK ${LANG_ENGLISH} "Lock with XFS"
+LangString LOCK ${LANG_FRENCH} "Verrouiller avec XFS"
+LangString LUKS ${LANG_ENGLISH} "LUKS volumes (XFS)..."
+LangString LUKS ${LANG_FRENCH} "Volumes LUKS (XFS)..."
 LangString NOVFBOX ${LANG_ENGLISH} "XFS for Windows is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
 LangString NOVFBOX ${LANG_FRENCH} "XFS for Windows est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
 
@@ -154,6 +163,7 @@ Section
     File "..\build\xfsdefrag.exe"
     File "..\build\uxfs.dll"
     File "..\build\signed\xfs_check.exe"
+    File "..\build\xfsunlock.exe"
     File /oname=COPYING.txt "..\third_party\xfsprogs\LICENSES\GPL-2.0"
     File /oname=LICENSE-VolFormat.txt "..\third_party\volformat\LICENSE"
     File /oname=LICENSE-inih.txt "..\third_party\inih\LICENSE.txt"
@@ -225,6 +235,20 @@ Section
         ${If} $0 <> 0
             DetailPrint "$(NOTASK)"
         ${EndIf}
+        ; LUKS volumes: Windows sees no filesystem in them. "Lock" is hidden until one is unlocked
+        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "" "$(UNLOCK)"
+        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "Icon" "$INSTDIR\xfsunlock.exe"
+        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "HasLUAShield" ""
+        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock" "AppliesTo" "System.Volume.FileSystem:=[]"
+        WriteRegStr HKLM "${DRIVEMENU}\XFSUnlock\command" "" '"$INSTDIR\xfsunlock.exe" "%1"'
+        WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "" "$(LOCK)"
+        WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "Icon" "$INSTDIR\xfsunlock.exe"
+        WriteRegStr HKLM "${DRIVEMENU}\XFSLock" "HasLUAShield" ""
+        WriteRegStr HKLM "${DRIVEMENU}\XFSLock\command" "" '"$INSTDIR\xfsunlock.exe" /lock "%1"'
+        WriteRegStr HKLM "${PCMENU}\XFSUnlock" "" "$(LUKS)"
+        WriteRegStr HKLM "${PCMENU}\XFSUnlock" "Icon" "$INSTDIR\xfsunlock.exe"
+        WriteRegStr HKLM "${PCMENU}\XFSUnlock" "HasLUAShield" ""
+        WriteRegStr HKLM "${PCMENU}\XFSUnlock\command" "" '"$INSTDIR\xfsunlock.exe"'
         nsExec::ExecToLog '"$SYSDIR\sc.exe" start xfsfsd'
         Pop $0
         ${If} $0 <> 0
@@ -232,6 +256,7 @@ Section
             DetailPrint "$(NOSTART)"
             MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOSTARTBOX)" /SD IDOK
         ${EndIf}
+        ExecWait '"$INSTDIR\xfsunlock.exe" /menu'
     ${EndIf}
 
     ; XFS for Windows stays installed if VolFormat can't be, for example offline, but
@@ -283,6 +308,9 @@ Section "Uninstall"
         !insertmacro Remove "$WINDIR\System32\uxfs.dll" "$WINDIR\System32"
         ${EnableX64FSRedirection}
     ${EndIf}
+    DeleteRegKey HKLM "${DRIVEMENU}\XFSUnlock"
+    DeleteRegKey HKLM "${DRIVEMENU}\XFSLock"
+    DeleteRegKey HKLM "${PCMENU}\XFSUnlock"
     DeleteRegKey HKLM "${EVENTS}"
     DeleteRegKey HKLM "${DRIVEREVENTS}"
     DeleteRegKey HKLM "${FORMAT}\XFS"
@@ -297,6 +325,7 @@ Section "Uninstall"
     Delete "$INSTDIR\xfsdefrag.exe"
     Delete "$INSTDIR\uxfs.dll"
     Delete "$INSTDIR\xfs_check.exe"
+    Delete "$INSTDIR\xfsunlock.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
     Delete "$INSTDIR\LICENSE-inih.txt"
