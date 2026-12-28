@@ -15,11 +15,22 @@ $shell = New-Object -ComObject Shell.Application
 function Verbs($l) { $i = $(if ($l) { $shell.NameSpace(17).ParseName("${l}:\") } else { $shell.NameSpace(17).Self }); "$(@($i.Verbs() | % { $_.Name -replace '&' } | ? { $_ -match 'XFS' }) -join ' + ')" }
 function Remembered { @((Get-Item HKLM:\SYSTEM\MountedDevices).Property | ? { $_ -like '\DosDevices\*' } | % { $_.Substring(12) } | sort) -join ' ' }
 function Attach($name) { Disk $name attach; Start-Sleep 3; (Get-Partition -DiskNumber (Number $name) -EA 0 | ? DriveLetter | select -First 1).DriveLetter }
-function Guid($name) { "$((Get-Partition -DiskNumber (Number $name) -EA 0 | ? Type -ne Reserved | select -First 1).AccessPaths | ? { $_ -match 'Volume\{' })" }
+# the path of the only volume without a letter, from the list
+function Guid { ((Luks '/list') -split "`n" | ? { $_ -match ' \|  \| locked' } | select -First 1) -replace '^(0 )+' -replace ' \|.*' }
 function Tried($a) { try { & $a; 'accepte' } catch { "refuse {0:x8}" -f $_.Exception.InnerException.HResult } }
 
 Title 'menus'
 "  C: [$(Verbs C)]"; Check 'aucune entree sur un disque NTFS' (Verbs C) ''; Check 'une entree sur Ce PC' (Verbs) '*(XFS)*'
+
+Title 'menus : essais'
+$k = 'HKLM:\Software\Classes\Drive\shell\XFSUnlock'; $pc = 'HKLM:\Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell'
+"  Ce PC : cles [$((Get-ChildItem -LiteralPath $pc -EA 0).PSChildName -join ' ')], commandes [$(@($shell.NameSpace(17).Self.Verbs() | % { $_.Name }) -join ' | ')]"
+"  BitLocker : $(Get-ChildItem HKLM:\Software\Classes\Drive\shell | % { "$($_.PSChildName) <$($_.GetValue('AppliesTo'))>" })"
+$l = "$(Attach LEXT)"; $was = (Get-ItemProperty $k).AppliesTo
+foreach ($p in "${l}:\", 'C:\') { $i = $shell.NameSpace(17).ParseName($p); "  $p systeme [$($i.ExtendedProperty('System.Volume.FileSystem'))] BitLocker [$($i.ExtendedProperty('System.Volume.BitLockerProtection'))] chemin [$($i.ExtendedProperty('System.ItemPathDisplay'))] nom [$($i.ExtendedProperty('System.ItemNameDisplay'))] taille [$($i.ExtendedProperty('System.Capacity'))]" }
+foreach ($q in 'System.Volume.FileSystem:=[]', 'System.Volume.FileSystem:=""', 'NOT System.Volume.FileSystem:[]', 'System.Volume.FileSystem:=System.StructuredQueryType.Null', 'NOT System.Volume.FileSystem:="NTFS"', 'System.Volume.FileSystem:<>"NTFS"', 'System.Volume.FileSystem:="NTFS"', 'System.Volume.FileSystem:NTFS', 'System.Capacity:=0', 'System.Capacity:=System.StructuredQueryType.Null', 'NOT System.Capacity:>0', "System.ItemPathDisplay:=`"${l}:\`"", "System.ItemPathDisplay:=`"${l}:`"", "System.ItemPathDisplay:~`"${l}:`"") {
+  Set-ItemProperty $k AppliesTo $q; "  <$q> : $l [$(Verbs $l)], C [$(Verbs C)]" }
+Set-ItemProperty $k AppliesTo $was; Disk LEXT detach
 
 Title 'LUKS2, Argon2id 1 Gio, secteurs de 4096'
 $l = "$(Attach LARGON)"; "  lettre [$l]"; $sum = Sum LARGON; Check 'verrouille : pas de systeme de fichiers' (Fs $l) ''
@@ -29,7 +40,7 @@ Check 'mot de passe faux' (Luks "/stdin ${l}:" "$pwd\faux.key") '3 *'; Check 'to
 $t = Get-Date; Check 'deverrouille' (Luks "/stdin ${l}:") "0 *$l`:"; "  en $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 Check 'monte' (Fs $l) XFS; "  $(Luks '/list')"; Check 'entree Verrouiller' (Verbs $l) 'Lock with XFS'
 Check 'fichiers differents' (Wrong LARGON $l) '0 sur 152'; Check 'lecture seule' "$(fsutil fsinfo volumeinfo "${l}:")" '*Is ReadOnly*'
-Check 'programme lu en memoire' ([Reflection.Assembly] -and (Get-Content "${l}:\lien" -Encoding Byte -TotalCount 4).Count) 4
+Check 'lien symbolique lu' ([IO.File]::ReadAllBytes("${l}:\lien").Length -eq [IO.File]::ReadAllBytes("${l}:\dossier\f1").Length) True
 Check 'ecriture' (Tried { [IO.File]::WriteAllText("${l}:\essai", 'x') }) 'refuse 80070013'
 Check 'suppression' (Tried { [IO.File]::Delete("${l}:\programme") }) 'refuse 80070013'
 Check 'chkdsk, sans reparer' (Uxfs $uxfs "${l}:") '*ChkdskEx 1 etat 0 *'; Check 'chkdsk /f refuse' (Uxfs $uxfs "${l}:" f) '*LUKS volume*ChkdskEx 0 *'
@@ -43,7 +54,7 @@ Check 'deverrouille' (Luks "/stdin ${l}:") '0 *'; Disk LARGON detach; Start-Slee
 Check 'rien n''est ecrit' ((Sum LARGON) -eq $sum) True; Disk LARGON detach
 
 Title 'LUKS1, partition Linux sans lettre'
-$known = Remembered; $l = "$(Attach LUN)"; $sum = Sum LUN; Check 'pas de lettre' "[$l]" '[[]]'; $g = Guid LUN; "  $g"; $list = Luks '/list'; "  $list"; Check 'dans la liste' $list '*locked*'
+$known = Remembered; $l = "$(Attach LUN)"; $sum = Sum LUN; Check 'pas de lettre' "[$l]" '[[]]'; $g = Guid; "  $g"; $list = Luks '/list'; "  $list"; Check 'dans la liste' $list '*locked*'
 $r = Luks "/stdin $g"; Check 'deverrouille' $r '0 *:'; $l = "$r"[-2]; Check 'monte' (Fs $l) XFS; Check 'fichiers differents' (Wrong LUN $l) '0 sur 152'
 Check 'lettre pas gardee par Windows' ((Remembered) -eq $known) True; "  lettres : $(Remembered)"
 Disk LUN detach; Start-Sleep 2; $l = "$(Attach LUN)"; Check 'rebranche : pas de lettre' "[$l]" '[[]]'

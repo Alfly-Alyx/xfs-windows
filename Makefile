@@ -118,7 +118,7 @@ $(B)/xfsunlock.exe: win/luks/xfsunlock.c $(LUKS_SRC) win/luks/xfsunlock.rc $(wil
 	@mkdir -p $(@D)
 	$(CROSS)windres win/luks/xfsunlock.rc -o $(B)/xfsunlock.res.o
 	$(LUKS_CC) -municode -mwindows -o $@ $(filter %.c,$^) $(B)/xfsunlock.res.o \
-		-lbcrypt -lcredui -lcomctl32 -lshell32 -lole32 -ladvapi32
+		-lbcrypt -lcredui -lcomctl32 -lshell32 -lole32 -ladvapi32 -lcfgmgr32
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description of a volume by Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c

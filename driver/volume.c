@@ -384,6 +384,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 		length.Length.QuadPart = min(length.Length.QuadPart, (LONGLONG)luks_length(crypt));
 		status = luks_read(crypt, target, geometry.BytesPerSector, super,
 				   geometry.BytesPerSector, 0);
+		trace("mount of an unlocked volume", status);
 	}
 	if (NT_SUCCESS(status) && (RtlCompareMemory(super, "XFSB", 4) != 4 ||
 	    is_replaced(target, crypt, geometry.BytesPerSector, length.Length.QuadPart, FALSE)))

@@ -11,7 +11,7 @@ apt-get update >/dev/null
 apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
-make -j"$(nproc)" driver setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+make -j"$(nproc)" TRACE=1 driver setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 cp build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"; mv "$W/t/veille.ps1" "$W/t/go.ps1"
 
 # --- the disk; its key is known: volume.key
@@ -54,10 +54,10 @@ start()		# the same machine each time: Windows goes on from its hibernation file
 		-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 		-drive if=none,id=d0,format=raw,file="$W/luks.raw",cache=unsafe -device ide-hd,bus=ahci.0,drive=d0,serial=CHIFFRE \
 		-nic none -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
-		-monitor "unix:$W/mon,server,nowait" -rtc base=utc &
+		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$((++started)).log" &
 	Q=$!
 }
-: >"$out/serie.log"; start
+started=0; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
 seen=0 slept=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
@@ -73,7 +73,8 @@ while [ $((SECONDS - begin)) -lt 2400 ]; do
 	n=$(grep -c 'HOTE memoire' "$out/serie.log")
 	if [ "$n" -gt $seen ]; then
 		seen=$n; what=$(grep 'HOTE memoire' "$out/serie.log" | tail -1 | sed 's/.*memoire //;s/\r//')
-		rm -f "$W/ram"; mon "pmemsave 0 0xc0000000 $W/ram" >/dev/null; sleep 2; mon "info status" >/dev/null
+		rm -f "$W/ram"; mon "pmemsave 0 0xc0000000 \"$W/ram\"" >/dev/null
+		for i in {1..20}; do sleep 1; [ "$(stat -c %s "$W/ram" 2>/dev/null)" != 3221225472 ] || break; done
 		python3 -I - "$W/ram" "$W/volume.key" "$what" <<-'P' || fail=1
 		import mmap, sys
 		key = open(sys.argv[2], "rb").read()
@@ -98,6 +99,7 @@ if kill -0 $Q 2>/dev/null; then
 	mon "screendump $W/s.ppm" >/dev/null; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit >/dev/null; sleep 3; kill -9 $Q 2>/dev/null
 fi
 kill $T
+for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tail -c 5000 "$out/trace$i.log"; echo; done
 echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }
 grep -q " FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }

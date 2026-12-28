@@ -21,6 +21,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <cfgmgr32.h>
 #include <wincred.h>
 #include "../../driver/xfsfsd_ioctl.h"
 #include "../../core/other_system.h"
@@ -33,7 +34,12 @@
 HRESULT WINAPI WerSetFlags(DWORD flags);
 #define WER_FAULT_REPORTING_FLAG_NOHEAP	1
 /* mountmgr.h, for drivers */
+#define IOCTL_MOUNTMGR_CREATE_POINT		CTL_CODE(0x6d, 0, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_MOUNTMGR_DELETE_POINTS_DBONLY	CTL_CODE(0x6d, 3, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_MOUNTDEV_QUERY_DEVICE_NAME	CTL_CODE(0x4d, 2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+struct create_point {
+	USHORT	link, link_len, device, device_len;
+};
 struct mount_point {
 	ULONG	link;
 	USHORT	link_len;
@@ -42,6 +48,8 @@ struct mount_point {
 	ULONG	device;
 	USHORT	device_len;
 };
+static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
+	{ 0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b } };
 
 #define TITLE	L"XFS for Windows"
 #define T(en, fr)	(french ? L##fr : L##en)
@@ -51,7 +59,8 @@ struct mount_point {
 enum { DONE, CANCELLED, NOT_LUKS, WRONG, NOT_XFS, UNSUPPORTED, IN_USE, FAILED };
 
 struct volume {
-	WCHAR	path[64];		/* \\?\Volume{...}, without a final backslash */
+	WCHAR	path[300];		/* "\\?\STORAGE#Volume#..." or "\\.\X:" */
+	WCHAR	device[100];		/* "\Device\HarddiskVolume4" */
 	WCHAR	letter[4];		/* "X:", or empty */
 	WCHAR	name[200];
 	BOOL	unlocked, whole;	/* whole: a disk that Windows made no volume of */
@@ -232,21 +241,23 @@ is_luks(struct volume *v, HANDLE h)
 	return yes;
 }
 
+/* Its name for the kernel, and its letter. Windows gives no other name to a partition of Linux. */
 static void
-find_letter(struct volume *v)
+find_letter(struct volume *v, HANDLE h)
 {
-	WCHAR	root[80], names[512], *p;
-	DWORD	len;
+	struct { USHORT len; WCHAR name[200]; } n;
+	WCHAR	drive[3] = L"A:", name[300];
 
-	v->letter[0] = 0;
-	_snwprintf(root, 80, L"%ls\\", v->path);
-	if (GetVolumePathNamesForVolumeNameW(root, names, 512, &len))
-		for (p = names; *p; p += wcslen(p) + 1)
-			if (wcslen(p) == 3 && p[1] == L':') {
-				wcsncpy(v->letter, p, 2);
-				v->letter[2] = 0;
-				return;
-			}
+	v->letter[0] = v->device[0] = 0;
+	memset(&n, 0, sizeof(n));
+	if (!control(h, IOCTL_MOUNTDEV_QUERY_DEVICE_NAME, &n, sizeof(n) - 2) || n.len / 2 >= 100)
+		return;
+	wcscpy(v->device, n.name);
+	for (; drive[0] <= L'Z'; drive[0]++)
+		if (QueryDosDeviceW(drive, name, 300) && !_wcsicmp(name, v->device)) {
+			wcscpy(v->letter, drive);
+			return;
+		}
 }
 
 /* LUKS disks without partitions, that Windows makes no volume of. */
@@ -263,7 +274,7 @@ find_disks(struct volume *list, int nr)
 		v = &list[nr];
 		memset(v, 0, sizeof(*v));
 		v->whole = TRUE;
-		_snwprintf(v->path, 64, L"\\\\.\\PhysicalDrive%d", i);
+		_snwprintf(v->path, 300, L"\\\\.\\PhysicalDrive%d", i);
 		h = open_volume(v, GENERIC_READ);
 		if (h == INVALID_HANDLE_VALUE)
 			continue;
@@ -284,48 +295,54 @@ static int
 find_volumes(struct volume *list)
 {
 	struct volume	*v;
-	HANDLE		find, h;
-	WCHAR		name[64];
+	WCHAR		*names, *p;
+	ULONG		len = 0;
+	HANDLE		h;
 	int		nr = 0;
 
-	find = FindFirstVolumeW(name, 64);
-	if (find == INVALID_HANDLE_VALUE)
+	/* FindFirstVolumeW does not know the partitions of a Linux type */
+	if (CM_Get_Device_Interface_List_SizeW(&len, (GUID *)&volume_interface, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
 		return 0;
-	do {
+	names = calloc(len + 1, sizeof(WCHAR));
+	if (!names)
+		return 0;
+	if (CM_Get_Device_Interface_ListW((GUID *)&volume_interface, NULL, names, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
+		names[0] = 0;
+	for (p = names; *p && nr < MAX_VOLUMES; p += wcslen(p) + 1) {
 		v = &list[nr];
 		memset(v, 0, sizeof(*v));
-		wcsncpy(v->path, name, 63);
-		if (v->path[0] && v->path[wcslen(v->path) - 1] == L'\\')
-			v->path[wcslen(v->path) - 1] = 0;
+		if (wcslen(p) >= 300)
+			continue;
+		wcscpy(v->path, p);
 		h = open_volume(v, GENERIC_READ);
 		if (h == INVALID_HANDLE_VALUE)
 			continue;
-		find_letter(v);
+		find_letter(v, h);
 		if (is_luks(v, h))
 			nr++;
-	} while (nr < MAX_VOLUMES && FindNextVolumeW(find, name, 64));
-	FindVolumeClose(find);
+	}
+	free(names);
 	return find_disks(list, nr);
 }
 
-/* "X:", "X:\" or "\\?\Volume{...}\" */
+/* "X:", "X:\", or a path of the list */
 static BOOL
 volume_of(const WCHAR *arg, struct volume *v)
 {
-	WCHAR	root[80], name[64];
+	HANDLE	h;
 
 	memset(v, 0, sizeof(*v));
 	if (iswalpha(arg[0]) && arg[1] == L':')
-		_snwprintf(root, 80, L"%lc:\\", towupper(arg[0]));
-	else if (!wcsncmp(arg, L"\\\\?\\Volume{", 11) && wcslen(arg) < 60)
-		_snwprintf(root, 80, L"%ls%ls", arg, arg[wcslen(arg) - 1] == L'\\' ? L"" : L"\\");
+		_snwprintf(v->path, 300, L"\\\\.\\%lc:", towupper(arg[0]));
+	else if (!wcsncmp(arg, L"\\\\?\\", 4) && wcslen(arg) < 300)
+		wcscpy(v->path, arg);
 	else
 		return FALSE;
-	if (!GetVolumeNameForVolumeMountPointW(root, name, 64) || !name[0])
+	h = open_volume(v, GENERIC_READ);
+	if (h == INVALID_HANDLE_VALUE)
 		return FALSE;
-	name[wcslen(name) - 1] = 0;
-	wcscpy(v->path, name);
-	find_letter(v);
+	find_letter(v, h);
+	CloseHandle(h);
 	wcscpy(v->name, v->letter);
 	return TRUE;
 }
@@ -368,7 +385,7 @@ update_menu(void)
 	WCHAR		l;
 
 	for (l = L'A'; l <= L'Z'; l++) {
-		_snwprintf(v.path, 64, L"\\\\.\\%lc:", l);
+		_snwprintf(v.path, 300, L"\\\\.\\%lc:", l);
 		if (!(GetLogicalDrives() & 1u << (l - L'A')))
 			continue;
 		h = open_volume(&v, GENERIC_READ);
@@ -401,34 +418,41 @@ update_menu(void)
 static void
 give_letter(struct volume *v)
 {
-	struct { struct mount_point p; WCHAR name[16]; } in;
+	struct { struct create_point p; WCHAR link[14], device[100]; } add;
+	struct { struct mount_point p; WCHAR link[16]; } forget_it;
 	BYTE	out[4096];
-	WCHAR	root[4], volume[80];
 	DWORD	used = GetLogicalDrives(), done;
 	HANDLE	h;
 	int	i;
 
-	_snwprintf(volume, 80, L"%ls\\", v->path);
+	if (!v->device[0])
+		return;
+	h = CreateFileW(L"\\\\.\\MountPointManager", GENERIC_READ | GENERIC_WRITE,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
 	for (i = 3; i < 26; i++) {
 		if (used & 1u << i)
 			continue;
-		_snwprintf(root, 4, L"%lc:\\", L'A' + i);
-		if (SetVolumeMountPointW(root, volume))
-			break;
+		memset(&add, 0, sizeof(add));
+		add.p.link = offsetof(__typeof__(add), link);
+		add.p.link_len = sizeof(add.link);
+		wcsncpy(add.link, L"\\DosDevices\\X:", 14);
+		add.link[12] = L'A' + i;
+		add.p.device = offsetof(__typeof__(add), device);
+		add.p.device_len = (USHORT)(wcslen(v->device) * sizeof(WCHAR));
+		wcscpy(add.device, v->device);
+		if (!DeviceIoControl(h, IOCTL_MOUNTMGR_CREATE_POINT, &add, sizeof(add), NULL, 0, &done, NULL))
+			continue;
+		_snwprintf(v->letter, 4, L"%lc:", L'A' + i);
+		memset(&forget_it, 0, sizeof(forget_it));
+		forget_it.p.link = offsetof(__typeof__(forget_it), link);
+		forget_it.p.link_len = sizeof(add.link);
+		memcpy(forget_it.link, add.link, sizeof(add.link));
+		DeviceIoControl(h, IOCTL_MOUNTMGR_DELETE_POINTS_DBONLY, &forget_it, sizeof(forget_it), out, sizeof(out), &done, NULL);
+		break;
 	}
-	if (i == 26)
-		return;
-	_snwprintf(v->letter, 4, L"%lc:", L'A' + i);
-	memset(&in, 0, sizeof(in));
-	in.p.link = offsetof(__typeof__(in), name);
-	in.p.link_len = 14 * sizeof(WCHAR);
-	_snwprintf(in.name, 16, L"\\DosDevices\\%lc:", L'A' + i);
-	h = CreateFileW(L"\\\\.\\MountPointManager", GENERIC_READ | GENERIC_WRITE,
-			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-	if (h != INVALID_HANDLE_VALUE) {
-		DeviceIoControl(h, IOCTL_MOUNTMGR_DELETE_POINTS_DBONLY, &in, sizeof(in), out, sizeof(out), &done, NULL);
-		CloseHandle(h);
-	}
+	CloseHandle(h);
 }
 
 /* Given by give_letter(): Windows does not remember it. */
@@ -630,7 +654,7 @@ static int
 give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 {
 	const WCHAR	*text = T("The volume could not be unlocked.", "Le volume n'a pas pu être déverrouillé.");
-	WCHAR		root[80], fs[32] = L"";
+	WCHAR		root[304], fs[32] = L"";
 	XFSWIN_UNLOCK	*k = &secret.key;
 	HANDLE		driver, h;
 	DWORD		error = 0, done;
@@ -661,7 +685,7 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 	SecureZeroMemory(&secret, sizeof(secret));
 	leave_disk(d);
 	if (!error && dismount(v, TRUE, &error)) {
-		_snwprintf(root, 80, L"%ls\\", v->path);
+		_snwprintf(root, 304, L"%ls\\", v->path);
 		for (i = 0; i < 20; i++) {
 			h = CreateFileW(root, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
 					OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
@@ -691,7 +715,7 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 	update_menu();
 	if (script)
 		return say(DONE, v->letter);
-	_snwprintf(root, 80, L"%ls\\", v->letter);
+	_snwprintf(root, 304, L"%ls\\", v->letter);
 	if (v->letter[0])
 		ShellExecuteW(NULL, L"open", L"explorer.exe", root, NULL, SW_SHOWNORMAL);
 	return DONE;
