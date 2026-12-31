@@ -151,6 +151,13 @@ printf 'mv un passage/a\nlink deux passage/b\nmv deux vrai/bas/c\nmv vrai/a pass
 fsd ecrire ops trace 512; mount -o loop v.img mnt
 [ $code = 0 ] && [ "$(cat mnt/vrai/d mnt/vrai/b mnt/vrai/sous/c 2>/dev/null | tr '\n' ' ')" = "un deux deux " ] && [ ! -e mnt/un ] && [ ! -e mnt/deux ] && ok "renommer et lier a travers un lien" || { ko "renommer et lier a travers un lien (code $code)"; ls -R mnt/vrai | head; grep -av '^[HF] ' win.log | head -5; }
 umount mnt
+# a directory never goes below itself: its files would be lost
+cp sain.img v.img; mount -o loop v.img mnt; mkdir -p mnt/Haut/sous/bas mnt/x/y mnt/z/t; for i in Haut Haut/sous/bas x x/y z z/t; do echo $i >mnt/$i/f; done; ln -s Haut/sous mnt/passage; ln -s . mnt/Haut/ici; umount mnt
+printf '%s\n' "refuse mv Haut Haut/n" "refuse mv Haut Haut/sous/n" "refuse mv Haut Haut/sous/bas/n" "refuse mv Haut HAUT/SOUS/n" "refuse mv haut Haut/sous/bas/n" "refuse mv Haut passage/n" "refuse mv Haut passage/bas/n" \
+	"refuse mv Haut Haut/ici/n" "refuse mv x x/y" commit "cross x z" commit "mv Haut/sous/bas Haut/n" "mv Haut z/dedans" "refuse mv z z/dedans/sous/n" commit remount "refuse mv z z/dedans/sous/n" commit >ops
+fsd ecrire ops trace 512; mount -o loop v.img mnt
+[ $code = 0 ] && [ "$(find mnt -name f | sort | tr '\n' ' ')" = "mnt/z/croise/f mnt/z/croise/y/f mnt/z/dedans/f mnt/z/dedans/n/f mnt/z/f mnt/z/t/f " ] && ok "un dossier dans lui-meme : refuse, fichiers gardes" || { ko "un dossier dans lui-meme (code $code)"; find mnt -name f; grep -av '^[HF] ' win.log | head; }
+umount mnt
 # memory: the same during the first 35 times and the last 25 times the same work; check_clean() counts it after each dismount
 python3 - >ops <<-'E2'
 	import random

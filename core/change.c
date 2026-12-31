@@ -258,6 +258,43 @@ out:
 	return error;
 }
 
+/*
+ * Is the directory dp inside ip, or ip itself? The move would cut both from the root: Linux
+ * checks this before xfs_rename(). From parent to parent, whatever the paths say.
+ */
+static int
+check_not_below(
+	struct xfs_inode	*dp,
+	struct xfs_inode	*ip)
+{
+	struct xfs_mount	*mp = dp->i_mount;
+	struct xfs_name		dotdot = NAME("..", 2, XFS_DIR3_FT_DIR);
+	struct xfs_inode	*dir = dp, *up;
+	xfs_ino_t		ino = dp->i_ino;
+	uint32_t		depth;
+	int			error = 0;
+
+	for (depth = 0; ino != mp->m_sb.sb_rootino; depth++) {
+		if (ino == ip->i_ino) {
+			error = -EACCES;
+			break;
+		}
+		error = libxfs_dir_lookup(NULL, dir, &dotdot, &ino, NULL);
+		if (error == -ENOENT || (!error && depth > 1000000))
+			error = -EFSCORRUPTED;
+		if (!error)
+			error = libxfs_iget(mp, NULL, ino, 0, &up);
+		if (error)
+			break;
+		if (dir != dp)
+			libxfs_irele(dir);
+		dir = up;
+	}
+	if (dir != dp && !VOL(dp)->dead)
+		libxfs_irele(dir);
+	return error;
+}
+
 /* xfs_rename(), without exchange or whiteout. */
 static NOINLINE int
 do_rename(
@@ -298,6 +335,11 @@ do_rename(
 		return error;
 	is_dir = S_ISDIR(VFS_I(ip)->i_mode);
 	name.type = newname.type = ftype_of(ip);
+	if (is_dir && new_parent) {
+		error = check_not_below(tdp, ip);
+		if (error)
+			goto out;
+	}
 	if (tino != NULLFSINO) {
 		error = libxfs_iget(mp, NULL, tino, 0, &tip);
 		if (error)
