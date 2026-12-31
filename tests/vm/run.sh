@@ -23,19 +23,23 @@ cp -r build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe 
 
 # --- XFS disks, each one in an MBR partition
 T=$W; . "$top/tests/fill.sh"
-disk()	# name MiB sector mkfs options
+disk()	# name MiB sector mkfs options; KIND: type of the partition, or gpt for a Linux one
 {
 	local n=$1 mb=$2 sector=$3; shift 3
 	truncate -s $((mb + 2))M "$W/$n.raw"
-	python3 - "$W/$n.raw" $((1048576 / sector)) $((mb * 1048576 / sector)) <<-'E'
+	if [ "${KIND:-7}" = gpt ]; then
+		truncate -s $((mb + 4))M "$W/$n.raw"
+		printf 'label: gpt\n2048,%s,0FC63DAF-8483-4772-8E79-3D69D8477DE4\n' $((mb * 2048)) | sfdisk -q "$W/$n.raw"
+	else python3 - "$W/$n.raw" $((1048576 / sector)) $((mb * 1048576 / sector)) "${KIND:-7}" <<-'E'
 	import os, struct, sys
-	start, count = map(int, sys.argv[2:])
+	start, count, kind = map(int, sys.argv[2:])
 	with open(sys.argv[1], "r+b") as f:
 	    f.seek(440)
-	    f.write(os.urandom(4) + bytes(2) + struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 7, b"\xfe\xff\xff", start, count))
+	    f.write(os.urandom(4) + bytes(2) + struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", kind, b"\xfe\xff\xff", start, count))
 	    f.seek(510)
 	    f.write(b"\x55\xaa")
 	E
+	fi
 	truncate -s "${mb}M" "$W/fs.img"
 	mkfs.xfs -q -L "$n" "$@" "$W/fs.img" && mount -o loop "$W/fs.img" "$W/mnt"
 }
@@ -63,6 +67,10 @@ disk USB 1024 512
 disk ECRIRE 2048 512 -m rmapbt=1
 (cd "$W/mnt" && mkdir linux && head -c 5M /dev/urandom >linux/a && cp --reflink=always linux/a linux/b && ln linux/a linux/a2 && ln -s ../linux/a linux/lien)
 umount "$W/mnt"; expected ECRIRE
+# partitions of a Linux type, as Linux makes them; the user will take the letter of the last one
+KIND=gpt disk LGPT 320 512; umount "$W/mnt"; expected LGPT
+KIND=131 disk LMBR 320 512; umount "$W/mnt"; expected LMBR
+KIND=gpt disk LSANS 320 512; umount "$W/mnt"; expected LSANS
 # two damaged disks: unreadable from the mount (nobody may write to it), and one bad folder
 damaged()	# name path: this folder becomes unreadable
 {
@@ -120,6 +128,7 @@ fi
 mon() { echo "$*" | socat - "unix-connect:$W/mon" >/dev/null; }
 # -blockdev for the key: a -drive option disappears when it is first unplugged.
 qemu-img create -q -f qcow2 -b "$W/USB.raw" -F raw "$W/USB.qcow2"
+linux=(); for n in LGPT LMBR LSANS; do linux+=(-drive "if=none,id=$n,format=raw,file=$W/$n.raw,snapshot=on" -device "nvme,drive=$n,serial=$n"); done
 # The XFS disks are never opened for writing: snapshot keeps the writes apart
 qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw[@]}" \
 	-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
@@ -131,7 +140,7 @@ qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 4G "${fw
 	-drive if=none,id=d5,format=raw,file="$W/ABIME.raw",cache=unsafe -device ide-hd,bus=ahci.3,drive=d5,serial=ABIME \
 	-drive if=none,id=d6,format=raw,file="$W/BLESSE.raw",cache=unsafe -device ide-hd,bus=ahci.4,drive=d6,serial=BLESSE \
 	-drive if=none,id=d7,format=raw,file="$W/JOURNAL.raw",cache=unsafe -device ide-hd,bus=ahci.5,drive=d7,serial=JOURNAL \
-	-device qemu-xhci -blockdev driver=qcow2,node-name=d3,file.driver=file,file.filename="$W/USB.qcow2" \
+	"${linux[@]}" -device qemu-xhci -blockdev driver=qcow2,node-name=d3,file.driver=file,file.filename="$W/USB.qcow2" \
 	-nic none -vga std -display none -serial "file:$out/serie.log" -monitor "unix:$W/mon,server,nowait" -rtc base=utc \
 	-debugcon "file:$out/trace.log" &
 Q=$!

@@ -30,6 +30,6 @@ jobs:
       - shell: powershell
         run: |
           curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
-          $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } 'volumes/activate' { 'volume_activate' } 'volumes/speed' { 'speed' } 'volumes/policy' { 'policy' } 'volumes/profile' { 'profile' } 'volumes/refused' { 'refused' } 'volumes/memory' { 'memory' } default { 'volumes' } }
+          $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } 'volumes/activate' { 'volume_activate' } 'volumes/speed' { 'speed' } 'volumes/policy' { 'policy' } 'volumes/profile' { 'profile' } 'volumes/refused' { 'refused' } 'volumes/memory' { 'memory' } 'volumes/letters' { 'letters' } default { 'volumes' } }
           $more = @{}; if ($env:GITHUB_REF_NAME -eq 'volumes/unplug') { $more.Unplug = $true }
           & ./tests/vm/watch.ps1 "$pwd\tests\vm\$test.ps1" -Files $pwd\files -VeraCrypt $pwd\vc.msi @more

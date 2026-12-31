@@ -96,7 +96,8 @@ remember(PCUNICODE_STRING name, const MOUNTDEV_NAME *device)
 
 /*
  * Makes the mount manager forget the links of this device, then writes them again in its
- * registry key: the volume gets the same letter when it comes back.
+ * registry key: the volume gets the same letter when it comes back. A deleted letter leaves the
+ * value "#{...}", "no letter for this volume": only the user may decide that.
  */
 static void
 free_letter(PCUNICODE_STRING device)
@@ -107,9 +108,11 @@ free_letter(PCUNICODE_STRING device)
 	PFILE_OBJECT		file;
 	PDEVICE_OBJECT		manager;
 	NTSTATUS		status;
-	WCHAR			link[100];
+	WCHAR			link[100], none[60];
+	BOOLEAN			letter = FALSE;
 	ULONG			i, len;
 
+	none[0] = 0;
 	in = fsd_alloc(sizeof(*in) + device->Length);
 	points = fsd_alloc(size);
 	status = in && points ? open_manager(&file, &manager) : STATUS_INSUFFICIENT_RESOURCES;
@@ -136,7 +139,17 @@ free_letter(PCUNICODE_STRING device)
 			RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE,
 				L"\\Registry\\Machine\\System\\MountedDevices", link, REG_BINARY,
 				(PUCHAR)points + p->UniqueIdOffset, p->UniqueIdLength);
+			/* \DosDevices\E: and \??\Volume{...} */
+			if (len == 14 * sizeof(WCHAR) && link[13] == ':')
+				letter = TRUE;
+			if (len == 48 * sizeof(WCHAR) && link[10] == '{') {
+				none[0] = '#';
+				RtlCopyMemory(none + 1, link + 10, 39 * sizeof(WCHAR));
+			}
 		}
+		if (letter && none[0])
+			RtlDeleteRegistryValue(RTL_REGISTRY_ABSOLUTE,
+				L"\\Registry\\Machine\\System\\MountedDevices", none);
 		ObDereferenceObject(file);
 	}
 	trace("letter given back", status);
@@ -179,24 +192,22 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 	if (NT_SUCCESS(status))
 		status = open_manager(&file, &manager);
 	if (NT_SUCCESS(status)) {
-		/* honour "mountvol /N" */
+		/* nobody told it about a hidden volume; it gives back a letter that it knows */
+		if (hidden) {
+			status = disk_ioctl(manager, IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION,
+				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) + name->name.NameLength,
+				NULL, 0);
+			trace("hidden volume", status);
+			if (NT_SUCCESS(status))
+				remember(hidden, &name->name);
+		}
+		/* "mountvol /N": no letter for a new volume, those already known keep theirs */
 		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT, NULL, 0,
 				    &automount, sizeof(automount));
-		if (!NT_SUCCESS(status) || automount.CurrentState != Disabled) {
-			/* nobody told it about a hidden volume */
-			if (hidden) {
-				status = disk_ioctl(manager,
-					IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION, name,
-					FIELD_OFFSET(MOUNTDEV_NAME, Name) +
-					name->name.NameLength, NULL, 0);
-				trace("hidden volume", status);
-				if (NT_SUCCESS(status))
-					remember(hidden, &name->name);
-			}
+		if (!NT_SUCCESS(status) || automount.CurrentState != Disabled)
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) +
 				name->name.NameLength, &letter, sizeof(letter));
-		}
 		ObDereferenceObject(file);
 	}
 	trace("letter", status);

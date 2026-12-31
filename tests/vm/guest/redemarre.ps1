@@ -5,6 +5,8 @@ $x = (Get-Content C:\t\lettre.txt).Trim(); $v = "${x}:"
 $y = Lettre 'ECRIRE'; Verdict ($y -eq $x) "ECRIRE garde sa lettre apres le redemarrage : $x puis $y"
 if (!$y) { Etat (Disque 'ECRIRE').Number; return }
 $v = "${y}:"
+foreach ($n in 'LGPT', 'LMBR') { $a = "$(Get-Content "C:\t\$n.txt")".Trim(); $b = Lettre $n; Verdict ($a -and $a -eq $b) "$n, type Linux, garde sa lettre apres le redemarrage : $a puis $b" }
+$q = Get-Partition -DiskNumber (Disque 'LSANS').Number; Verdict (!($q | ? { $_.DriveLetter -match '[A-Z]' })) "LSANS, type Linux, lettre retiree avant le redemarrage : ne revient pas [$($q.DriveLetter)]"
 # a letter removed by the user does not come back
 $k = Disque 'ARBRE'; $a = Lettre 'ARBRE'
 if ($a) { mountvol "${a}:" /D; Update-HostStorageCache; Start-Sleep 5; Verdict (!(Test-Path "${a}:\")) "lettre $a retiree : ne revient pas toute seule" }
