@@ -1,12 +1,14 @@
 ; SPDX-License-Identifier: GPL-2.0
 ; XFS for Windows installer: driver, tools, XFS formatting in VolFormat.
-; "XFS-for-Windows-setup.exe /S" installs silently.
+; "XFS-for-Windows-setup.exe /S" installs silently; with /VOLFORMAT=0, without VolFormat.
+; Its window is the same as the one of ExtFS for Windows, and of the other drivers.
 ; From the root of the repository: make setup
 
 Unicode true
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
 
 !define NAME      "XFS for Windows"
 !define VERSION   "0.2.0"
@@ -24,18 +26,36 @@ Unicode true
 !define DRIVEREVENTS "System\CurrentControlSet\Services\EventLog\System\xfsfsd"
 
 Name "${NAME} ${VERSION}"
+Caption "${NAME} ${VERSION}"
 OutFile "..\build\XFS-for-Windows-setup.exe"
 RequestExecutionLevel admin
 InstallDir "$PROGRAMFILES64\${NAME}"
 ShowInstDetails show
 Icon "xfs.ico"
 UninstallIcon "xfs.ico"
+Page custom ShowOptions LeaveOptions
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\French.nlf"
 
+LangString CHOOSE ${LANG_ENGLISH} "Choose what you want to install."
+LangString CHOOSE ${LANG_FRENCH} "Choisissez ce que vous voulez installer."
+LangString DRIVERBOX ${LANG_ENGLISH} "Driver"
+LangString DRIVERBOX ${LANG_FRENCH} "Pilote"
+LangString DRIVERDOC ${LANG_ENGLISH} "Driver documentation (GitHub)"
+LangString DRIVERDOC ${LANG_FRENCH} "Documentation du pilote (GitHub)"
+LangString DRIVERURL ${LANG_ENGLISH} "https://github.com/Alfly-Alyx/xfs-windows/blob/main/README.md"
+LangString DRIVERURL ${LANG_FRENCH} "https://github.com/Alfly-Alyx/xfs-windows/blob/main/README.fr.md"
+LangString VFBOX ${LANG_ENGLISH} "VolFormat (formatting utility)"
+LangString VFBOX ${LANG_FRENCH} "VolFormat (utilitaire de formatage)"
+LangString VFTEXT ${LANG_ENGLISH} "VolFormat is a formatting utility. Right-click a drive in the Explorer (in Windows 11, then “Show more options”) and select “Format (more file systems)...”. Formats: XFS, NTFS, exFAT, FAT32 (also above 32 GB) and, depending on the size of the volume or the edition of Windows, FAT, UDF and ReFS.$\nIt also lets chkdsk of Windows check and repair the volumes of other compatible drivers. It is downloaded from GitHub."
+LangString VFTEXT ${LANG_FRENCH} "VolFormat est un utilitaire de formatage. Clic droit sur un lecteur dans l’Explorateur (sous Windows 11, « Afficher plus d’options »), puis « Formater (autres systèmes de fichiers)... ». Formats : XFS, NTFS, exFAT, FAT32 (même au-delà de 32 Go) et, selon la taille du volume ou l’édition de Windows, FAT, UDF et ReFS.$\nIl permet aussi au chkdsk de Windows de vérifier et réparer les volumes d’autres pilotes compatibles. Il est téléchargé depuis GitHub."
+LangString VFDOC ${LANG_ENGLISH} "VolFormat documentation (GitHub)"
+LangString VFDOC ${LANG_FRENCH} "Documentation de VolFormat (GitHub)"
+LangString VFURL ${LANG_ENGLISH} "https://github.com/Alfly-Alyx/VolFormat/blob/main/README.md"
+LangString VFURL ${LANG_FRENCH} "https://github.com/Alfly-Alyx/VolFormat/blob/main/README.fr.md"
 LangString OLD ${LANG_ENGLISH} "Removing the old version (openXFS)..."
 LangString OLD ${LANG_FRENCH} "Suppression de l'ancienne version (openXFS)..."
 LangString ARCH ${LANG_ENGLISH} "XFS for Windows needs 64-bit Windows (x64)."
@@ -70,8 +90,12 @@ LangString LOCK ${LANG_ENGLISH} "Lock with XFS"
 LangString LOCK ${LANG_FRENCH} "Verrouiller avec XFS"
 LangString BITLOCKER ${LANG_ENGLISH} "Turn on BitLocker (XFS)"
 LangString BITLOCKER ${LANG_FRENCH} "Activer BitLocker (XFS)"
-LangString NOVFBOX ${LANG_ENGLISH} "XFS for Windows is installed, but VolFormat could not be downloaded or installed. Run this installer again later to be able to format as XFS."
-LangString NOVFBOX ${LANG_FRENCH} "XFS for Windows est installé, mais VolFormat n'a pas pu être téléchargé ou installé. Relancez cette installation plus tard pour pouvoir formater en XFS."
+LangString NOVFBOX ${LANG_ENGLISH} "The driver is installed, but VolFormat could not be installed or updated. Check the Internet connection, then run this program again to install it."
+LangString NOVFBOX ${LANG_FRENCH} "Le pilote est installé, mais VolFormat n’a pas pu être installé ou mis à jour. Vérifiez la connexion Internet, puis relancez ce programme pour l’installer."
+
+Var VolFormat                   ; 0: not wanted
+Var VolFormatBox
+Var PageIcon
 
 Function .onInit
     ${IfNot} ${IsNativeAMD64}
@@ -89,7 +113,73 @@ Function .onInit
     ${EndIf}
     ClearErrors
     StrCpy $INSTDIR "$PROGRAMFILES64\${NAME}"     ; the scheduled task assumes it
+    StrCpy $VolFormat 1
+    ${GetParameters} $1
+    ${GetOptions} $1 "/VOLFORMAT=" $2
+    ${IfNot} ${Errors}
+    ${AndIf} $2 == 0
+        StrCpy $VolFormat 0
+    ${EndIf}
+    ClearErrors
 FunctionEnd
+
+; Not shown with /S. The driver is always installed.
+!macro Link y text function
+    ${NSD_CreateLink} 12u ${y} 250u 10u "${text}"
+    Pop $0
+    SendMessage $0 ${WM_SETFONT} $1 0
+    SetCtlColors $0 0x0066CC transparent
+    ${NSD_OnClick} $0 ${function}
+!macroend
+
+Function ShowOptions
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == error
+        Abort
+    ${EndIf}
+    CreateFont $1 "$(^Font)" "$(^FontSize)" 400 /UNDERLINE
+    ${NSD_CreateIcon} 0 0 20u 20u ""
+    Pop $0
+    ${NSD_SetIconFromInstaller} $0 $PageIcon
+    ${NSD_CreateLabel} 25u 4u 240u 16u "$(CHOOSE)"
+    Pop $0
+
+    ${NSD_CreateCheckbox} 0 22u 100% 11u "$(DRIVERBOX)"
+    Pop $0
+    ${NSD_Check} $0
+    EnableWindow $0 0
+    !insertmacro Link 33u "$(DRIVERDOC)" OpenDriverDoc
+
+    ${NSD_CreateCheckbox} 0 45u 100% 11u "$(VFBOX)"
+    Pop $VolFormatBox
+    ${If} $VolFormat <> 0
+        ${NSD_Check} $VolFormatBox
+    ${EndIf}
+    ${NSD_CreateLabel} 12u 56u 254u 65u "$(VFTEXT)"
+    Pop $0
+    !insertmacro Link 121u "$(VFDOC)" OpenVolFormatDoc
+
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
+    nsDialogs::Show
+    ${NSD_FreeIcon} $PageIcon
+FunctionEnd
+
+Function LeaveOptions
+    ${NSD_GetState} $VolFormatBox $VolFormat        ; BST_CHECKED = 1
+FunctionEnd
+
+Function OpenDriverDoc
+    Pop $0
+    ExecShell "open" "$(DRIVERURL)"
+FunctionEnd
+
+Function OpenVolFormatDoc
+    Pop $0
+    ExecShell "open" "$(VFURL)"
+FunctionEnd
+
 Function un.onInit
     SetRegView 64
 FunctionEnd
@@ -290,9 +380,12 @@ Section
 
     ; XFS for Windows stays installed if VolFormat can't be, for example offline, but
     ; without the XFS entry: running this program again later is enough
-    DetailPrint "$(SEARCH)"
-    nsExec::ExecToLog '"$INSTDIR\get_volformat.exe"'
-    Pop $0
+    StrCpy $0 -1
+    ${If} $VolFormat <> 0
+        DetailPrint "$(SEARCH)"
+        nsExec::ExecToLog '"$INSTDIR\get_volformat.exe"'
+        Pop $0
+    ${EndIf}
     ${If} $0 == 0
         ; blocks of more than 4096 bytes need Linux 6.12: not offered
         WriteRegStr   HKLM "${FORMAT}\XFS" "Library" "$INSTDIR\xfsfmt.dll"
@@ -313,8 +406,10 @@ Section
         DeleteRegKey /ifempty HKLM "${CHECK}"
         DeleteRegKey /ifempty HKLM "${FORMAT}"
         DeleteRegKey /ifempty HKLM "Software\VolFormat"
-        DetailPrint "$(NOVF)"
-        MessageBox MB_OK|MB_ICONINFORMATION "$(NOVFBOX)" /SD IDOK
+        ${If} $VolFormat <> 0
+            DetailPrint "$(NOVF)"
+            MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOVFBOX)" /SD IDOK
+        ${EndIf}
     ${EndIf}
 SectionEnd
 

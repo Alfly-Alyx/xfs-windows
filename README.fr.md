@@ -57,8 +57,9 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
 
 ## Installation
 
-`XFS-for-Windows-setup.exe` installe tout, en anglais ou en français selon Windows ; `/S`
-installe sans fenêtre. Il retire d'abord openXFS s'il est présent. Une version plus récente peut
+`XFS-for-Windows-setup.exe` installe tout, en anglais ou en français selon Windows.
+VolFormat, l'outil de formatage, est un choix dans sa fenêtre ; sans lui, XFS n'y est pas ajouté, et le
+`chkdsk` de Windows ne trouve pas le nôtre. `/S` installe sans fenêtre, `/S /VOLFORMAT=0` sans VolFormat. Il retire d'abord openXFS s'il est présent. Une version plus récente peut
 être installée sur l'ancienne, qui reste active jusqu'au redémarrage de Windows. Après une
 désinstallation, Windows doit redémarrer avant que XFS for Windows puisse être installé à nouveau :
 l'installateur le dit et s'arrête (code de sortie 4). Le driver n'est installé que si Windows est
@@ -66,7 +67,7 @@ en mode test :
 
     bcdedit /set testsigning on       (administrateur, puis redémarrer ; Secure Boot désactivé)
 
-Si VolFormat manque ou est plus ancien que la version 1.1, `get_volformat.exe` télécharge la
+Si VolFormat est demandé, et manque ou est plus ancien que la version 1.1, `get_volformat.exe` télécharge la
 version 1.1 depuis GitHub, vérifie son empreinte SHA-256 et l'installe sans fenêtre. Si ce n'est
 pas possible, le reste est quand même installé, sans l'entrée XFS s'il n'y a pas de VolFormat ;
 relancer l'installation plus tard.

@@ -220,6 +220,15 @@ curl.exe -sfL --retry 5 -o vf10.exe https://github.com/Alfly-Alyx/VolFormat/rele
 Check 'VolFormat 1.0' (Get-FileHash vf10.exe).Hash 69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea; Start-Process .\vf10.exe /S -Wait; Check 'plus ancien' (Version) 1.0
 Offline $true; Check 'plus ancien, hors ligne : installation' (Setup) 0; Check 'version gardee, inscriptions' "$(Version) $(Entries)" '1.0 2'
 Offline $false; Check 'plus ancien, en ligne : installation' (Setup) 0; Check 'mis a jour, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
+# the window: driver always, VolFormat on demand
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $any = [Windows.Automation.TreeScope]::Descendants
+function Part($p, $name) { foreach ($i in 1..60) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { $e = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle).FindFirst($any, (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name)); if ($e) { return $e } }; Start-Sleep 1 } }
+function Press($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+Remove-VolFormat; $p = Start-Process $Files\XFS-for-Windows-setup.exe -PassThru; $box = Part $p 'VolFormat (formatting utility)'; $toggle = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern); Start-Sleep 2; Picture INSTALLATION
+Check 'fenetre : titre, pilote grise, VolFormat coche' "$($p.MainWindowTitle), $((Part $p 'Driver').Current.IsEnabled), $($toggle.Current.ToggleState)" 'XFS for Windows 0.2.0*, False, On'
+$toggle.Toggle(); Press (Part $p 'Install'); foreach ($i in 1..60) { $close = Part $p 'Close'; if ($close.Current.IsEnabled) { break }; Start-Sleep 1 }; Press $close; [void]$p.WaitForExit(20000)
+Check 'VolFormat decoche : code, ni version ni inscription' "$($p.ExitCode) $(Version)$(Entries)" '0 0'
+Check 'VolFormat decoche, apres une installation complete' "$(Setup) $(Entries) $((Start-Process $Files\XFS-for-Windows-setup.exe '/S /VOLFORMAT=0' -Wait -PassThru).ExitCode) $(Version) $(Entries)" '0 2 0 1.1 0'
 Remove-VolFormat; Offline $true; Check 'absent, hors ligne : installation' (Setup) 0; Check 'pas d''inscription' "$(Version)$(Entries)" 0; Check 'driver' (Get-Service xfsfsd).Status Running
 Offline $false; Check 'absent, en ligne : installation' (Setup) 0; Check 'installe, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
 Disk SAIN attach; $l = Letter SAIN; Check 'chkdsk apres toutes ces installations' (Chkdsk "${l}:") 0; Disk SAIN detach
