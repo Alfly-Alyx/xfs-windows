@@ -26,7 +26,7 @@ if (!$step) {
   Get-Disk | ? IsOffline | % { Set-Disk $_.Number -IsOffline $false }; Get-Disk | ? IsReadOnly | % { Set-Disk $_.Number -IsReadOnly $false }
   $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'; Set-ItemProperty $k CrashDumpEnabled 2; Set-ItemProperty $k NMICrashDump 1; Set-ItemProperty $k AutoReboot 1; Set-ItemProperty $k AlwaysKeepMemoryDump 1
   Note "BitLocker : $((Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools).ExitCode)"
-  $p = Start-Process C:\t\XFS-for-Windows-setup.exe /S -Wait -PassThru; Verdict ($p.ExitCode -eq 0) "programme d'installation : code $($p.ExitCode)"
+  . C:\t\install.ps1; $r = Steps 'C:\t\XFS for Windows' 0; Verdict ($r -eq 0) "installation, commandes du README : $r"
   Restart-Computer -Force; exit }
 function Find($n) { $script:d = Get-Disk | ? { "$($_.SerialNumber)" -like "*COUPE$n*" }
   foreach ($i in 1..20) { $script:l = (Get-Partition -DiskNumber $d.Number -EA 0 | select -First 1).DriveLetter; if ("$l" -match '[A-Z]') { return }; Start-Sleep 1 } }

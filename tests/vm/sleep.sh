@@ -9,11 +9,11 @@ rm -rf out; mkdir out; out=$PWD/out
 W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/t" "$W/mnt"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update >/dev/null
-apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk parted qemu-system-x86 qemu-utils \
+apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
-make -j"$(nproc)" TRACE=1 driver setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
-cp build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; mv "$W/t/$what.ps1" "$W/t/go.ps1"
+make -j"$(nproc)" TRACE=1 driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; mv "$W/t/$what.ps1" "$W/t/go.ps1"
 
 # --- the disk; its key is known: volume.key
 head -c 64 /dev/urandom >"$W/volume.key"; echo -n essai >"$W/t/luks.key"; k=xfs$$

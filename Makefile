@@ -114,19 +114,20 @@ $(B)/luks_test.exe: tests/luks_test.c $(LUKS_SRC) $(wildcard luks/*.h)
 	@mkdir -p $(@D)
 	$(LUKS_CC) -o $@ $(filter %.c,$^) -lbcrypt
 $(B)/xfsunlock.exe: win/luks/xfsunlock.c $(LUKS_SRC) win/luks/xfsunlock.rc $(wildcard luks/*.h win/luks/*.h) \
-		win/luks/xfsunlock.manifest core/other_system.h driver/xfsfsd_ioctl.h setup/xfs.ico
+		win/luks/xfsunlock.manifest core/other_system.h driver/xfsfsd_ioctl.h
 	@mkdir -p $(@D)
 	$(CROSS)windres win/luks/xfsunlock.rc -o $(B)/xfsunlock.res.o
 	$(LUKS_CC) -municode -mwindows -o $@ $(filter %.c,$^) $(B)/xfsunlock.res.o \
 		-lbcrypt -lcredui -lcomctl32 -lshell32 -lole32 -ladvapi32 -lcfgmgr32
 $(B)/xfsbitlocker.exe: win/bitlocker/xfsbitlocker.c win/bitlocker/xfsbitlocker.rc win/bitlocker/xfsbitlocker.manifest \
-		driver/xfsfsd_ioctl.h setup/xfs.ico
+		driver/xfsfsd_ioctl.h
 	@mkdir -p $(@D)
 	$(CROSS)windres win/bitlocker/xfsbitlocker.rc -o $(B)/xfsbitlocker.res.o
 	$(LUKS_CC) -municode -mwindows -o $@ $< $(B)/xfsbitlocker.res.o -lshell32
-$(B)/xfsmenu.dll: win/menu/xfsmenu.c win/menu/xfsmenu.def driver/xfsfsd_ioctl.h
+$(B)/xfsmenu.dll: win/menu/xfsmenu.c win/menu/xfsmenu.rc win/menu/xfsmenu.def driver/xfsfsd_ioctl.h
 	@mkdir -p $(@D)
-	$(LUKS_CC) -shared -o $@ $< win/menu/xfsmenu.def -lole32 -luuid
+	$(CROSS)windres win/menu/xfsmenu.rc -o $(B)/xfsmenu.res.o
+	$(LUKS_CC) -shared -o $@ $< $(B)/xfsmenu.res.o win/menu/xfsmenu.def -lole32 -luuid
 $(B)/xfsalert.exe: win/alert/xfsalert.c driver/xfsfsd_ioctl.h
 	@mkdir -p $(@D)
 	$(LUKS_CC) -municode -mwindows -o $@ $<
@@ -193,20 +194,21 @@ $(B)/gen/crc32table.h: $(X)/libfrog/gen_crc32table.c
 	@mkdir -p $(@D)
 	$(HOSTCC) -o $(B)/gen/gen_crc32table $< && $(B)/gen/gen_crc32table > $@
 
-# Installer (needs NSIS, osslsigncode and openssl)
-$(B)/get_volformat.exe: setup/get_volformat.c
-	$(CC) $(CFLAGS) $(LDFLAGS) $(GETFLAGS) -o $@ $< -lwinhttp -lbcrypt -ladvapi32
-$(B)/signed/xfsfsd.sys: $(B)/xfsfsd.sys setup/sign.sh
+# The files to copy to Windows, as the README says (needs osslsigncode and openssl)
+$(B)/signed/xfsfsd.sys: $(B)/xfsfsd.sys win/sign.sh
 	@mkdir -p $(@D)
-	bash setup/sign.sh $< $@
-setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/xfsfsd.sys $(B)/xfsdefrag.exe \
-		$(B)/uxfs.dll $(B)/xfs_check.exe $(B)/xfsunlock.exe \
-		$(B)/xfsbitlocker.exe $(B)/xfsmenu.dll $(B)/xfsalert.exe
-	$(CROSS)strip -o $(B)/signed/xfs_check.exe $(B)/xfs_check.exe
-	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
-	makensis -V2 setup/xfs-windows.nsi
+	bash win/sign.sh $< $@
+FILES := $(addprefix $(B)/,signed/xfsfsd.sys xfsfmt.dll uxfs.dll xfsmenu.dll xfs_check.exe xfsdefrag.exe \
+	xfsunlock.exe xfsbitlocker.exe xfsalert.exe)
+files: $(FILES)
+	rm -rf "$(B)/XFS for Windows"; mkdir "$(B)/XFS for Windows"
+	cp $(FILES) $(wildcard win/registry/*.reg win/tasks/*.xml) README.md README.fr.md "$(B)/XFS for Windows"
+	$(CROSS)strip "$(B)/XFS for Windows/xfs_check.exe" "$(B)/XFS for Windows/xfsfmt.dll"
+	cp third_party/xfsprogs/LICENSES/GPL-2.0 "$(B)/XFS for Windows/COPYING.txt"
+	cp third_party/volformat/LICENSE "$(B)/XFS for Windows/LICENSE-VolFormat.txt"
+	cp third_party/inih/LICENSE.txt "$(B)/XFS for Windows/LICENSE-inih.txt"
 
 clean:
 	rm -rf $(B)
-.PHONY: driver all setup clean
+.PHONY: driver all files clean
 -include $(shell find $(B)/obj $(B)/dll $(B)/core $(B)/sys -name '*.d' 2>/dev/null)

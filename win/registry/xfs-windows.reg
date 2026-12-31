@@ -1,0 +1,64 @@
+Windows Registry Editor Version 5.00
+
+; Where the copy of uxfs.dll in System32 finds xfs_check.exe
+[HKEY_LOCAL_MACHINE\SOFTWARE\XFS for Windows]
+"InstallDir"="C:\\Program Files\\XFS for Windows"
+
+; Texts of the events of the logs
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\EventLog\Application\XFS for Windows]
+"EventMessageFile"="C:\\Windows\\System32\\EventCreate.exe"
+"TypesSupported"=dword:00000007
+
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\EventLog\System\xfsfsd]
+"EventMessageFile"="C:\\Windows\\System32\\IoLogMsg.dll"
+"TypesSupported"=dword:00000007
+
+; Entries of the context menu of the drives. The texts are in xfsmenu.dll, in English and in
+; French; the class of each entry (win/menu/xfsmenu.c) tells when it is shown.
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1}]
+@="XFS for Windows"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1}\InprocServer32]
+@="C:\\Program Files\\XFS for Windows\\xfsmenu.dll"
+"ThreadingModel"="Both"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSUnlock]
+"MUIVerb"="@C:\\Program Files\\XFS for Windows\\xfsmenu.dll,-1"
+"HasLUAShield"=""
+"CommandStateHandler"="{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1}"
+"CommandStateSync"=""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSUnlock\command]
+@="\"C:\\Program Files\\XFS for Windows\\xfsunlock.exe\" \"%1\""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F2}]
+@="XFS for Windows"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F2}\InprocServer32]
+@="C:\\Program Files\\XFS for Windows\\xfsmenu.dll"
+"ThreadingModel"="Both"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSLock]
+"MUIVerb"="@C:\\Program Files\\XFS for Windows\\xfsmenu.dll,-2"
+"HasLUAShield"=""
+"CommandStateHandler"="{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F2}"
+"CommandStateSync"=""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSLock\command]
+@="\"C:\\Program Files\\XFS for Windows\\xfsunlock.exe\" /lock \"%1\""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F3}]
+@="XFS for Windows"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F3}\InprocServer32]
+@="C:\\Program Files\\XFS for Windows\\xfsmenu.dll"
+"ThreadingModel"="Both"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSBitLocker]
+"MUIVerb"="@C:\\Program Files\\XFS for Windows\\xfsmenu.dll,-3"
+"HasLUAShield"=""
+"CommandStateHandler"="{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F3}"
+"CommandStateSync"=""
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSBitLocker\command]
+@="\"C:\\Program Files\\XFS for Windows\\xfsbitlocker.exe\" \"%1\""

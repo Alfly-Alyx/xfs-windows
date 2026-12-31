@@ -52,18 +52,62 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
 
 ## Installation
 
-`XFS-for-Windows-setup.exe` installs everything, in English or French depending on
-Windows. VolFormat, the formatting tool, is a choice in its window; without it, XFS is not added to it,
-and `chkdsk` of Windows doesn't find ours. `/S` installs silently, `/S /VOLFORMAT=0` without VolFormat. It first removes openXFS if it is there. A newer version can be
-installed over the old one, which stays in use until Windows restarts. After an uninstall, Windows
-must restart before XFS for Windows can be installed again: the installer says so and stops (exit
-code 4). The driver is only installed when Windows is in test mode:
+There is no installer: the files are copied by hand, from the folder `XFS for Windows` (made by
+`make files`, see [Building](#building)).
 
-    bcdedit /set testsigning on       (administrator, then restart; Secure Boot must be off)
+1. If openXFS or an older XFS for Windows is there, remove it first, then restart Windows: in the
+   installed apps of Windows if it is listed there, otherwise as described [below](#uninstallation).
+2. Put Windows in test mode, because the driver has a test signature. Secure Boot must be off. In a
+   command prompt (`cmd`) opened as administrator, then restart:
 
-If VolFormat is wanted and is missing or older than 1.1, `get_volformat.exe` downloads version 1.1 from GitHub,
-checks its SHA-256 hash and installs it silently. If this is not possible, the rest is still
-installed, without the XFS entry if there is no VolFormat; run the installer again later.
+       bcdedit /set testsigning on
+
+3. In a command prompt opened as administrator, go to the folder with `cd /d`, then type:
+
+    xcopy /i . "C:\Program Files\XFS for Windows"
+    copy xfsfsd.sys C:\Windows\System32\drivers
+    copy uxfs.dll C:\Windows\System32
+    reg import xfs-windows.reg
+    schtasks /create /tn "XFS for Windows\Optimisation" /xml optimisation.xml
+    schtasks /create /tn "XFS for Windows\Alert" /xml alert.xml
+    sc create xfsfsd type= filesys start= system group= "File System" binPath= System32\drivers\xfsfsd.sys DisplayName= "XFS for Windows"
+    "C:\Program Files\XFS for Windows\xfsunlock.exe" /menu
+    sc start xfsfsd
+
+4. To format in XFS and to use `chkdsk` on XFS disks, install
+   [VolFormat](https://github.com/Alfly-Alyx/VolFormat/releases) 1.1 or later, then add XFS to it:
+
+    reg import "C:\Program Files\XFS for Windows\volformat.reg"
+
+What each step does: the files of the tools, the driver, the tool of the repair window, the settings
+(events and entries of the context menu), the two scheduled tasks, the driver as a service, the entry of
+"This PC", and the start of the driver, without a restart.
+
+- If `copy` says that `uxfs.dll` is already in `System32`, another program put it there: answer no. The
+  repair window of Windows then uses that one.
+- If `sc start` fails with the error 577, Windows is not in test mode. If `sc create` fails with the
+  error 1072, an older version is not completely removed: restart Windows.
+- If Windows is not on `C:`, change this letter in the commands and in the `.reg` files.
+- To install a newer version, uninstall the old one, restart, then install the new one.
+
+### Uninstallation
+
+In a command prompt opened as administrator:
+
+    reg import "C:\Program Files\XFS for Windows\remove.reg"
+    schtasks /delete /f /tn "XFS for Windows\Optimisation"
+    schtasks /delete /f /tn "XFS for Windows\Alert"
+    sc delete xfsfsd
+
+Windows can't unload the driver of a filesystem while it is running: restart it, then type this, without the
+second line if the `uxfs.dll` in `System32` came from another program:
+
+    del C:\Windows\System32\drivers\xfsfsd.sys
+    del C:\Windows\System32\uxfs.dll
+    rmdir /s /q "C:\Program Files\XFS for Windows"
+
+VolFormat stays; it is removed in the installed apps of Windows. `bcdedit /set testsigning off`, then a restart, ends
+the test mode.
 
 ## Formatting
 
@@ -80,7 +124,7 @@ In VolFormat, choose XFS.
     xfsdefrag.exe X:        what suits the disk: TRIM (SSD) or defragmentation (hard disk)
     xfsdefrag.exe /C /O /S  every fixed XFS volume, as the scheduled task does
 
-Setup creates the `XFS for Windows\Optimisation` task, with the settings of the task Windows
+The `XFS for Windows\Optimisation` task has the settings of the task Windows
 uses for NTFS: every week, when the PC is idle and plugged in. It repeats the TRIM of an SSD
 at most once a month. Exit codes: 0 success, 1 not an XFS volume, 2 bad arguments, 3 access denied
 (administrator rights are needed), 4 failure or impossible request (`/L`
@@ -90,7 +134,7 @@ optimized (0 with `/S`: the task will come back). The mutex
 `Global\VolFormatOptimize-NoDisk` when Windows gives no disk for an encrypted volume. With `/C`,
 the last non-zero code is returned.
 
-Setup also registers `xfsdefrag.exe` with VolFormat (`Optimize...` values of the `Checkers\XFS`
+`volformat.reg` also declares `xfsdefrag.exe` to VolFormat (`Optimize...` values of the `Checkers\XFS`
 key). The version of VolFormat that comes after 1.1 is to install a `defrag` command: with it, `defrag X:`
 also works on an XFS disk. VolFormat 1.1 does not have it: use `xfsdefrag.exe`.
 
@@ -99,7 +143,7 @@ also works on an XFS disk. VolFormat 1.1 does not have it: use `xfsdefrag.exe`.
 `uxfs.dll` exports `ChkdskEx`, which runs `xfs_repair` on the volume in a separate process.
 It first checks that the volume is XFS, and never writes to another one. The chkdsk of Windows
 sees an XFS disk as RAW and loads `uraw.dll`; the one of VolFormat 1.1 finds this DLL with the
-`Checkers\XFS` key written by setup, so `chkdsk X:` and `chkdsk X: /f` work. XFS for Windows does not install,
+`Checkers\XFS` key of `volformat.reg`, so `chkdsk X:` and `chkdsk X: /f` work. XFS for Windows does not install,
 change or remove `uraw.dll`.
 
 When the driver finds damage, at the mount or while reading, it reports it to Windows
@@ -111,7 +155,7 @@ for the damaged disks that are already there. Nothing is repaired without your c
 was only unplugged is not damaged: its journal is replayed. A disk where only an old XFS header
 is left, under a RAID or LVM for example, is neither mounted nor repaired.
 
-Setup also puts a copy of `uxfs.dll` in `System32`, where the repair window of Windows looks for
+The copy of `uxfs.dll` in `System32` is for the repair window of Windows, which looks there for
 the tool of a filesystem. This window only shows whether the repair succeeded: the messages are
 in the Application log of Windows (source `XFS for Windows`). If the driver can't replay the
 journal of the disk, a repair that you ask for erases it, with a message there: the last changes
@@ -168,7 +212,7 @@ XFS for Windows unlocks LUKS volumes by itself and reads the XFS inside. **They 
 nothing is ever written to a LUKS volume.
 
 A program can't be avoided: a driver has no window to ask for a password. `xfsunlock.exe` is a
-piece of the driver, installed and removed with it. It has no window of its own and no entry in the
+piece of the driver, copied and removed with it. It has no window of its own and no entry in the
 Start menu: it only shows the password window of Windows and short messages. It does three things:
 it turns the password into the key of the volume, checks that there is XFS inside, and gives the
 key to the driver. It asks for administrator rights.
@@ -238,7 +282,7 @@ XFS to all other programs. `fsutil hardlink list` does not work.
 
     make            # Linux: gcc-mingw-w64-x86-64-posix
     make driver     # clang, lld and llvm
-    make setup      # installer: nsis, osslsigncode and openssl
+    make files      # folder to copy to Windows: osslsigncode and openssl
     make CROSS=     # Windows, MSYS2 MINGW64 (planned, not tried)
 
 ## Tests
@@ -258,7 +302,7 @@ files: formatting, previous contents, refusals, cancellations and failures.
 
 `tests/fsd.sh` and `tests/fsd_write.sh` load the driver in an ordinary program that plays
 the part of the Windows kernel, and compare what it reads and writes with Linux, including
-after simulated power cuts. `tests/vm/run.sh` installs and tests it in a virtual machine
+after simulated power cuts. `tests/vm/run.sh` installs it with the commands of this file and tests it in a virtual machine
 with Windows Server 2022, under Driver Verifier.
 
 `tests/luks.sh` opens LUKS headers made by cryptsetup, and `tests/lvm.sh` finds the logical volumes of
@@ -278,7 +322,7 @@ These tests do not replace a trial on Windows 10 or 11.
 - `third_party/volformat`: VolFormat interfaces (MIT), unmodified.
 - `luks/`: LUKS headers, keys and decryption, LVM metadata; `win/luks`: `xfsunlock.exe`.
 - `win/alert`: `xfsalert.exe`; `win/bitlocker`: `xfsbitlocker.exe`; `win/menu`: `xfsmenu.dll`.
-- `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
+- `win/volformat`: `xfsfmt.dll`; `win/registry` and `win/tasks`: registry entries and scheduled tasks.
 - `win/`: Windows adaptation layer.
 
 ## Contributing

@@ -188,11 +188,12 @@ function Chkdsk { $o = @(cmd /c "echo n| chkdsk $args 2>&1") | ? { "$_".Trim() }
 $vfkey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat'; $entry = 'HKLM:\SOFTWARE\VolFormat\FileSystems\XFS', 'HKLM:\SOFTWARE\VolFormat\Checkers\XFS'
 function Version { "$((Get-ItemProperty $vfkey -EA 0).DisplayVersion)" }
 function Entries { "$(@($entry | ? { Test-Path $_ }).Count)" }
-function Setup { (Start-Process $Files\XFS-for-Windows-setup.exe /S -Wait -PassThru).ExitCode }
 function Uraw { "$((Get-Item C:\Windows\System32\uraw.dll -EA 0).VersionInfo.ProductName)" }
-$vfexe = "$env:ProgramFiles\VolFormat\VolFormat.exe"
 Title 'chkdsk de Windows sur un volume XFS'
-Check 'VolFormat, absent avant, installe' (Version) 1.1; Check 'inscriptions' (Entries) 2; Check 'uraw.dll' (Uraw) VolFormat
+Check 'sans VolFormat : ni inscription, ni uraw.dll' "$(Version) $(Entries) $(Uraw)" ' 0 '
+curl.exe -sfL --retry 5 -o vf.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.1/VolFormat-setup.exe
+Check 'VolFormat 1.1' (Get-FileHash vf.exe).Hash cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166; Start-Process .\vf.exe /S -Wait
+Check 'XFS dans VolFormat, commande du README' (Steps $xfs 1) 0; Check 'version, inscriptions, uraw.dll' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
 $c = Get-ItemProperty $entry[1]; Check 'bibliotheque' "$($c.Library) $(Test-Path $c.Library) $($c.Signatures)" '*uxfs.dll True 0:58465342'
 "create vdisk file=$Files\SAIN.vhdx maximum=400 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
 Check 'NTFS : toujours la verification de Windows' (Chkdsk V:) 0
@@ -208,30 +209,6 @@ foreach ($name in 'CHKDOSSIER', 'CHKRACINE') {
   Check 'rien n''est ecrit hors du journal' @($new | ? { $_ -and ($_ + 65535 -lt $log[0] -or $_ -ge $log[1]) }).Count 0; Check 'etat' (State $l) abime
   Check "$name, /f : repare" (Chkdsk "${l}:" /f) 1; Check 'etat' (State $l) sain; Check 'ensuite' (Chkdsk "${l}:") 0
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach }
-
-Title 'installation avec VolFormat plus recent, plus ancien, absent'
-$hosts = 'C:\Windows\System32\drivers\etc\hosts'; $text = [IO.File]::ReadAllText($hosts)
-function Offline($on) { [IO.File]::WriteAllText($hosts, $(if ($on) { "$text`r`n127.0.0.1 github.com`r`n" } else { $text })); ipconfig /flushdns | Out-Null; Start-Sleep 1 }
-function Remove-VolFormat { $u = (Get-ItemProperty $vfkey).UninstallString.Trim('"'); Copy-Item $u vfu.exe; Start-Process .\vfu.exe "/S _?=$(Split-Path $u)" -Wait; Remove-Item $entry -Recurse -EA 0 }
-$h = (Get-FileHash $vfexe).Hash; Set-ItemProperty $vfkey DisplayVersion 9.9; Remove-Item $entry -Recurse
-Check 'plus recent : installation' (Setup) 0; Check 'version laissee en place' "$(Version) $((Get-FileHash $vfexe).Hash -eq $h)" '9.9 True'; Check 'inscriptions' (Entries) 2
-Set-ItemProperty $vfkey DisplayVersion 1.1; Remove-VolFormat; Check 'retire' "$(Version)$(Uraw)" ''
-curl.exe -sfL --retry 5 -o vf10.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe
-Check 'VolFormat 1.0' (Get-FileHash vf10.exe).Hash 69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea; Start-Process .\vf10.exe /S -Wait; Check 'plus ancien' (Version) 1.0
-Offline $true; Check 'plus ancien, hors ligne : installation' (Setup) 0; Check 'version gardee, inscriptions' "$(Version) $(Entries)" '1.0 2'
-Offline $false; Check 'plus ancien, en ligne : installation' (Setup) 0; Check 'mis a jour, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
-# the window: driver always, VolFormat on demand
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $any = [Windows.Automation.TreeScope]::Descendants
-function Part($p, $name) { foreach ($i in 1..60) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { $e = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle).FindFirst($any, (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name)); if ($e) { return $e } }; Start-Sleep 1 } }
-function Press($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
-Remove-VolFormat; $p = Start-Process $Files\XFS-for-Windows-setup.exe -PassThru; $box = Part $p 'VolFormat (formatting utility)'; $toggle = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern); Start-Sleep 2; Picture INSTALLATION
-Check 'fenetre : titre, pilote grise, VolFormat coche' "$($p.MainWindowTitle), $((Part $p 'Driver').Current.IsEnabled), $($toggle.Current.ToggleState)" 'XFS for Windows 0.2.0*, False, On'
-$toggle.Toggle(); Press (Part $p 'Install'); foreach ($i in 1..60) { $close = Part $p 'Close'; if ($close.Current.IsEnabled) { break }; Start-Sleep 1 }; Press $close; [void]$p.WaitForExit(20000)
-Check 'VolFormat decoche : code, ni version ni inscription' "$($p.ExitCode) $(Version)$(Entries)" '0 0'
-Check 'VolFormat decoche, apres une installation complete' "$(Setup) $(Entries) $((Start-Process $Files\XFS-for-Windows-setup.exe '/S /VOLFORMAT=0' -Wait -PassThru).ExitCode) $(Version) $(Entries)" '0 2 0 1.1 0'
-Remove-VolFormat; Offline $true; Check 'absent, hors ligne : installation' (Setup) 0; Check 'pas d''inscription' "$(Version)$(Entries)" 0; Check 'driver' (Get-Service xfsfsd).Status Running
-Offline $false; Check 'absent, en ligne : installation' (Setup) 0; Check 'installe, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
-Disk SAIN attach; $l = Letter SAIN; Check 'chkdsk apres toutes ces installations' (Chkdsk "${l}:") 0; Disk SAIN detach
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
 "echecs : $script:bad"; exit $script:bad

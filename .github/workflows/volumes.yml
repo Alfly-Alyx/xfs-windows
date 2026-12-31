@@ -13,9 +13,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update >/dev/null
-          sudo apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk qemu-utils xfsprogs cryptsetup-bin lvm2 >/dev/null
-          make -j"$(nproc)" ${{ github.ref_name == 'volumes/profile' && 'STATS=1' || '' }} driver setup build/uxfs_test.exe build/volfmt_test.exe >build.log 2>&1 || { tail -30 build.log; exit 1; }
-          mkdir files; cp build/XFS-for-Windows-setup.exe build/uxfs_test.exe build/volfmt_test.exe files; sudo tests/vm/${{ github.ref_name == 'volumes/luks' && 'volume_luks.sh' || 'volume_disks.sh' }} files; ls -l files
+          sudo apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk qemu-utils xfsprogs cryptsetup-bin lvm2 >/dev/null
+          make -j"$(nproc)" ${{ github.ref_name == 'volumes/profile' && 'STATS=1' || '' }} driver files build/uxfs_test.exe build/volfmt_test.exe >build.log 2>&1 || { tail -30 build.log; exit 1; }
+          mkdir files; cp -r 'build/XFS for Windows' build/uxfs_test.exe build/volfmt_test.exe files; sudo tests/vm/${{ github.ref_name == 'volumes/luks' && 'volume_luks.sh' || 'volume_disks.sh' }} files; ls -l files
       - uses: actions/cache/save@v4
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:

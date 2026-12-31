@@ -9,7 +9,7 @@ if ($turn) {
   if ($turn -ge 3) { Note 'ECHEC pas de reveil en trois essais'; Note 'FIN'; Stop-Computer -Force; exit } }
 Set-Content C:\t\commence ($turn + 1)
 if (!$turn) {
-$p = Start-Process C:\t\XFS-for-Windows-setup.exe /S -Wait -PassThru; Verdict ($p.ExitCode -eq 0) "programme d'installation : code $($p.ExitCode)" }
+. C:\t\install.ps1; $r = Steps 'C:\t\XFS for Windows' 0; Verdict ($r -eq 0) "installation, commandes du README : $r" }
 $exe = 'C:\Program Files\XFS for Windows\xfsunlock.exe'
 function Luks($arguments) { $p = Start-Process $exe $arguments -RedirectStandardInput C:\t\luks.key -RedirectStandardOutput C:\t\out.txt -PassThru; $null = $p.Handle
   if (!$p.WaitForExit(120000)) { $p.Kill(); return 'sans fin' }; "$($p.ExitCode) $([IO.File]::ReadAllText('C:\t\out.txt').Trim())" }

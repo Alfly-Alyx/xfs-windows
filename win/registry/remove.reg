@@ -1,0 +1,26 @@
+Windows Registry Editor Version 5.00
+
+; Everything that xfs-windows.reg, volformat.reg and "xfsunlock.exe /menu" have added
+[-HKEY_LOCAL_MACHINE\SOFTWARE\XFS for Windows]
+
+[-HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\EventLog\Application\XFS for Windows]
+
+[-HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\EventLog\System\xfsfsd]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\FileSystems\XFS]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\Checkers\XFS]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSUnlock]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSLock]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Drive\shell\XFSBitLocker]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1}]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F2}]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F3}]
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\XFSUnlock]
