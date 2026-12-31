@@ -610,9 +610,8 @@ void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno, int64_t bblen);
 void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 void	(*libxfs_written_hook)(struct xfs_buf *bp);
 void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
-void	(*libxfs_held_hook)(struct xfs_mount *mp, xfs_agnumber_t agno,
-			    xfs_agblock_t *bno, xfs_extlen_t *len);
-xfs_extlen_t (*libxfs_held_count_hook)(struct xfs_mount *mp, xfs_agnumber_t agno);
+void	(*libxfs_held_hook)(struct xfs_alloc_arg *args, xfs_agblock_t *bno, xfs_extlen_t *len);
+xfs_extlen_t (*libxfs_held_count_hook)(struct xfs_alloc_arg *args);
 
 /*
  * This is called from I/O verifiers on v5 superblock filesystems. In the

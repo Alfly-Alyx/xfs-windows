@@ -31,6 +31,7 @@ enum xc_error {
 	XC_READ_ONLY,
 	XC_DENIED,		/* file protected by chattr */
 	XC_TOO_BIG,
+	XC_BUSY,		/* something in the way can't be moved */
 };
 enum xc_error xc_error(int error);
 
@@ -42,7 +43,8 @@ struct xc_info {
 	char		label[13];
 	uint32_t	block_size;
 	uint32_t	sector_size;
-	uint64_t	total_blocks;
+	uint64_t	total_blocks;	/* without the journal */
+	uint64_t	size;		/* bytes, with it */
 	uint64_t	free_blocks;
 	uint64_t	root_ino;
 };
@@ -179,9 +181,34 @@ int xc_getxattr(struct xc_inode *ip, const char *name, void *buf,
 int xc_setxattr(struct xc_inode *ip, const char *name, const void *buf,
 		unsigned int len);
 
-/* Study: new size of the volume, and size of the disk, in bytes. The new size can be rounded. */
-int xc_resize(struct xc_vol *vol, uint64_t bytes, uint64_t disk);
+/* --- Size of the volume --- */
+
+/* Larger; disk: size of the partition, in bytes. The new size can be rounded down. */
+int xc_grow(struct xc_vol *vol, uint64_t bytes, uint64_t disk);
+/* The smallest size that is likely to work now. */
 int xc_smallest(struct xc_vol *vol, uint64_t *bytes);
+
+/*
+ * Smaller. After xc_shrink_begin(), nothing new goes to the part that will be cut. Then, until
+ * xc_shrink_find() returns 0: if it returns 1 and gives a file, xc_shrink_move() changes this file.
+ * Other changes can take place between these calls, and a power cut at any time only leaves a volume
+ * of the old size. xc_shrink_commit() then changes the size. An error: nothing is lost, and
+ * xc_shrink_end() gives up.
+ *
+ * changed(): another copy of this inode must be read again; inside xc_shrink_move().
+ */
+struct xc_moved {
+	uint64_t	ino, new_ino;	/* the file, and its number from now on */
+	uint64_t	off, len;	/* the part of its content that has a new place */
+};
+int xc_shrink_begin(struct xc_vol *vol, uint64_t bytes,
+		void (*changed)(void *ctx, uint64_t ino, uint64_t new_ino), void *ctx);
+int xc_shrink_find(struct xc_vol *vol, uint64_t *ino);
+int xc_shrink_move(struct xc_vol *vol, struct xc_moved *moved);
+int xc_shrink_commit(struct xc_vol *vol, uint64_t disk);
+void xc_shrink_end(struct xc_vol *vol);
+/* The same open file, under another number. */
+int xc_renumber(struct xc_inode *ip, uint64_t ino);
 
 /* --- Free space and moves --- */
 

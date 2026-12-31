@@ -1039,6 +1039,11 @@ forget_buf(
 		return;
 	bp->b_flags |= LIBXFS_B_STALE;
 	bp->b_flags &= ~(LIBXFS_B_DIRTY | LIBXFS_B_UPTODATE);
+	/* its group can leave the volume; found again, the buffer gets it back */
+	if (!node->cn_count && bp->b_pag) {
+		xfs_perag_put(bp->b_pag);
+		bp->b_pag = NULL;
+	}
 }
 
 /* step: sectors of a block; a buffer never starts elsewhere. */

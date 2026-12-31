@@ -148,6 +148,7 @@ xc_error(
 	case ENOTEMPTY:		return XC_NOT_EMPTY;
 	case EROFS:		return XC_READ_ONLY;
 	case EPERM:		return XC_DENIED;
+	case EBUSY:		return XC_BUSY;
 	case EFBIG:
 	case EMLINK:		return XC_TOO_BIG;
 	default:		return XC_IO;
@@ -554,6 +555,7 @@ do_umount(
 {
 	int			error = 0;
 
+	xc_shrink_forget(vol);
 	if (vol->journal.on) {
 		error = xc_log_counters(vol);
 		if (!error)
@@ -599,6 +601,7 @@ xc_get_info(
 	info->block_size = sb->sb_blocksize;
 	info->sector_size = sb->sb_sectsize;
 	info->total_blocks = sb->sb_dblocks - sb->sb_logblocks;
+	info->size = (uint64_t)sb->sb_dblocks << sb->sb_blocklog;
 	info->free_blocks = sb->sb_fdblocks < info->total_blocks ?
 			sb->sb_fdblocks : info->total_blocks;
 	info->free_blocks -= hidden < (int64_t)info->free_blocks ?
@@ -758,8 +761,8 @@ emit_one(
 	return !rd->stopped;
 }
 
-static NOINLINE int
-do_readdir(
+NOINLINE int
+xc_do_readdir(
 	struct xc_inode		*dir,
 	uint64_t		*pos,
 	int			*eof,
@@ -898,7 +901,7 @@ xc_readdir(
 	xc_emit_t		emit,
 	void			*ctx)
 {
-	return GUARD(VOL(dir), do_readdir(dir, pos, eof, emit, ctx));
+	return GUARD(VOL(dir), xc_do_readdir(dir, pos, eof, emit, ctx));
 }
 
 int

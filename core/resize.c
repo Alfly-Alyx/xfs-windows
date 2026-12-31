@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Study, not to be merged: changes the size of a mounted volume. Taken from xfs_fsops.c (Linux
+ * Changes the size of a mounted volume; what must leave the end first is in shrink.c. Taken from xfs_fsops.c (Linux
  * 6.6), Copyright (c) 2000-2005 Silicon Graphics, Inc.
  */
 #include "xfs_log_recover.h"
 #include "replay.h"
 #include "disk.h"
 #include "vol.h"
+#include "shrink.h"
 #include "xfs_ag.h"
 #include "xfs_ag_resv.h"
 #include "xfs_ialloc.h"
@@ -15,12 +16,13 @@
 void libxfs_trans_mod_sb(struct xfs_trans *tp, uint field, int64_t delta);
 
 /* Copies of the superblock at the start of the groups first to end - 1. */
-static int
-write_supers(
-	struct xfs_mount	*mp,
-	xfs_agnumber_t		first,
-	xfs_agnumber_t		end)
+int
+xc_write_supers(
+	struct xc_vol		*vol,
+	uint32_t		first,
+	uint32_t		end)
 {
+	struct xfs_mount	*mp = &vol->mp;
 	struct xfs_buf		*bp;
 	int			error = 0;
 	LIST_HEAD		(list);
@@ -68,7 +70,7 @@ new_groups(
 			error = xfs_buf_delwri_submit(&id->buffer_list);
 	}
 	if (!error)
-		error = write_supers(mp, old, count);
+		error = xc_write_supers(vol, old, count);
 	if (!error)
 		error = xc_disk_sync(fd);
 	if (!error)
@@ -157,7 +159,7 @@ do_resize(
 	if (!error)
 		error = xc_log_counters(vol);
 	if (!error)
-		error = write_supers(mp, 1, old);
+		error = xc_write_supers(vol, 1, old);
 	if (!error)
 		error = journal_commit(&vol->journal);
 	if (error)
@@ -178,45 +180,127 @@ do_resize(
 }
 
 int
-xc_resize(
+xc_set_size(
 	struct xc_vol		*vol,
 	uint64_t		bytes,
 	uint64_t		disk)
 {
 	xc_disk_resize(vol->xi.data.fd, disk);
-	return CHANGE(vol, do_resize(vol, bytes));
+	return do_resize(vol, bytes);
 }
 
-/* The smallest size that xc_resize() accepts now. */
+/*
+ * The last groups leave; they are empty. Linux can't replay that: the journal is ended cleanly, and
+ * one sector, the superblock, changes everything.
+ */
+int
+xc_drop_groups(
+	struct xc_vol		*vol,
+	uint32_t		count)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct journal		*j = &vol->journal;
+	struct xfs_sb		*sb = &mp->m_sb;
+	xfs_agnumber_t		old = sb->sb_agcount, agno;
+	xfs_rfsblock_t		blocks = count * (xfs_rfsblock_t)sb->sb_agblocks;
+	struct xfs_perag	*pag;
+	int			fd = vol->xi.data.fd, error;
+
+	error = xc_log_counters(vol);
+	if (!error)
+		error = journal_stop(j);
+	if (error)
+		return xc_op_done(vol, true, error);
+	for (agno = count; agno < old; agno++) {
+		pag = libxfs_perag_get(mp, agno);
+		xfs_ag_resv_free(pag);
+		sb->sb_fdblocks -= pag->pagf_freeblks + pag->pagf_flcount + pag->pagf_btreeblks;
+		sb->sb_icount -= pag->pagi_count;
+		sb->sb_ifree -= pag->pagi_freecount;
+		libxfs_perag_put(pag);
+	}
+	libxfs_bcache_forget(mp->m_ddev_targp, XFS_AGB_TO_DADDR(mp, count, 0),
+			     XFS_FSB_TO_BB(mp, sb->sb_dblocks - blocks), 1U << mp->m_blkbb_log);
+	xfs_free_perag_from(mp, count);
+	sb->sb_dblocks = blocks;
+	sb->sb_agcount = count;
+	mp->m_maxagi = min(mp->m_maxagi, count);
+	mp->m_alloc_set_aside = xfs_alloc_set_aside(mp);
+	error = xc_write_supers(vol, 0, 1);
+	if (!error)
+		error = xc_disk_sync(fd);
+	if (!error)
+		error = xc_disk_flush(fd);
+	/* the copies: as when Linux grows a volume, xfs_repair can find them late after a cut */
+	if (!error)
+		error = xc_write_supers(vol, 1, count);
+	if (!error)
+		error = xc_disk_sync(fd);
+	j->on = true;
+	return xc_op_done(vol, true, error);
+}
+
+static NOINLINE int
+do_grow(
+	struct xc_vol		*vol,
+	uint64_t		bytes,
+	uint64_t		disk)
+{
+	if (bytes < XFS_FSB_TO_B(&vol->mp, vol->mp.m_sb.sb_dblocks) || bytes > disk)
+		return -EINVAL;
+	if (vol->shrink)
+		return -EBUSY;
+	return xc_set_size(vol, bytes, disk);
+}
+
+int
+xc_grow(
+	struct xc_vol		*vol,
+	uint64_t		bytes,
+	uint64_t		disk)
+{
+	return CHANGE(vol, do_grow(vol, bytes, disk));
+}
+
+/* --- The smallest size --- */
+
+/*
+ * What is used, with the room that each group keeps for its trees, and a margin: the files must
+ * find a place, not always in one piece. The groups that will leave free their own trees.
+ */
 static NOINLINE int
 do_smallest(
 	struct xc_vol		*vol,
 	uint64_t		*bytes)
 {
 	struct xfs_mount	*mp = &vol->mp;
-	xfs_agnumber_t		last = mp->m_sb.sb_agcount - 1;
-	xfs_rfsblock_t		start = last * (xfs_rfsblock_t)mp->m_sb.sb_agblocks;
-	struct xfs_perag	*pag = xfs_perag_get(mp, last);
-	struct xfs_buf		*agbp;
-	struct xfs_btree_cur	*cur;
-	xfs_agblock_t		bno, min = XFS_MIN_AG_BLOCKS;
-	xfs_extlen_t		len;
-	int			found, error;
+	struct xfs_sb		*sb = &mp->m_sb;
+	uint64_t		used = sb->sb_dblocks - min(sb->sb_fdblocks, sb->sb_dblocks), all;
+	uint64_t		per_group = 0, need, least = 2ULL * sb->sb_agblocks, log_end;
+	struct xfs_perag	*pag;
+	xfs_agnumber_t		agno;
 
-	*bytes = XFS_FSB_TO_B(mp, mp->m_sb.sb_dblocks);
-	error = xfs_alloc_read_agf(pag, NULL, 0, &agbp);
-	if (!error) {
-		cur = xfs_allocbt_init_cursor(mp, NULL, agbp, pag, XFS_BTNUM_BNO);
-		error = xfs_alloc_lookup_le(cur, pag->block_count, 0, &found);
-		if (!error && found)
-			error = xfs_alloc_get_rec(cur, &bno, &len, &found);
-		if (!error && found && last && bno + len == pag->block_count)
-			*bytes = XFS_FSB_TO_B(mp, start + max(bno, min));
-		xfs_btree_del_cursor(cur, error);
-		xfs_buf_relse(agbp);
+	for_each_perag(mp, agno, pag)
+		per_group = max(per_group, (uint64_t)pag->pag_meta_resv.ar_reserved +
+				pag->pag_rmapbt_resv.ar_orig_reserved + 64);
+	all = sb->sb_dblocks;
+	need = used + used / 50 + XFS_B_TO_FSB(mp, 16 << 20);
+	need += ((need + sb->sb_agblocks - 1) / sb->sb_agblocks) * per_group;
+	log_end = XFS_FSB_TO_AGNO(mp, sb->sb_logstart) * (uint64_t)sb->sb_agblocks +
+		XFS_FSB_TO_AGBNO(mp, sb->sb_logstart) + sb->sb_logblocks;
+	if (sb->sb_logstart && log_end > max(need, least)) {
+		if (sb->sb_logblocks + per_group + 256 > sb->sb_agblocks)
+			need = log_end + per_group;	/* no other group can take it */
+		else if (sb->sb_logblocks > sb->sb_agblocks / 2)
+			/* nearly a whole group, the files in the others */
+			need = max(need, roundup_64(need - sb->sb_logblocks, sb->sb_agblocks) +
+					sb->sb_agblocks);
+		else
+			need += sb->sb_logblocks / 4;
 	}
-	xfs_perag_put(pag);
-	return error;
+	need = max(need, least);
+	*bytes = XFS_FSB_TO_B(mp, min(need, all));
+	return 0;
 }
 
 int
@@ -225,4 +309,11 @@ xc_smallest(
 	uint64_t		*bytes)
 {
 	return GUARD(vol, do_smallest(vol, bytes));
+}
+
+void
+xc_shrink_end(
+	struct xc_vol		*vol)
+{
+	xc_shrink_forget(vol);
 }

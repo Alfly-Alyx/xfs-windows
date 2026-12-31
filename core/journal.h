@@ -15,6 +15,15 @@
 
 struct logged;
 
+#define XC_MAX_OUT	2
+#define FEW_BLOCKS	64		/* what the trees of a group can ask for at once */
+struct xc_out {
+	xfs_agnumber_t	agno;
+	xfs_agblock_t	start, end;	/* zero end: not used */
+	xfs_agblock_t	trees;		/* the group's own blocks can stay before this one */
+	xfs_extlen_t	free;		/* blocks that are free there */
+};
+
 struct journal {
 	struct xlog	log;		/* l_curr_cycle, l_curr_block: the head */
 	struct xfs_mount *mp;
@@ -32,6 +41,12 @@ struct journal {
 	unsigned int	nr_ranges;
 	struct xc_range	held[XC_MAX_HELD];	/* see xc_hold() */
 	unsigned int	nr_held;
+	/* what shrink.c empties: nothing is allocated there any more */
+	xfs_agnumber_t	gone;		/* the first group to be removed; zero: none */
+	struct xc_out	out[XC_MAX_OUT];
+	int64_t		out_free;	/* free blocks there, as counted in m_withheld */
+	const void	*new_super;	/* see journal_begin_new() */
+	uint32_t	super_size;
 	uint32_t	nr_dirty;	/* to be journaled in this batch */
 	uint64_t	dirty_bytes;
 	uint64_t	cached_bytes;	/* at most, changed and still only in the cache of libxfs */
@@ -56,6 +71,16 @@ int journal_empty(struct journal *j);
 /* Clean end: the next mount will have nothing to replay. */
 int journal_stop(struct journal *j);
 void journal_free(struct journal *j);
+/*
+ * A new place for the journal, already formatted, with this cycle, for used sectors. After
+ * journal_end_old(), the old one is clean; the changes that libxfs made since the last commit must
+ * hold in one batch, the first of the new one. super: the first sector that makes it count.
+ */
+int journal_end_old(struct journal *j);
+int journal_begin_new(struct journal *j, xfs_daddr_t start, int cycle, int used,
+		const void *super, uint32_t size);
+bool journal_is_out(const struct journal *j, xfs_agnumber_t agno, xfs_agblock_t bno,
+		xfs_extlen_t len, bool trees);
 /* Blocks of this group that xc_hold() keeps. */
 xfs_extlen_t journal_held(struct xfs_mount *mp, xfs_agnumber_t agno);
 
