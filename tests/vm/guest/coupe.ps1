@@ -6,10 +6,22 @@ function Verdict($ok, $what) { if ($ok) { Note "OK $what" } else { Note "ECHEC $
 $dir = 'C:\Program Files\XFS for Windows'; $secret = ConvertTo-SecureString 'essai-xfs-essai-xfs-essai' -AsPlainText -Force
 # milliseconds after the false first sector; "seul": without BitLocker at all; "chiffre": during the encryption
 $cuts = 'seul', '0', '300', '700', '1200', '2000', '3500', 'chiffre'
+if (Test-Path C:\t\coupes.txt) { $cuts = @(Get-Content C:\t\coupes.txt) }
 $step = [int](Get-Content C:\t\etape -EA 0)
+# Windows was stopped by the host because it did not answer any more: which threads wait, and where?
+if (Test-Path C:\Windows\MEMORY.DMP) {
+  Note "copie de la memoire : $((Get-Item C:\Windows\MEMORY.DMP).Length)"
+  if (!(Test-Connection 10.0.2.2 -Count 1 -Quiet)) { Note 'HOTE reseau'; Stop-Computer -Force; exit }
+  [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $kd = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe'; Start-Sleep 15
+  Invoke-Expression (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1') *>&1 | Out-Null
+  Note "$((& C:\ProgramData\chocolatey\bin\choco.exe install windows-sdk-10-version-2104-windbg -y --no-progress 2>&1 | select -Last 3) -join ' ')"; Note "kd : $(Test-Path $kd)"
+  $k = Start-Process $kd '-z C:\Windows\MEMORY.DMP -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c "lm m xfsfsd; !locks; !stacks 2 xfsfsd; !stacks 2 fvevol; !process 0 0; q"' -RedirectStandardOutput C:\t\pile.txt -NoNewWindow -PassThru
+  if (!$k.WaitForExit(600000)) { $k.Kill() }; (Get-Content C:\t\pile.txt | select -First 1200) -split "`n" | ? { $_.Trim() } | group { [Math]::Floor($script:i++ / 40) } | % { Note ("PILE`n" + ($_.Group -join "`n")) }
+  Note 'FIN'; Stop-Computer -Force; exit }
 if (!$step) {
   Set-Content C:\t\etape 1; Note "$(bcdedit /set '{default}' recoveryenabled no) $(bcdedit /set '{default}' bootstatuspolicy ignoreallfailures)"; 'san policy=OnlineAll' | Set-Content C:\t\dp.txt; diskpart /s C:\t\dp.txt | Out-Null
   Get-Disk | ? IsOffline | % { Set-Disk $_.Number -IsOffline $false }; Get-Disk | ? IsReadOnly | % { Set-Disk $_.Number -IsReadOnly $false }
+  $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'; Set-ItemProperty $k CrashDumpEnabled 2; Set-ItemProperty $k NMICrashDump 1; Set-ItemProperty $k AutoReboot 1; Set-ItemProperty $k AlwaysKeepMemoryDump 1
   Note "BitLocker : $((Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools).ExitCode)"
   $p = Start-Process C:\t\XFS-for-Windows-setup.exe /S -Wait -PassThru; Verdict ($p.ExitCode -eq 0) "programme d'installation : code $($p.ExitCode)"
   Restart-Computer -Force; exit }
@@ -37,6 +49,6 @@ Find $step; $c = $cuts[$step - 1]; Set-Content C:\t\etape ($step + 1); Verdict (
 Write-VolumeCache C -EA 0
 $command = if ($c -eq 'seul') { 'ping -n 60 127.0.0.1' } else { "powershell -NoProfile -ExecutionPolicy Bypass -File C:\t\activer.ps1 ${l}:" }
 Start-Process "$dir\xfsbitlocker.exe" "${l}: $command" -RedirectStandardOutput C:\t\sortie.txt
-foreach ($i in 1..600) { $f = First; if ($(if ($c -eq 'chiffre') { $f -eq 'BitLocker' } else { $f -ne 'XFSB' })) { break }; Start-Sleep -Milliseconds 20 }
-if ($c -match '^\d+$') { Start-Sleep -Milliseconds ([int]$c) } elseif ($c -eq 'chiffre') { Start-Sleep 1 }
+foreach ($i in 1..600) { $f = First; if ($(if ($c -like 'chiffre*') { $f -eq 'BitLocker' } else { $f -ne 'XFSB' })) { break }; Start-Sleep -Milliseconds 20 }
+if ($c -match '^\d+$') { Start-Sleep -Milliseconds ([int]$c) } elseif ($c -like 'chiffre*') { Start-Sleep -Milliseconds $(if ($c -match '\d+') { [int]$Matches[0] } else { 1000 }) }
 Note "HOTE couper $c, premier secteur $(First)"; Start-Sleep 60; Note 'ECHEC pas de coupure'; Restart-Computer -Force
