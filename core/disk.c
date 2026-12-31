@@ -156,6 +156,27 @@ add_chunk(
 	return c;
 }
 
+/* All of it was written, and is still in memory: the disk has nothing to add. */
+static bool
+in_memory(
+	struct slot		*s,
+	uint64_t		off,
+	size_t			len)
+{
+	struct chunk		*c;
+	uint32_t		in, part, want;
+
+	for (; len; off += part, len -= part) {
+		in = off & (CHUNK_SIZE - 1);
+		part = CHUNK_SIZE - in < len ? CHUNK_SIZE - in : len;
+		want = ((1U << part / SECTOR) - 1) << in / SECTOR;
+		c = find_chunk(s, off >> CHUNK_SHIFT);
+		if (!c || (c->valid & want) != want)
+			return false;
+	}
+	return true;
+}
+
 ssize_t
 win_pread(
 	int			fd,
@@ -169,7 +190,8 @@ win_pread(
 
 	if (!s || off < 0 || ((off | len) & (SECTOR - 1)) ||
 	    (uint64_t)off > s->disk.size || len > s->disk.size - off ||
-	    len > INT32_MAX || s->disk.read(s->disk.ctx, buf, len, off)) {
+	    len > INT32_MAX || (!in_memory(s, off, len) &&
+				 s->disk.read(s->disk.ctx, buf, len, off))) {
 		errno = EIO;
 		return -1;
 	}

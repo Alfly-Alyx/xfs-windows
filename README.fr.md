@@ -155,6 +155,17 @@ reconnaissent pas ce disque : ne le formatez pas, rebranchez-le à un PC qui a X
 
 Avec une commande à la place de la fenêtre : `xfsbitlocker.exe X: manage-bde -on X: -pw`.
 
+**Problèmes connus.** Observés dans une machine virtuelle avec Windows Server 2022, quand le courant est
+coupé *pendant que BitLocker chiffre* :
+
+- Windows peut rester bloqué sur son logo au démarrage suivant (3 fois sur 7). Après un redémarrage forcé
+  du PC, Windows démarre, le disque est reconnu et aucun fichier n'a été abîmé.
+- Une fois, activer à nouveau BitLocker juste après une telle coupure a échoué, et le volume ne pouvait
+  plus être ouvert à la fin de l'essai. La cause n'est pas encore connue.
+
+Gardez donc une sauvegarde, branchez un PC portable au secteur, et ne coupez pas le courant avant la fin
+du chiffrement. Débrancher le disque à ce moment n'a pas provoqué ce problème dans nos essais.
+
 ### LUKS
 
 XFS for Windows déverrouille lui-même les volumes LUKS et lit le XFS qu'ils contiennent. **Ils sont
@@ -195,7 +206,8 @@ verrouillage, au retrait du disque et à l'arrêt de Windows. Deux limites :
   en veille, hibernation ou arrêt, le driver verrouille tous les volumes LUKS et efface leurs clés ;
   Windows ne lui dit pas si le PC va en veille ou en hibernation, il le fait donc dans les deux cas.
   Il faut ensuite les déverrouiller de nouveau, et un programme qui y lisait un fichier reçoit une
-  erreur.
+  erreur. Dans nos essais, la clé n'était plus en mémoire quand Windows a écrit son fichier
+  d'hibernation ; le réveil n'a pas encore pu être essayé.
 - Ce que les programmes lisent sur le volume est dans la mémoire de Windows, comme pour tout fichier :
   une partie peut se retrouver dans le fichier d'échange, le fichier d'hibernation ou un vidage après un
   écran bleu. Un vidage complet, ou du noyau, contient aussi la clé si un volume était déverrouillé.

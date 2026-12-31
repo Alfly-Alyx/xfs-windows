@@ -906,6 +906,8 @@ libxfs_buf_mark_dirty(
 	 */
 	bp->b_error = 0;
 	bp->b_flags &= ~LIBXFS_B_STALE;
+	if (libxfs_dirtied_hook && !(bp->b_flags & LIBXFS_B_DIRTY))
+		libxfs_dirtied_hook(bp);
 	bp->b_flags |= LIBXFS_B_DIRTY;
 }
 

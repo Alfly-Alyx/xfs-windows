@@ -437,8 +437,10 @@ step(
 	if (!j->on)
 		return 0;
 	if (!force) {
-		/* the buffers still in memory are not counted */
-		libxfs_bcache_flush();
+		/* gathering walks the whole cache: not after each operation */
+		if (BTOBB(j->dirty_bytes + j->cached_bytes) < j->log.l_logBBsize / 16)
+			return j->error;
+		journal_gather(j);
 		if (BTOBB(j->dirty_bytes) < j->log.l_logBBsize / 16)
 			return j->error;
 	}

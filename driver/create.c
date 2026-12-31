@@ -803,6 +803,7 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 {
 	struct vcb	*vcb = fcb->vcb;
 	BOOLEAN		now = !!(vcb->flags & VCB_HOTPLUG);
+	NTSTATUS	status;
 
 	if (!ccb->name || !vcb->writable || (vcb->flags & VCB_DISMOUNTED) || fcb->deleted)
 		return FALSE;
@@ -816,8 +817,11 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 		return now && vcb->dirty;
 	if (now) {
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-		flush_file(fcb);
+		fcb->waiting = FALSE;
+		status = flush_file(fcb);
 		ExReleaseResourceLite(&fcb->resource);
+		if (!NT_SUCCESS(status))
+			tell_lost(vcb, &ccb->name->path);
 	} else {
 		save_times(fcb);
 	}

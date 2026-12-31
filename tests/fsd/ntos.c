@@ -365,6 +365,15 @@ void announce_volume(BOOLEAN hidden, BOOLEAN left)
 NTSTATUS NTAPI my_RtlWriteRegistryValue(ULONG r, PCWSTR p, PCWSTR name, ULONG type, PVOID data, ULONG len)
 {
 	(void)r;
+	if (!wcscmp(name, L"Stats")) {		/* make STATS=1 */
+		const ULONGLONG	*t = data;
+		ULONG		i;
+
+		for (i = 0; i < len / 16; i++)
+			if (t[i * 2])
+				host_printf("H stats %u : %llu fois, %llu us\n", i, t[i * 2], t[i * 2 + 1]);
+		return STATUS_SUCCESS;
+	}
 	check(!wcscmp(p, L"\\Registry\\Machine\\System\\MountedDevices") && type == REG_BINARY && len == 5 && !memcmp(data, "disk1", 5) &&
 	      (!wcscmp(name, L"\\DosDevices\\E:") || !wcscmp(name, L"\\??\\Volume{1}")), "lettre gardee dans le registre");
 	registry++;
@@ -590,6 +599,10 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 				return finish(irp, STATUS_VERIFY_REQUIRED, 0);
 		}
 		if (sp->MajorFunction == IRP_MJ_WRITE) {
+			if (disk.broken) {
+				disk.broken--;
+				return finish(irp, STATUS_IO_DEVICE_ERROR, 0);
+			}
 			spared(off, len);
 			disk.writes++;
 			disk.written += len;
@@ -1179,7 +1192,16 @@ LONG chkdsk_events;
 LONG	mount_events;
 NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; mount_events += e == FSRTL_VOLUME_MOUNT; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
 
-LONG logged_events;
+LONG logged_events, lost_events, lost_messages;
+WCHAR lost_name[600];
+BOOLEAN NTAPI my_IoRaiseInformationalHardError(NTSTATUS s, PUNICODE_STRING n, PKTHREAD t)
+{
+	check(s == STATUS_LOST_WRITEBEHIND_DATA && !t && n->Length < sizeof(lost_name), "message d'ecriture perdue");
+	memcpy(lost_name, n->Buffer, n->Length);
+	lost_name[n->Length / 2] = 0;
+	lost_messages++;
+	return TRUE;
+}
 NTSTATUS NTAPI my_ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG max, PULONG used)
 {
 	static const WCHAR	name[] = L"\\Device\\HarddiskVolume5";
@@ -1203,6 +1225,14 @@ VOID NTAPI my_IoWriteErrorLogEntry(PVOID e)
 {
 	PIO_ERROR_LOG_PACKET	p = e;
 
+	if (p->ErrorCode == IO_LOST_DELAYED_WRITE) {
+		PWSTR	n = (PWSTR)((PUCHAR)p + p->StringOffset);
+
+		check(p->NumberOfStrings == 1 && !wcsncmp(n, lost_name, wcslen(n)), "evenement 50");
+		lost_events++;
+		my_ExFreePoolWithTag(e, 'gLoI');
+		return;
+	}
 	check(!held, "IoWriteErrorLogEntry avec un verrou");
 	check(p->ErrorCode == (NTSTATUS)0xC0040037 && p->NumberOfStrings == 1 &&
 	      !wcscmp((PWSTR)((PUCHAR)p + p->StringOffset), L"\\Device\\HarddiskVolume5"), "evenement 55");
@@ -1383,7 +1413,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
 	S(SeSinglePrivilegeCheck), S(ExCreateCallback), S(ExRegisterCallback),
-	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry),
+	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry), S(IoRaiseInformationalHardError),
 	{ "IoFileObjectType", &file_type },
 };
 

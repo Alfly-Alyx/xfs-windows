@@ -197,9 +197,9 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *unused, int show)
 	if (yes)
 		return say(IMPOSSIBLE, T("BitLocker is already on for this drive.", "BitLocker est déjà activé sur ce lecteur."));
 	if (!script && MessageBoxW(NULL, T("BitLocker encrypts the whole drive. Once it is encrypted, only computers that can open BitLocker can read it.\n\n"
-			"The window of Windows opens next: it asks for a password and for a place to keep the recovery key. Leave the drive connected until the encryption is over.\n\nContinue?",
+			"The window of Windows opens next: it asks for a password and for a place to keep the recovery key. Leave the drive connected until the encryption is over.\n\nKeep a backup of your files, and do not cut the power before the end: Windows could then stop on its logo at the next start, until the PC is restarted by force.\n\nContinue?",
 			"BitLocker chiffre tout le lecteur. Une fois chiffré, seuls les ordinateurs capables d'ouvrir BitLocker peuvent le lire.\n\n"
-			"La fenêtre de Windows s'ouvre ensuite : elle demande un mot de passe et un endroit où garder la clé de récupération. Laissez le lecteur branché jusqu'à la fin du chiffrement.\n\nContinuer ?"),
+			"La fenêtre de Windows s'ouvre ensuite : elle demande un mot de passe et un endroit où garder la clé de récupération. Laissez le lecteur branché jusqu'à la fin du chiffrement.\n\nGardez une sauvegarde de vos fichiers, et ne coupez pas le courant avant la fin : Windows pourrait alors rester bloqué sur son logo au démarrage suivant, jusqu'à un redémarrage forcé du PC.\n\nContinuer ?"),
 			TITLE, MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND) != IDOK)
 		return NOT_STARTED;
 

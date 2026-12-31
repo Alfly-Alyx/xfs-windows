@@ -554,6 +554,30 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		host_thread_run();
 		check(disk.writes == writes, "rien de plus a ecrire");
 		close(&o);
+	} else if (!strcmp(op, "broken")) {		/* the disk refuses to write, with "externe" */
+		static UCHAR	data[8192];
+
+		s = open_as(&o, a, access, FILE_OPEN_IF, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		host_thread_run();
+		check(NT_SUCCESS(write_at(&o, data, 100, 0, FALSE)), "ecriture dans le cache");
+		disk.broken = 1;
+		host_thread_run();
+		check(lost_messages == 1 && lost_events == 1 && wcsstr(lost_name, L"Volume5\\"), "perte dite, fichier ouvert");
+		check(NT_SUCCESS(write_at(&o, data, 100, 0, FALSE)), "ecriture dans le cache");
+		disk.broken = 1;
+		close(&o);
+		check(lost_messages == 2 && lost_events == 2, "perte dite a la fermeture");
+		disk.broken = 100000;			/* then the journal itself */
+		s = open_as(&o, "autre", access, FILE_CREATE, 0);
+		if (NT_SUCCESS(s))
+			close(&o);
+		check(lost_messages == 3 && lost_events == 3 && !wcscmp(lost_name, L"\\Device\\HarddiskVolume5"), "journal perdu");
+		host_thread_run();
+		check(lost_messages == 3, "dit une fois");
+		disk.broken = 0;
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */

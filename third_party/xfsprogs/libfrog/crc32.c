@@ -180,8 +180,39 @@ u32 __pure crc32c_le(u32 crc, unsigned char const *p, size_t len)
 	return crc32_le_generic(crc, p, len, NULL, CRC32C_POLY_LE);
 }
 #else
+#ifdef __x86_64__
+/* The instruction of SSE 4.2. It uses no SSE register: allowed in a kernel. */
+static int has_crc32c(void)
+{
+	static int	known;		/* 1: no, 2: yes */
+	unsigned int	a = 1, b, c = 0, d;
+
+	if (!known) {
+		__asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+		known = (c & (1U << 20)) ? 2 : 1;
+	}
+	return known == 2;
+}
+
+static u32 crc32c_hw(u32 crc, unsigned char const *p, size_t len)
+{
+	unsigned long long	sum = crc;
+
+	for (; len >= 8; p += 8, len -= 8)
+		__asm__("crc32q %1, %0" : "+r"(sum) : "m"(*(const unsigned long long *)p));
+	crc = sum;
+	for (; len; p++, len--)
+		__asm__("crc32b %1, %0" : "+r"(crc) : "m"(*p));
+	return crc;
+}
+#endif
+
 u32 __pure crc32c_le(u32 crc, unsigned char const *p, size_t len)
 {
+#ifdef __x86_64__
+	if (has_crc32c())
+		return crc32c_hw(crc, p, len);
+#endif
 	return crc32_le_generic(crc, p, len,
 			(const u32 (*)[256])crc32ctable_le, CRC32C_POLY_LE);
 }

@@ -862,6 +862,8 @@ flush_file(struct fcb *fcb)
 	return ios.Status;
 }
 
+#define NAME_OF(fcb)	CONTAINING_RECORD((fcb)->names.Flink, struct name, link)
+
 NTSTATUS
 flush_volume(struct vcb *vcb)
 {
@@ -878,8 +880,11 @@ flush_volume(struct vcb *vcb)
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 			one = flush_file(fcb);
 			ExReleaseResourceLite(&fcb->resource);
-			if (!NT_SUCCESS(one))
+			if (!NT_SUCCESS(one)) {
 				status = one;
+				if (!IsListEmpty(&fcb->names))
+					tell_lost(vcb, &NAME_OF(fcb)->path);
+			}
 		}
 		next = e->Flink;
 		put_fcb(fcb);
@@ -890,6 +895,7 @@ flush_volume(struct vcb *vcb)
 struct commit_job {
 	struct vcb	*vcb;
 	int		error;
+	BOOLEAN		dirty;
 };
 
 static void
@@ -900,6 +906,7 @@ do_commit(void *arg)
 	job->error = 0;
 	if (!job->vcb->vol || !job->vcb->writable)
 		return;
+	job->dirty = job->vcb->dirty;
 	job->vcb->dirty = FALSE;
 	job->error = xc_commit(job->vcb->vol);
 	if (!job->error)
@@ -920,6 +927,9 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
 		status = core_status(job.error);
 	if (NT_SUCCESS(status) && to_disk && !(vcb->flags & (VCB_LOST | VCB_DISMOUNTED)))
 		status = vol_flush(vcb);
+	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
+	    !InterlockedExchange(&vcb->told_lost, 1))
+		tell_lost(vcb, NULL);
 	STAT_END(STAT_COMMIT, begun);
 	return status;
 }
@@ -1023,6 +1033,7 @@ flush_waiting(struct vcb *vcb)
 {
 	PLIST_ENTRY	e;
 	struct fcb	*fcb;
+	NTSTATUS	status;
 
 	vcb->waiting = FALSE;
 	do {
@@ -1040,10 +1051,11 @@ flush_waiting(struct vcb *vcb)
 			break;
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 		fcb->waiting = FALSE;
-		if (!fcb->deleted)
-			flush_file(fcb);
+		status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
 		ExReleaseResourceLite(&fcb->resource);
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		if (!NT_SUCCESS(status) && !IsListEmpty(&fcb->names))
+			tell_lost(vcb, &NAME_OF(fcb)->path);
 		put_fcb(fcb);
 		ExReleaseResourceLite(&vcb->lock);
 	} while (TRUE);

@@ -145,6 +145,17 @@ recognize this disk: do not format it, connect it again to a PC that has XFS for
 
 With a command instead of the window: `xfsbitlocker.exe X: manage-bde -on X: -pw`.
 
+**Known problems.** Seen in a virtual machine with Windows Server 2022, when the power is cut *while
+BitLocker is encrypting*:
+
+- Windows can stop on its logo at the next start (3 times out of 7). After the PC is restarted by force,
+  Windows starts, the disk is recognized and no file was damaged.
+- Once, turning BitLocker on again just after such a cut failed, and the volume could not be opened at the
+  end of the test. The cause is not known yet.
+
+So keep a backup, plug in a laptop, and do not cut the power until the encryption is over. Unplugging the
+disk at that moment did not cause this in our tests.
+
 ### LUKS
 
 XFS for Windows unlocks LUKS volumes by itself and reads the XFS inside. **They are read-only**:
@@ -181,7 +192,8 @@ is removed and when Windows stops. Two limits:
 - **Sleep and hibernation**: hibernation writes the memory of the PC to the disk. Before each sleep,
   hibernation or shutdown, the driver locks all LUKS volumes and erases their keys; Windows does
   not tell it whether the PC will sleep or hibernate, so both do it. They must be unlocked again
-  after, and a program that was reading a file from them gets an error.
+  after, and a program that was reading a file from them gets an error. In our tests, the key was no longer
+  in memory when Windows wrote its hibernation file; waking up from it could not be tested yet.
 - What programs read from the volume is in the memory of Windows, like any file: a part of it can end up in
   the paging file, the hibernation file or a crash dump. A complete crash dump, or a kernel dump, also
   contains the key if a volume was unlocked. To avoid it, encrypt the disk of Windows, or choose the small memory dump.
