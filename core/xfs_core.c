@@ -554,6 +554,8 @@ do_umount(
 {
 	int			error = 0;
 
+	if (vol->journal.refused)
+		return -EIO;
 	if (vol->journal.on) {
 		error = xc_log_counters(vol);
 		if (!error)

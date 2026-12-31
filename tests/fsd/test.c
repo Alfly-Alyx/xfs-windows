@@ -48,7 +48,7 @@ static PVOID pool(SIZE_T n)
 	fail_in = f;
 	return p;
 }
-static void unpool(PVOID p) { if (p) ((void (NTAPI *)(PVOID))mock_symbol("ExFreePool"))(p); }
+void unpool(PVOID p) { if (p) ((void (NTAPI *)(PVOID))mock_symbol("ExFreePool"))(p); }
 
 /* Path after a relative link, as Windows computes it. */
 static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
@@ -130,6 +130,8 @@ NTSTATUS open_at(struct open *o, struct open *from, const WCHAR *path, ULONG cha
 		o->reparse = follow(&o->file, (PVOID)irp->Tail.Overlay.AuxiliaryBuffer);
 		unpool(irp->Tail.Overlay.AuxiliaryBuffer);
 	}
+	if (s == STATUS_REPARSE && o->info != IO_REPARSE_TAG_SYMLINK)
+		unpool(irp->Tail.Overlay.AuxiliaryBuffer);
 	if (s != STATUS_SUCCESS) {
 		check(!o->file.FsContext, "echec d'ouverture avec un FsContext");
 		unpool(o->file.FileName.Buffer);
@@ -137,6 +139,10 @@ NTSTATUS open_at(struct open *o, struct open *from, const WCHAR *path, ULONG cha
 		drop_vpb(o->vpb);
 	}
 	free_irp(irp);
+	if (s == STATUS_REPARSE && disk.flaky) {	/* a link that ops thinks is gone */
+		unpool(o->reparse);
+		s = STATUS_STOPPED_ON_SYMLINK;
+	}
 	return s;
 }
 

@@ -660,9 +660,11 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 				return finish(irp, STATUS_VERIFY_REQUIRED, 0);
 		}
 		if (sp->MajorFunction == IRP_MJ_WRITE) {
-			if (disk.broken) {
+			if (disk.before) {
+				disk.before--;
+			} else if (disk.broken) {
 				disk.broken--;
-				return finish(irp, STATUS_IO_DEVICE_ERROR, 0);
+				return finish(irp, disk.media ? STATUS_DEVICE_DATA_ERROR : STATUS_IO_DEVICE_ERROR, 0);
 			}
 			spared(off, len);
 			disk.writes++;
@@ -725,6 +727,8 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		}
 		return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
 	case IRP_MJ_FLUSH_BUFFERS:
+		if (disk.flaky && disk.broken && !disk.before)
+			return finish(irp, STATUS_IO_DEVICE_ERROR, 0);
 		host_trace('F', 0, NULL, 0);
 		/* fall through */
 	case IRP_MJ_PNP:
@@ -1267,7 +1271,7 @@ LONG	mount_events;
 NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; mount_events += e == FSRTL_VOLUME_MOUNT; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
 
 LONG logged_events, lost_events, lost_messages;
-WCHAR lost_name[600];
+WCHAR lost_name[4096];
 BOOLEAN NTAPI my_IoRaiseInformationalHardError(NTSTATUS s, PUNICODE_STRING n, PKTHREAD t)
 {
 	check(s == STATUS_LOST_WRITEBEHIND_DATA && !t && n->Length < sizeof(lost_name), "message d'ecriture perdue");

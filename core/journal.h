@@ -21,6 +21,7 @@ struct journal {
 	int		fd;
 	bool		on;
 	int		error;		/* first error: nothing more is written */
+	bool		refused;	/* by the disk, between two operations: still readable */
 	uint32_t	tid;
 	xfs_lsn_t	tail;		/* 0: everything is in its place */
 	xfs_lsn_t	old_tail;	/* see journal_start() */

@@ -240,13 +240,39 @@ mask_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLON
 	return status;
 }
 
+/*
+ * A disk that refuses a write may also have lost others that it had accepted, still in its own
+ * cache: nobody can tell. From then on nothing more is journaled: the next mount replays the
+ * journal, which has kept all that is needed. A defect of one place of the disk loses nothing
+ * else, and what follows says nothing about the disk.
+ */
+NTSTATUS
+write_result(struct vcb *vcb, NTSTATUS status)
+{
+	switch (status) {
+	case STATUS_DEVICE_DATA_ERROR:
+	case STATUS_CRC_ERROR:
+	case STATUS_INSUFFICIENT_RESOURCES:
+	case STATUS_VERIFY_REQUIRED:
+	case STATUS_MEDIA_WRITE_PROTECTED:
+	case STATUS_ACCESS_DENIED:
+	case STATUS_INVALID_PARAMETER:
+		break;
+	default:
+		if (!NT_SUCCESS(status) && !(vcb->flags & VCB_LOCKED))
+			vcb->suspect = TRUE;
+	}
+	return status;
+}
+
 NTSTATUS
 vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
 	ULONG_PTR *done)
 {
 	FOR_VOLUME(major == IRP_MJ_READ ? STAT_READ : STAT_WRITE, vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
 			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
-			disk_mdl(vcb->target, major, mdl, skip, len, off, done));
+			major == IRP_MJ_READ ? disk_mdl(vcb->target, major, mdl, skip, len, off, done) :
+			write_result(vcb, disk_mdl(vcb->target, major, mdl, skip, len, off, done)));
 }
 
 NTSTATUS
@@ -258,15 +284,16 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG 
 NTSTATUS
 vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 {
-	FOR_VOLUME(STAT_WRITE, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
 			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
-			disk_write(vcb->target, buf, len, off));
+			disk_write(vcb->target, buf, len, off)));
 }
 
 NTSTATUS
 vol_flush(struct vcb *vcb)
 {
-	FOR_VOLUME(STAT_FLUSH, disk_flush(vcb->target));
+	FOR_VOLUME(STAT_FLUSH, vcb->suspect ? STATUS_IO_DEVICE_ERROR :
+			write_result(vcb, disk_flush(vcb->target)));
 }
 
 /* The I/O manager frees irp->MdlAddress at the end of the request. */

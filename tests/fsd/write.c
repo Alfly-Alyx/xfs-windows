@@ -10,6 +10,9 @@
 
 #define ANY	7		/* all kinds of sharing */
 
+/* once the disk has refused writes, only the structure and what was safe before are known */
+#define check(ok, what)	check((ok) || disk.flaky, what)
+
 static UCHAR	data[4 << 20];
 static ULONG	line, moves;
 
@@ -113,9 +116,12 @@ static WCHAR *widen(const char *path, WCHAR *out)
 	return out;
 }
 
+static LONGLONG size_of(const char *path);
+
 static NTSTATUS open_as(struct open *o, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options)
 {
 	static WCHAR	w[5000];
+
 
 	widen(path, w);
 	return open_at(o, NULL, w, (ULONG)wcslen(w), access, ANY, disposition, options, 0);
@@ -144,6 +150,13 @@ static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, i
 		s = set(&o, class, &u, FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + u.r.FileNameLength, NULL, replace);
 	} else {
 		s = open_at(&dir, NULL, w, (ULONG)wcslen(w), FILE_ADD_FILE, ANY, FILE_OPEN, 0, SL_OPEN_TARGET_DIRECTORY);
+		if (s == STATUS_REPARSE) {		/* the directory is a link */
+			WCHAR	*real = dir.reparse;
+
+			s = open_at(&dir, NULL, real, (ULONG)wcslen(real), FILE_ADD_FILE, ANY, FILE_OPEN, 0, SL_OPEN_TARGET_DIRECTORY);
+			check(s == STATUS_SUCCESS, "dossier d'arrivee par un lien");
+			unpool(real);
+		}
 		if (NT_SUCCESS(s)) {
 			check(dir.info == FILE_EXISTS || dir.info == FILE_DOES_NOT_EXIST, "dossier d'arrivee");
 			u.r.FileNameLength = (ULONG)wcslen(w) * 2;
@@ -178,9 +191,13 @@ static NTSTATUS delete_file(const char *path, char mode)
 		      STATUS_DELETE_PENDING, "fichier en cours de suppression");
 		close(&other);
 	}
-	if (NT_SUCCESS(s))
-		check(open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT) ==
-		      STATUS_OBJECT_NAME_NOT_FOUND, "fichier supprime");
+	if (NT_SUCCESS(s)) {
+		NTSTATUS	gone = open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+
+		check(gone == STATUS_OBJECT_NAME_NOT_FOUND, "fichier supprime");
+		if (NT_SUCCESS(gone))
+			close(&third);
+	}
 	return s;
 }
 
@@ -365,6 +382,128 @@ out:
 }
 
 static void spaces(char *name);
+
+/* The volume is gone: Windows ends up dropping what it could not write. */
+static void give_up_pages(void)
+{
+	run_background();
+	cache_forgets = TRUE;
+	lazy_writer(1);
+	cache_forgets = FALSE;
+	run_background();
+}
+
+static NTSTATUS eject(void)
+{
+	NTSTATUS	s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
+
+	if (disk.flaky && !NT_SUCCESS(s)) {	/* unplugged, plugged in again */
+		disk.gone = TRUE;
+		s = pnp(IRP_MN_SURPRISE_REMOVAL);
+		give_up_pages();
+		disk.gone = FALSE;
+	}
+	run_background();		/* closes put off for later */
+	return s;
+}
+
+static BOOLEAN all_are(const UCHAR *p, ULONG n, UCHAR want)
+{
+	while (n && *p == want)
+		p++, n--;
+	return !n;
+}
+
+/*
+ * The disk refuses a write that adds something to the file: the error is not enough, the file
+ * must not show the old content of its new blocks either, now or after the next mount.
+ * media: a defect of the disk at this place; otherwise, nothing more is journaled.
+ */
+static NTSTATUS denied(const char *path, BOOLEAN media)
+{
+	const ACCESS_MASK access = FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE;
+	static const struct { ULONG off, len, before; const char *what; } t[] = {
+		{ 8192, 65536, 0, "ajout refuse" },
+		{ 8192, 3 << 20, 1, "ajout refuse au milieu" },
+		{ 4096, 8192, 0, "fin du dernier bloc et ajout refuses" },
+		{ 5 << 20, 65536, 0, "ajout refuse loin de la fin" },
+	};
+	struct open	o;
+	NTSTATUS	s;
+	LONGLONG	size;
+	ULONG		i, got;
+	int		turn;
+
+	disk.media = media;
+	/* old content on the free part of the disk */
+	s = open_as(&o, "ancien", access, FILE_CREATE, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	memset(data, 0xAA, sizeof(data));
+	for (i = 0; i < 40; i++)
+		check(NT_SUCCESS(write_at(&o, data, sizeof(data), (LONGLONG)i * sizeof(data), TRUE)), "ancien contenu");
+	close(&o);
+	s = delete_file("ancien", 'd');
+	if (NT_SUCCESS(s))
+		s = open_as(&o, path, access, FILE_CREATE, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	memset(data, 0x55, 5000);
+	check(NT_SUCCESS(write_at(&o, data, 5000, 0, FALSE)), "debut du fichier");
+	check(NT_SUCCESS(flush(&o)), "debut du fichier enregistre");
+	for (i = 0; i < RTL_NUMBER_OF(t); i++) {
+		memset(data, 0x77, t[i].len);
+		disk.before = t[i].before;
+		disk.broken = 1;
+		check(!NT_SUCCESS(write_at(&o, data, t[i].len, t[i].off, TRUE)), t[i].what);
+		disk.before = disk.broken = 0;
+		run_background();
+		size = size_of(path);
+		if (size != 5000)
+			host_printf("%s : %lld octets au lieu de 5000\n", t[i].what, size);
+		check(size == 5000, t[i].what);
+	}
+	/* a hole in the middle, without then with the cache */
+	s = set_size(&o, 2 << 20);
+	check(NT_SUCCESS(s) || !media, "taille");
+	disk.broken = 1;
+	check(!NT_SUCCESS(write_at(&o, data, 65536, 1 << 20, TRUE)), "ecriture refusee dans un trou");
+	close(&o);
+	for (turn = 0; turn < 2; turn++) {
+		disk.flaky = !media;		/* cannot be ejected */
+		s = eject();
+		disk.flaky = FALSE;
+		if (NT_SUCCESS(s))
+			s = mount();
+		if (NT_SUCCESS(s))
+			s = open_as(&o, path, access, FILE_OPEN, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		size = size_of(path);
+		check(size == 5000 || (media && size == 2 << 20), "taille au retour");
+		check(NT_SUCCESS(read_at(&o, data, 2 << 20, 0, FALSE, &got)) && got == size, "relecture");
+		check(all_are(data, 5000, 0x55), "debut intact");
+		check(size < 5000 || all_are(data + 5000, (ULONG)size - 5000, 0), turn ? "ancien contenu, cache" : "ancien contenu");
+		if (!turn) {
+			memset(data, 0x77, 4096);
+			check(NT_SUCCESS(write_at(&o, data, 4096, 512 << 10, FALSE)), "ecriture dans le cache");
+			disk.broken = 100000;
+			lazy_writer(1);
+			close(&o);
+			run_background();
+			disk.gone = TRUE;
+			pnp(IRP_MN_SURPRISE_REMOVAL);
+			give_up_pages();
+			disk.gone = FALSE;
+			disk.broken = 0;
+			s = mount();
+			if (!NT_SUCCESS(s))
+				return s;
+		}
+	}
+	close(&o);
+	return s;
+}
 
 /* The first sector looks like the one of NTFS on the disk, and like XFS for any program. */
 static NTSTATUS mask(int what)
@@ -558,6 +697,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 	} else if (!strcmp(op, "broken")) {		/* the disk refuses to write, with "externe" */
 		static UCHAR	data[8192];
 
+		disk.media = TRUE;
 		s = open_as(&o, a, access, FILE_OPEN_IF, 0);
 		if (!NT_SUCCESS(s))
 			return s;
@@ -579,6 +719,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		check(lost_messages == 3, "dit une fois");
 		disk.broken = 0;
 		s = STATUS_SUCCESS;
+	} else if (!strcmp(op, "denied")) {
+		s = denied(a, *b);
 	} else if (!strcmp(op, "lost")) {		/* an ordinary copy, then the disk refuses */
 		static UCHAR		data[8192];
 		static const char	*when[] = { "en une seconde", "vidage du volume", "verrouillage", "demontage", "arret" };
@@ -587,6 +729,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		LONG			said;
 		int			i;
 
+		disk.media = TRUE;
 		for (i = 0; i < 10; i++) {		/* 5 to 9: the cache tried first, and forgot */
 			s = open_as(&o, a, access, FILE_OPEN_IF, 0);
 			if (!NT_SUCCESS(s))
@@ -629,7 +772,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			} else {
 				lazy_writer(1);
 				run_background();
-				check(!dirty_pages(), "ecrit ensuite");
+				/* once the journal is refused, nothing gets a place on the disk any more */
+				check(!dirty_pages() || lost_messages == said + 2, "ecrit ensuite");
 				s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
 				run_background();
 				if (NT_SUCCESS(s))
@@ -658,10 +802,17 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "mask")) {		/* mask 1, mask 0; mask 2: the program ends */
 		s = mask(atoi(a));
+	} else if (!strcmp(op, "flaky")) {		/* accepts a writes, refuses b, then accepts again */
+		disk.before = atoi(a);
+		disk.broken = atoi(b);
+		disk.flaky = TRUE;
+		host_trace('X', line, NULL, 0);
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "remount")) {
 		mask(2);
-		s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
-		run_background();		/* closes put off for later */
+		s = eject();
+		if (disk.flaky)
+			give_up_pages();
 		check_clean("ejection");
 		if (NT_SUCCESS(s))
 			s = mount();
@@ -734,6 +885,10 @@ void write_test(const char *ops)
 		sscanf(text, "%19s %4999s %4999s", op, a, b);
 		spaces(a);
 		spaces(b);
+		if (disk.flaky && !(disk.dev.Vpb->Flags & VPB_MOUNTED) && !NT_SUCCESS(mount())) {
+			host_printf("N %u montage\n", line);	/* refused writes, too */
+			continue;
+		}
 		busy_close = !rnd(5);
 		s = one(op, a, b, text);
 		busy_close = FALSE;
@@ -742,22 +897,25 @@ void write_test(const char *ops)
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
 			     s == STATUS_OBJECT_PATH_NOT_FOUND)) {
 			host_printf("F %u %lld\n", line, size_of(a));
+		} else if (!NT_SUCCESS(s) && disk.flaky) {
+			host_printf("N %u %x\n", line, s);
 		} else if (!NT_SUCCESS(s)) {
 			host_printf("ERREUR ligne %u : %x : %.200s\n", line, s, text);
 			if (++errors > 5)
 				return;
 		}
-		host_trace(!strcmp(op, "commit") || !strcmp(op, "remount") || !strcmp(op, "lock") ? 'C' : 'O', line, NULL, 0);
+		host_trace(!disk.flaky && (!strcmp(op, "commit") || !strcmp(op, "remount") || !strcmp(op, "lock")) ? 'C' : 'O', line, NULL, 0);
 		if (!rnd(4))
 			lazy_writer(1 + rnd(4));
 		if (!rnd(4))
 			run_background();
 	}
 	mask(2);
-	s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
+	s = eject();
+	if (disk.flaky)
+		give_up_pages();
 	if (s)
 		check(FALSE, "ejection a la fin");
-	run_background();
 	check_clean("fin");
 	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %u TRIM pendant autre chose, %llu Mio en TRIM\n", line, reports, moves, asynchronous, slow_trims,
 		    disk.trimmed >> 20);

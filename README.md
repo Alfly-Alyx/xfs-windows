@@ -29,6 +29,9 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
 - Changes go through the XFS journal, in the format of Linux. When a disk is unplugged
   without being ejected, the next mount, on Windows or on Linux, replays the journal: the
   filesystem stays consistent. As with NTFS, what a program had not saved yet is lost.
+- When a disk refuses a write, Windows says which file is concerned. The volume then stays readable, but
+  no more changes are saved until the disk is connected again, or Windows restarts: a disk that refuses
+  a write may also have lost others. A defect at one place of the disk only concerns the file there.
 - The removal policy of the Device Manager is followed. With "Quick removal", the default for
   USB disks, a large write goes to the disk at once and a small one within about a second, as
   with FAT, and everything is written when the file is closed. With "Better performance",
@@ -195,15 +198,11 @@ recognize this disk: do not format it, connect it again to a PC that has XFS for
 
 With a command instead of the window: `xfsbitlocker.exe X: manage-bde -on X: -pw`.
 
-**Known problems.** Seen in a virtual machine with Windows Server 2022, when the power is cut *while
-BitLocker is encrypting*:
-
-- Windows can stop on its logo at the next start (4 times out of 16). After the PC is restarted by force,
-  Windows starts, the disk is recognized and no file was damaged.
-- Turning BitLocker on again just after such a cut can fail (2 times out of 8 in the last test), and the volume
-  then can't be opened until Windows restarts. After it, the volume was read again and no file was damaged.
-
-The causes are not known yet.
+**Known problem.** After a power cut *while BitLocker is encrypting*, turning BitLocker on again can fail,
+and the volume then can't be opened until Windows restarts. After it, the volume was read again and no file was
+damaged. Seen 2 times out of 8 in one test on a virtual machine with Windows Server 2022, and not in the 15
+tries that followed: the cause is not known. The hang of Windows at the start after such a cut, in the first
+versions, is fixed.
 
 So keep a backup, plug in a laptop, and do not cut the power until the encryption is over. Unplugging the
 disk at that moment did not cause this in our tests.

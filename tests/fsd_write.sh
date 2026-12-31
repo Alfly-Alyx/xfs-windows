@@ -4,6 +4,7 @@
 # simulated power cuts. As root. NB: operations; COUPURES: cuts; GRAINE: seed.
 # MASQUE=1: the first sector is disguised and restored all along, as when BitLocker is turned on;
 # after each cut, the driver mounts the disk before Linux, and can be cut off as well.
+# REFUS=1: from time to time the disk refuses writes, then accepts them again.
 # GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +33,10 @@ one()	# seed sector external free-space mkfs options
 		printf '#!/bin/bash\ncd "%s"; echo commit >rien; lance "$1" rien "$2" %s\n' "$T/$g" "$sector" >reprise; chmod +x reprise
 		export REPRISE=$T/$g/reprise WINE WINEPREFIX DELAI T VISIBLE=1
 	fi
+	if [ -n "${REFUS:-}" ]; then
+		awk -v g="$g" 'BEGIN { srand(g) } { print } $1 != "have" && ++n > 250 && rand() < .01 {
+			split("1 1 2 5 40", many); print "flaky", int(rand() * 40), many[int(rand() * 5) + 1] }' ops >o && mv o ops
+	fi
 	truncate -s 1G base.img
 	mkfs.xfs -q "$@" base.img && mount -o loop base.img mnt || return 1
 	PLEIN=$left $P prepare ops mnt; code=$?; umount mnt; [ $code = 0 ] || return 1
@@ -39,7 +44,8 @@ one()	# seed sector external free-space mkfs options
 	lance v.img ops trace "$sector" ${ext:+externe} >win.raw 2>err
 	code=$?; tr -d '\r' <win.raw >win.log
 	[ $code = 0 ] || { echo "code $code"; grep -av '^[HF] ' win.log | head -12; return 1; }
-	$P check v.img ops win.log && $P cut base.img trace ops win.log cut "$g" "$COUPURES"
+	[ -n "${REFUS:-}" ] || $P check v.img ops win.log || return 1
+	$P cut base.img trace ops win.log cut "$g" "$COUPURES"
 }
 essai()
 {

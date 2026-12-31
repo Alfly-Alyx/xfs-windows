@@ -28,6 +28,7 @@ struct open_job {
 	BOOLEAN			created;
 	char			utf8[NAME_CHARS * 3];	/* last name; root: empty */
 	LONG			len;
+	ULONG			cut;		/* the last name, not in chars: SL_OPEN_TARGET_DIRECTORY */
 	ULONG			unparsed;	/* STATUS_REPARSE */
 	REPARSE_DATA_BUFFER	*link;
 	struct lookup		lookup;
@@ -119,7 +120,7 @@ walk(struct open_job *job, struct xc_inode **ipp)
 				error = read_reparse(ip, job->link, &size);
 			}
 			xc_iput(ip);
-			job->unparsed = (job->chars - end) * sizeof(WCHAR);
+			job->unparsed = (job->chars + job->cut - end) * sizeof(WCHAR);
 			return error ? core_status(error) : STATUS_REPARSE;
 		}
 		if (job->path[job->path_chars - 1] != L'\\')
@@ -644,7 +645,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	struct ccb		*from = NULL;
 	struct open_job		*job;
 	BOOLEAN			must_be_dir = FALSE, target = !!(sp->Flags & SL_OPEN_TARGET_DIRECTORY);
-	ULONG			all_access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, last = 0;
+	ULONG			all_access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, last = 0, cut = 0;
 	NTSTATUS		status;
 
 	if (sp->Flags & SL_OPEN_PAGING_FILE)
@@ -708,7 +709,9 @@ do_create(struct vcb *vcb, PIRP irp)
 			return STATUS_OBJECT_NAME_INVALID;
 		for (last = chars; last && name[last - 1] != L'\\'; last--)
 			;
+		cut = chars;
 		chars = last > 1 ? last - 1 : last;
+		cut -= chars;
 	}
 
 	job = fsd_alloc(sizeof(*job));
@@ -718,6 +721,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	job->start = from ? FCB(related)->st.ino : vcb->info.root_ino;
 	job->name = name;
 	job->chars = chars;
+	job->cut = cut;
 	job->exact = !!(sp->Flags & SL_CASE_SENSITIVE);
 	job->open_link = !!(options & FILE_OPEN_REPARSE_POINT);
 	job->path_chars = from ? from->name->path.Length / sizeof(WCHAR) : 1;

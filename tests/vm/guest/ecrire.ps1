@@ -47,6 +47,13 @@ Essai 'jonction vers C:' { Test-Path "$l\jc\load.exe" }
 Essai 'lien casse et boucle : erreur, pas de blocage' { $e = 0; foreach ($n in 'casse', 'boucle') { try { [IO.File]::ReadAllText("$l\$n") } catch { $e++ } }; $e -eq 2 }
 Note "dir : $((cmd /c "dir /A $l" | Select-String '<') -join ' ; ')"
 Essai 'types vus par PowerShell' { "$((Get-Item "$l\jonc").LinkType) $((Get-Item "$l\drel").LinkType) $((Get-Item "$l\rel").LinkType)" -eq 'Junction SymbolicLink SymbolicLink' }
+Essai 'renommer, lier et creer a travers un lien vers un dossier' {
+	New-Item -ItemType Directory "$v\tr\vrai" | Out-Null; Mk "/D $v\tr\lien vrai"; Mk "/J $v\tr\jonc $v\tr\vrai"
+	'un' | Set-Content "$v\tr\un"; 'deux' | Set-Content "$v\tr\deux"
+	cmd /c "move $v\tr\un $v\tr\lien\a" | Out-Null; cmd /c "move $v\tr\deux $v\tr\jonc\b" | Out-Null
+	Mk "/H $v\tr\lien\c $v\tr\vrai\a"; 'trois' | Set-Content "$v\tr\jonc\d"
+	$r = "$(Get-Content "$v\tr\vrai\a") $(Get-Content "$v\tr\vrai\b") $(Get-Content "$v\tr\vrai\c") $(Get-Content "$v\tr\vrai\d") $((Get-ChildItem "$v\tr").Count)"
+	cmd /c "rd /s /q $v\tr"; if ($r -ne 'un deux un trois 3') { Note "  $r" }; $r -eq 'un deux un trois 3' }
 Essai 'dossier : pas un lien physique' { cmd /c "mklink /H $v\cible\g $v\cible\f" | Out-Null; $r = "[$((Get-Item "$v\cible").LinkType)] $((Get-Item "$v\cible\g").LinkType)"; Remove-Item "$v\cible\g"; $r -eq '[] HardLink' }
 Essai 'fsutil reparsepoint' { (fsutil reparsepoint query "$l\jonc") -join ' ' -match '0xa0000003' }
 Essai 'ecrire a travers un lien' { Add-Content "$l\rel" 'deux'; (Get-Content "$v\cible\f").Count -eq 2 -and (Get-Item "$l\rel").LinkType -eq 'SymbolicLink' }

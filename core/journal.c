@@ -676,8 +676,10 @@ journal_commit(
 	if (!j->on || j->error)
 		return j->error;
 	journal_gather(j);
-	if (!j->error && j->nr_dirty)
+	if (!j->error && j->nr_dirty) {
 		fail(j, write_batch(j));
+		j->refused = j->error != 0;
+	}
 	return j->error;
 }
 

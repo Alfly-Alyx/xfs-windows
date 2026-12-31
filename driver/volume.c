@@ -776,6 +776,7 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 {
 	NTSTATUS	status;
 	KIRQL		irql;
+	LONG		lost = vcb->told_lost;
 
 	/* file: the only open file allowed */
 	if ((vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)) ||
@@ -787,7 +788,8 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 		status = flush_volume(vcb);
 		if (NT_SUCCESS(status) && vcb->dirty)
 			status = commit(vcb, TRUE);
-		if (!NT_SUCCESS(status))
+		/* the user already knows, and nothing more can be saved: let the disk go */
+		if (!NT_SUCCESS(status) && !lost)
 			return status;
 		purge(vcb);
 		close_core(vcb);
@@ -821,6 +823,8 @@ unlock_volume(struct vcb *vcb)
 	if (vcb->bad)
 		return;
 	vcb->writable = can_write(vcb, vcb->super);
+	vcb->told_lost = 0;
+	vcb->suspect = FALSE;			/* the journal is replayed, after a flush */
 	if (!NT_SUCCESS(core_run(do_mount, &job)) || job.error)
 		dismount(vcb);
 }

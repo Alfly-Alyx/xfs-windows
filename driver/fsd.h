@@ -153,6 +153,7 @@ struct vcb {				/* extension of the volume device */
 	LONG		told, logged;		/* Windows knows that it is damaged */
 	LONG		alerted;		/* alert.c, or already damaged at the mount */
 	LONG		told_lost;		/* and that the journal could not be written */
+	BOOLEAN		suspect;		/* see write_result() */
 	LONG		announced;		/* Windows knows that it is mounted */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
 	PVOID		super;			/* first sector, for verification */
@@ -252,6 +253,7 @@ NTSTATUS vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID ou
 		   ULONG out_len);
 NTSTATUS vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS vol_flush(struct vcb *vcb);
+NTSTATUS write_result(struct vcb *vcb, NTSTATUS status);	/* up to DISPATCH_LEVEL */
 NTSTATUS lock_user_buffer(PIRP irp, ULONG len, LOCK_OPERATION op);
 
 /* names.c */
