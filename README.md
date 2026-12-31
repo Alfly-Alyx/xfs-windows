@@ -137,8 +137,10 @@ Limits:
   change.
 - Making a volume smaller changes the inode number of the files that have to move. A program that recognizes files by this
   number, for example some backup programs, can take them for new ones.
-- BitLocker: the size can't be changed while BitLocker is on. The driver refuses before it writes anything.
-  Turn BitLocker off, change the size, then turn it on again.
+- BitLocker: the size changes while the volume is unlocked, and the protection stays on. When a volume grows, XFS first
+  waits until BitLocker has declared the added room encrypted, usually one second. If that has not happened after two
+  minutes, XFS keeps its size inside the larger partition and nothing is lost. A power cut during the operation was
+  tested without BitLocker only.
 - PowerShell: `Resize-Partition` answers "Not Supported" and changes nothing. Use Disk Management or `diskpart`.
 - LUKS volumes are read-only, so their size does not change.
 - After a power cut during the operation, let Windows mount the disk again before you check it on Linux: the driver then
