@@ -306,7 +306,7 @@ do_same_disk(void *arg)
 	job->same = same_disk(job->vcb);
 }
 
-static NTSTATUS
+NTSTATUS
 overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 {
 	struct vcb	*vcb = fcb->vcb;
@@ -648,8 +648,64 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	return status;
 }
 
+/*
+ * Without the cache, on blocks that already have their place: several writes at the same time, as
+ * NTFS allows, and nothing to journal but the dates. STATUS_RETRY: to be done the ordinary way.
+ */
 static NTSTATUS
-write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
+write_in_place(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, ULONG len,
+	       BOOLEAN through, BOOLEAN *sent)
+{
+	struct vcb	*vcb = fcb->vcb;
+	ULONGLONG	end = off.QuadPart + len;
+	NTSTATUS	status = STATUS_RETRY;
+
+	if (off.QuadPart < 0 || (off.QuadPart & (vcb->sector - 1)) ||
+	    end > (ULONGLONG)fcb->header.FileSize.QuadPart)
+		return status;
+	ExAcquireResourceSharedLite(&fcb->resource, TRUE);
+	if (fcb->section.DataSectionObject) {
+		ExReleaseResourceLite(&fcb->resource);
+		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+		status = drop_cache(fcb, off, len);
+		ExConvertExclusiveToSharedLite(&fcb->resource);
+		if (!NT_SUCCESS(status))
+			goto out;
+		status = STATUS_RETRY;
+	}
+	if (end > (ULONGLONG)fcb->header.FileSize.QuadPart)
+		goto out;
+	if (!FsRtlCheckLockForWriteAccess(fcb->lock, irp)) {
+		status = STATUS_FILE_LOCK_CONFLICT;
+		goto out;
+	}
+	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	if (fcb->mapped && !(vcb->flags & (VCB_LOST | VCB_LOCKED)) &&
+	    in_place(fcb, off.QuadPart, end)) {
+		touch(fcb, CCB(file));
+		if (!through && !IoIsOperationSynchronous(irp) &&
+		    start_transfer(fcb, irp, off.QuadPart, len, TRUE)) {
+			*sent = TRUE;
+			return STATUS_PENDING;
+		}
+		status = overwrite(fcb, irp->MdlAddress, off.QuadPart, len);
+	}
+	ExReleaseResourceLite(&fcb->map_lock);
+out:
+	ExReleaseResourceLite(&fcb->resource);
+	if (!NT_SUCCESS(status) || status == STATUS_RETRY)
+		return status;
+	irp->IoStatus.Information = len;
+	/* the place itself may not be in the journal yet */
+	if (through)
+		status = vcb->dirty ? commit(vcb, TRUE) : vol_flush(vcb);
+	if (NT_SUCCESS(status) && (file->Flags & FO_SYNCHRONOUS_IO))
+		file->CurrentByteOffset.QuadPart = end;
+	return status;
+}
+
+static NTSTATUS
+write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *sent)
 {
 	PFILE_OBJECT	file = sp->FileObject;
 	LARGE_INTEGER	off = sp->Parameters.Write.ByteOffset;
@@ -687,6 +743,9 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 			return STATUS_INVALID_PARAMETER;
 		status = lock_user_buffer(irp, len, IoReadAccess);
 		if (!NT_SUCCESS(status))
+			return status;
+		status = write_in_place(fcb, irp, file, off, len, through, sent);
+		if (status != STATUS_RETRY)
 			return status;
 	} else {
 		/* wait until the cache has written a part of what it holds */
@@ -780,12 +839,11 @@ fsd_write(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	PIO_STACK_LOCATION	sp = SP(irp);
 	struct fcb		*fcb;
 
-	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !sp->FileObject || !(fcb = FCB(sp->FileObject)))
 		return STATUS_INVALID_DEVICE_REQUEST;
 	switch (fcb->kind) {
 	case FCB_VOLUME:	return write_volume(fcb->vcb, irp, sp);
-	case FCB_FILE:		return write_file(fcb->vcb, fcb, irp, sp);
+	case FCB_FILE:		return write_file(fcb->vcb, fcb, irp, sp, sent);
 	default:		return STATUS_INVALID_DEVICE_REQUEST;
 	}
 }

@@ -14,10 +14,10 @@ if (Test-Path C:\Windows\MEMORY.DMP) {
   if (!(Test-Connection 10.0.2.2 -Count 1 -Quiet)) { Note 'HOTE reseau'; Stop-Computer -Force; exit }
   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $kd = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe'; Start-Sleep 15
   Invoke-Expression (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1') *>&1 | Out-Null
-  Note "$((& C:\ProgramData\chocolatey\bin\choco.exe install windows-sdk-10-version-2104-windbg -y --no-progress 2>&1 | select -Last 3) -join ' ')"; Note "kd : $(Test-Path $kd)"
-  $k = Start-Process $kd '-z C:\Windows\MEMORY.DMP -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c "lm m xfsfsd; !locks; !stacks 2 xfsfsd; !stacks 2 fvevol; !process 0 0; q"' -RedirectStandardOutput C:\t\pile.txt -NoNewWindow -PassThru
-  if (!$k.WaitForExit(600000)) { $k.Kill() }; (Get-Content C:\t\pile.txt | select -First 1200) -split "`n" | ? { $_.Trim() } | group { [Math]::Floor($script:i++ / 40) } | % { Note ("PILE`n" + ($_.Group -join "`n")) }
-  Note 'FIN'; Stop-Computer -Force; exit }
+  Note "$((& C:\ProgramData\chocolatey\bin\choco.exe install windows-sdk-10-version-2004-windbg -y --no-progress 2>&1 | select -Last 3) -join ' ')"; Note "kd : $(Test-Path $kd)"
+  $k = Start-Process $kd '-z C:\Windows\MEMORY.DMP -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c "lm m xfsfsd; !locks; !stacks 2 xfsfsd; !stacks 2 fvevol; !stacks 2 FLTMGR; !running -it; !process 0 0; q"' -RedirectStandardOutput C:\t\pile.txt -NoNewWindow -PassThru
+  if (!$k.WaitForExit(600000)) { $k.Kill() }; (Get-Content C:\t\pile.txt | select -First 2500) -split "`n" | ? { $_.Trim() } | group { [Math]::Floor($script:i++ / 40) } | % { Note ("PILE`n" + ($_.Group -join "`n")) }
+  Rename-Item C:\Windows\MEMORY.DMP vu.dmp }
 if (!$step) {
   Set-Content C:\t\etape 1; Note "$(bcdedit /set '{default}' recoveryenabled no) $(bcdedit /set '{default}' bootstatuspolicy ignoreallfailures)"; 'san policy=OnlineAll' | Set-Content C:\t\dp.txt; diskpart /s C:\t\dp.txt | Out-Null
   Get-Disk | ? IsOffline | % { Set-Disk $_.Number -IsOffline $false }; Get-Disk | ? IsReadOnly | % { Set-Disk $_.Number -IsReadOnly $false }
@@ -41,6 +41,8 @@ if ($step -gt 1) {
   # the operation can be done again, to its end
   if ((First) -eq 'XFSB') { $r = cmd /c "`"$dir\xfsbitlocker.exe`" ${l}: powershell -NoProfile -ExecutionPolicy Bypass -File C:\t\activer.ps1 ${l}:" 2>&1; Verdict ((First) -eq 'BitLocker') "coupure $c : activation recommencee : $r"
     foreach ($i in 1..60) { if ((State) -notlike 'Encryption*') { break }; Start-Sleep 2 } }
+  # the volume can leave and come back, with another letter
+  foreach ($i in 1..30) { if ((Fs) -eq 'XFS') { break }; Note "  attente $i : lettre $l, [$(Fs)] $(First), $(State) ; volumes : $((Get-Volume | % { "$($_.DriveLetter):$($_.FileSystemType)" }) -join ' ')"; Start-Sleep 2; Find ($step - 1) }
   Verdict ((Fs) -eq 'XFS' -and (Wrong) -eq 0) "coupure $c : a la fin $(State), fichiers abimes $(Wrong)"
   Note "  evenements : $(@(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } -EA 0 | ? { $_.ProviderName -match 'ntfs|xfsfsd|chkdsk|wininit' } | % { "$($_.ProviderName) $($_.Id)" } | sort -Unique) -join ', ')" }
 if ($step -gt $cuts.Count) { Note 'FIN'; Stop-Computer -Force; exit }

@@ -426,10 +426,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			close(&o);
 		}
 	} else if (!strcmp(op, "write") && sscanf(text, "%*s %*s %llu %llu %lu %c", &off, &len, &seed, &mode) == 4) {
-		s = open_as(&o, a, access, FILE_OPEN_IF, mode == 't' ? FILE_WRITE_THROUGH : 0);
+		s = open_as(&o, a, access, FILE_OPEN_IF, mode == 't' || (mode == 'd' && line % 3 == 0) ? FILE_WRITE_THROUGH : 0);
 		if (!NT_SUCCESS(s))
 			return s;
-		if (mode == 't')
+		if (mode == 't' || (mode == 'd' && line % 3 == 0))
 			o.file.Flags |= FO_WRITE_THROUGH;
 		while (len && NT_SUCCESS(s)) {		/* in several times */
 			ULONG	n = (ULONG)min(len, sizeof(data));
@@ -663,6 +663,6 @@ void write_test(const char *ops)
 		check(FALSE, "ejection a la fin");
 	host_thread_run();
 	check_clean("fin");
-	host_printf("%u operations, %u signalements, %u deplacements, %llu Mio en TRIM\n", line, reports, moves,
+	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %llu Mio en TRIM\n", line, reports, moves, asynchronous,
 		    disk.trimmed >> 20);
 }

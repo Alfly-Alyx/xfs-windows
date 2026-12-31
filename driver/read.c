@@ -2,8 +2,6 @@
 /* Reading. */
 #include "fsd.h"
 
-#define MAX_TRANSFER	(1U << 20)
-
 static NTSTATUS
 read_blocks(struct fcb *fcb, PIRP irp, PUCHAR to, ULONGLONG off, ULONG want, ULONG len)
 {
@@ -50,7 +48,8 @@ read_blocks(struct fcb *fcb, PIRP irp, PUCHAR to, ULONGLONG off, ULONG want, ULO
 }
 
 static NTSTATUS
-read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done)
+read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done,
+	    BOOLEAN *sent)
 {
 	ULONGLONG	size = fcb->header.FileSize.QuadPart;
 	ULONG		want = off < size ? (ULONG)min(len, size - off) : 0;
@@ -60,11 +59,18 @@ read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done
 	status = lock_user_buffer(irp, len, IoWriteAccess);
 	if (!NT_SUCCESS(status))
 		return status;
+	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	if (sent && want == len && !IoIsOperationSynchronous(irp) &&
+	    start_transfer(fcb, irp, off, len, FALSE)) {
+		*sent = TRUE;
+		return STATUS_PENDING;
+	}
 	to = MmGetSystemAddressForMdlSafe(irp->MdlAddress,
 					  NormalPagePriority | MdlMappingNoExecute);
-	if (!to)
+	if (!to) {
+		ExReleaseResourceLite(&fcb->map_lock);
 		return STATUS_INSUFFICIENT_RESOURCES;
-	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	}
 	status = read_blocks(fcb, irp, to, off, want, len);
 	ExReleaseResourceLite(&fcb->map_lock);
 	/* after the end of the file: do not show the rest of the block */
@@ -145,7 +151,6 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	struct fcb		*fcb;
 	NTSTATUS		status;
 
-	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !file || !(fcb = FCB(file)))
 		return STATUS_INVALID_DEVICE_REQUEST;
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
@@ -189,7 +194,9 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 			ExReleaseResourceLite(&fcb->resource);
 		}
 		status = read_direct(fcb, irp, off.QuadPart, len,
-				     &irp->IoStatus.Information);
+				     &irp->IoStatus.Information, paging ? NULL : sent);
+		if (*sent)
+			return status;		/* the request may already be gone */
 	} else {
 		status = read_cached(fcb, irp, file, off, len, sp->MinorFunction);
 	}

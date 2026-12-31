@@ -125,6 +125,46 @@ VOID FASTCALL my_ExReleaseResourceLite(PERESOURCE r)
 		r->NumberOfExclusiveWaiters--;
 	held--;
 }
+/* The lock goes from the thread to a request, which gives it back. */
+static struct { PERESOURCE r; ULONG_PTR owner; } given[8];
+VOID NTAPI my_ExSetResourceOwnerPointer(PERESOURCE r, PVOID owner)
+{
+	int	i;
+
+	if (((ULONG_PTR)owner & 3) != 3 || r->ActiveCount <= 0)
+		fatal("ExSetResourceOwnerPointer");
+	for (i = 0; given[i].r; i++)
+		if (i == 7)
+			fatal("trop de verrous donnes");
+	given[i].r = r;
+	given[i].owner = (ULONG_PTR)owner;
+}
+VOID NTAPI my_ExReleaseResourceForThreadLite(PERESOURCE r, ERESOURCE_THREAD owner)
+{
+	int	i;
+
+	for (i = 0; given[i].r != r || given[i].owner != owner; i++)
+		if (i == 7)
+			fatal("verrou rendu par une autre demande");
+	given[i].r = NULL;
+	my_ExReleaseResourceLite(r);
+}
+VOID NTAPI my_ExConvertExclusiveToSharedLite(PERESOURCE r)
+{
+	if (r->ActiveCount != 1 || r->NumberOfExclusiveWaiters != 1)
+		fatal("ExConvertExclusiveToSharedLite");
+	r->NumberOfExclusiveWaiters = 0;
+}
+ULONG	asynchronous;
+static BOOLEAN verify_next;		/* the disk may have changed */
+BOOLEAN NTAPI my_IoIsOperationSynchronous(PIRP irp)
+{
+	if ((irp->Flags & IRP_PAGING_IO) || !(irp->Flags & IRP_NOCACHE) || rnd(3))
+		return TRUE;
+	asynchronous++;
+	verify_next = !rnd(4);
+	return FALSE;
+}
 VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
 VOID NTAPI my_KeLeaveCriticalRegion(VOID) { critical--; }
 VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; e->Header.SignalState = s; }
@@ -544,6 +584,11 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			fatal("transfert mal aligne ou hors du disque");
 		if (!irp->MdlAddress || irp->MdlAddress->ByteCount < len)
 			fatal("transfert sans MDL suffisant");
+		if (verify_next) {
+			verify_next = FALSE;
+			if (sp->MajorFunction == IRP_MJ_WRITE && !(sp->Flags & SL_OVERRIDE_VERIFY_VOLUME))
+				return finish(irp, STATUS_VERIFY_REQUIRED, 0);
+		}
 		if (sp->MajorFunction == IRP_MJ_WRITE) {
 			spared(off, len);
 			disk.writes++;
@@ -686,6 +731,10 @@ NTSTATUS send(PDEVICE_OBJECT dev, PIRP irp)
 		fatal("verrou garde apres un IRP");
 	if (irql)
 		fatal("spinlock garde apres un IRP");
+	if (s == STATUS_PENDING && !(irp->AllocationFlags & DONE))
+		run_work_items();
+	if (s == STATUS_PENDING && (irp->AllocationFlags & DONE))
+		return irp->IoStatus.Status;
 	if (s == STATUS_PENDING)
 		return s;
 	if (!(irp->AllocationFlags & DONE))
@@ -1330,7 +1379,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
 	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),
-	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
+	S(ExSetResourceOwnerPointer), S(ExReleaseResourceForThreadLite), S(ExConvertExclusiveToSharedLite), S(IoIsOperationSynchronous), S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
 	S(SeSinglePrivilegeCheck), S(ExCreateCallback), S(ExRegisterCallback),

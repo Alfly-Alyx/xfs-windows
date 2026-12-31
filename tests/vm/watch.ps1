@@ -27,7 +27,7 @@ public static class Live {
 '@
 "  copie de la memoire du noyau : $([Live]::Dump("$pwd\noyau.dmp")) $((Get-Item noyau.dmp -EA 0).Length)"
 $kd = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe'
-if (!(Test-Path $kd)) { choco install windows-sdk-10-version-2104-windbg -y --no-progress 2>&1 | select -Last 3 }
+if (!(Test-Path $kd)) { choco install windows-sdk-10-version-2004-windbg -y --no-progress 2>&1 | select -Last 3 }
 if (Test-Path $kd) {
   $k = Start-Process $kd "-z `"$pwd\noyau.dmp`" -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c `"lm m xfsfsd; !stacks 2 xfsfsd; !locks; !stacks 2 fvevol; q`"" -RedirectStandardOutput pile.txt -NoNewWindow -PassThru
   if (!$k.WaitForExit(400000)) { $k.Kill() }; Get-Content pile.txt | select -First 900 } else { '  pas de kd.exe' }

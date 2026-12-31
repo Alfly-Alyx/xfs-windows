@@ -290,7 +290,13 @@ void	map_cut(struct fcb *fcb, ULONGLONG off);
 /* read.c */
 void	start_cache(struct fcb *fcb, PFILE_OBJECT file);	/* fcb->resource exclusive */
 
+/* async.c */
+#define MAX_TRANSFER	(1U << 20)
+BOOLEAN	start_transfer(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, BOOLEAN writing);
+
 /* write.c */
+/* fcb->map_lock shared; the blocks have their place */
+NTSTATUS overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 void	set_sizes(struct fcb *fcb, ULONGLONG size);
 /* fcb->resource exclusive */
