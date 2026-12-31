@@ -40,6 +40,10 @@ disk_command(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	struct vcb		*vcb = dev->DeviceExtension;
 	GET_LENGTH_INFORMATION	*length = irp->AssociatedIrp.SystemBuffer;
 
+	/* what is free, for this service, is not free: see get_bitmap() */
+	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
+	    resizer_of(irp) != RESIZER_NONE)
+		return STATUS_NOT_SUPPORTED;
 	if (vcb->crypt)
 		switch (sp->Parameters.DeviceIoControl.IoControlCode) {
 		case IOCTL_DISK_GET_LENGTH_INFO:

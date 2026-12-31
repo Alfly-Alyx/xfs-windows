@@ -308,6 +308,8 @@ reserve_blocks(
 	int			error;
 
 	mp->m_withhold = true;
+	/* true in xfsprogs, which reserves nothing: the tree of free inodes would not use its part */
+	mp->m_finobt_nores = false;
 	for_each_perag(mp, agno, pag) {
 		error = libxfs_ag_resv_init(pag, NULL);
 		if (error && error != -ENOSPC) {

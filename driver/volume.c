@@ -192,6 +192,8 @@ do_umount(void *arg)
 	if (job->busy)
 		return;
 	free_indexes(vcb);
+	vcb->shrinking = FALSE;
+	vcb->shrink_to = 0;
 	if (vcb->vol)
 		xc_umount(vcb->vol);		/* writes the journal, then leaves it empty */
 	vcb->vol = NULL;
@@ -998,6 +1000,10 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_MOVE_FILE:
 	case FSCTL_XFSWIN_TRIM:
 		return space_fsctl(vcb, irp, sp);
+	case FSCTL_EXTEND_VOLUME:
+	case FSCTL_SHRINK_VOLUME:
+	case FSCTL_GET_NTFS_VOLUME_DATA:
+		return resize_fsctl(vcb, irp, sp);
 	case FSCTL_SET_SPARSE:
 		/* an XFS file can always have holes */
 		return !vcb->writable ? STATUS_MEDIA_WRITE_PROTECTED :

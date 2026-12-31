@@ -61,6 +61,7 @@ core_status(int error)
 	case XC_NOT_EMPTY:	return STATUS_DIRECTORY_NOT_EMPTY;
 	case XC_READ_ONLY:	return STATUS_MEDIA_WRITE_PROTECTED;
 	case XC_DENIED:		return STATUS_ACCESS_DENIED;
+	case XC_BUSY:		return STATUS_DEVICE_BUSY;
 	case XC_TOO_BIG:	return STATUS_FILE_TOO_LARGE;
 	default:		return STATUS_IO_DEVICE_ERROR;
 	}

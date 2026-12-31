@@ -1923,7 +1923,8 @@ find_log_place(
 	bool			roomy;
 	int			found, error = 0;
 
-	for (agno = s->count; !error && agno-- > 0; ) {
+	/* never in the first group: xfs_repair deduces the number of the root directory from that */
+	for (agno = s->count; !error && --agno > 0; ) {
 		pag = libxfs_perag_get(mp, agno);
 		error = libxfs_alloc_read_agf(pag, NULL, 0, &agbp);
 		if (error) {
@@ -1961,10 +1962,10 @@ find_log_place(
 		}
 		libxfs_btree_del_cursor(cur, error);
 		libxfs_buf_relse(agbp);
-		/* otherwise, the end of the group with the most free room; not the first group */
+		/* otherwise, the end of the group with the most free room */
 		if (agno == s->count - 1 && cut->end)
 			must = 0;		/* already kept, see cut_group() */
-		if ((agno || !best) && end >= want + least + must && room > best) {
+		if (end >= want + least + must && room > best) {
 			best = room;
 			place->agno = agno;
 			place->end = end;

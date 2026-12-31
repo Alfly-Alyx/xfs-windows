@@ -1389,6 +1389,9 @@ VOID NTAPI my_IoRemoveShareAccess(PFILE_OBJECT f, PSHARE_ACCESS x)
 }
 PEPROCESS NTAPI my_IoGetCurrentProcess(VOID) { return NULL; }
 PEPROCESS NTAPI my_IoGetRequestorProcess(PIRP i) { (void)i; return NULL; }
+PACCESS_TOKEN NTAPI my_PsReferencePrimaryToken(PEPROCESS p) { return p; }
+void NTAPI my_PsDereferencePrimaryToken(PACCESS_TOKEN t) { (void)t; }
+NTSTATUS NTAPI my_SeQueryInformationToken(PACCESS_TOKEN t, TOKEN_INFORMATION_CLASS c, PVOID *i) { (void)t; (void)c; (void)i; return STATUS_NOT_SUPPORTED; }
 NTSTATUS NTAPI my_SeLocateProcessImageName(PEPROCESS p, PUNICODE_STRING *n) { (void)p; (void)n; return STATUS_NOT_SUPPORTED; }
 VOID NTAPI my_ProbeForWrite(PVOID p, SIZE_T l, ULONG a) { (void)p; (void)l; (void)a; }
 ULONG __cdecl my_DbgPrintEx(ULONG id, ULONG level, PCSTR fmt, ...)
@@ -1482,7 +1485,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlIsNtstatusExpected), S(FsRtlNotifyInitializeSync), S(FsRtlNotifyUninitializeSync),
 	S(FsRtlNotifyFullChangeDirectory), S(FsRtlNotifyCleanup), S(FsRtlNotifyVolumeEvent),
 	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
-	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName),
+	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName), S(PsReferencePrimaryToken), S(PsDereferencePrimaryToken), S(SeQueryInformationToken),
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),

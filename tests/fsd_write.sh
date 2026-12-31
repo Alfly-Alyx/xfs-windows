@@ -4,6 +4,7 @@
 # simulated power cuts. As root. NB: operations; COUPURES: cuts; GRAINE: seed.
 # MASQUE=1: the first sector is disguised and restored all along, as when BitLocker is turned on;
 # after each cut, the driver mounts the disk before Linux, and can be cut off as well.
+# TAILLE=1: the volume changes its size all along.
 # REFUS=1: from time to time the disk refuses writes, then accepts them again.
 # GARDE=directory: leave the files of the failures there.
 set -u
@@ -27,15 +28,24 @@ one()	# seed sector external free-space mkfs options
 	local g=$1 sector=$2 ext=$3 left=$4 code; shift 4
 	mkdir -p "$T/$g/mnt" "$T/$g/cut"; cd "$T/$g" || return 1
 	$P ops "$g" "$NB" "$sector" >ops || return 1
-	if [ -n "${MASQUE:-}" ]; then
-		awk '{ print } $1 != "have" && NR % 5 == 0 { print "mask", (n++ % 5 == 4 ? 2 : n % 2) }' ops >o && mv o ops
+	if [ -n "${MASQUE:-}${TAILLE:-}" ]; then
 		export -f lance
 		printf '#!/bin/bash\ncd "%s"; echo commit >rien; lance "$1" rien "$2" %s\n' "$T/$g" "$sector" >reprise; chmod +x reprise
-		export REPRISE=$T/$g/reprise WINE WINEPREFIX DELAI T VISIBLE=1
+		export WINE WINEPREFIX DELAI T
+	fi
+	[ -z "${TAILLE:-}" ] || export COPIES=$T/$g/reprise
+	if [ -n "${MASQUE:-}" ]; then
+		awk '{ print } $1 != "have" && NR % 5 == 0 { print "mask", (n++ % 5 == 4 ? 2 : n % 2) }' ops >o && mv o ops
+		export REPRISE=$T/$g/reprise VISIBLE=1
 	fi
 	if [ -n "${REFUS:-}" ]; then
 		awk -v g="$g" 'BEGIN { srand(g) } { print } $1 != "have" && ++n > 250 && rand() < .01 {
 			split("1 1 2 5 40", many); print "flaky", int(rand() * 40), many[int(rand() * 5) + 1] }' ops >o && mv o ops
+	fi
+	if [ -n "${TAILLE:-}" ]; then
+		awk -v g="$g" 'BEGIN { srand(g) } { print } $1 != "have" && NR % 40 == 0 {
+			r = rand(); n = 520 + int(rand() * 500)
+			print r < .5 ? "size " n : r < .75 ? "ready " n : r < .95 ? "cut" : "give-up" }' ops >o && mv o ops
 	fi
 	truncate -s 1G base.img
 	mkfs.xfs -q "$@" base.img && mount -o loop base.img mnt || return 1

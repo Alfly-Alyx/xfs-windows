@@ -164,6 +164,8 @@ struct vcb {				/* extension of the volume device */
 	PFILE_OBJECT	mask_owner;
 	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
 	struct dirindex	*indexes;		/* under the core lock */
+	BOOLEAN		shrinking;		/* resize.c: no TRIM; under the core lock */
+	ULONGLONG	shrink_to;		/* ready for this size, in bytes; vcb->lock */
 };
 
 struct global {
@@ -373,6 +375,12 @@ NTSTATUS load_map(struct fcb *fcb);		/* create.c */
 BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
 void	trim_freed(struct vcb *vcb);		/* without locks */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
+
+/* resize.c */
+enum resizer { RESIZER_NONE, RESIZER_DISKS, RESIZER_DEFRAG, RESIZER_VERACRYPT };
+enum resizer resizer_of(PIRP irp);	/* a program that resizes volumes: it only knows NTFS */
+NTSTATUS smallest_size(struct vcb *vcb, ULONGLONG *bytes);
+NTSTATUS resize_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
 /*
  * Only in the builds of tests/vm (make TRACE=1): what the driver does, on the debug port of

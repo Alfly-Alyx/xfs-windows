@@ -540,6 +540,51 @@ static NTSTATUS mask(int what)
 	return s;
 }
 
+/*
+ * size N: to N MiB, larger or smaller; ready N: only the first request of Windows, the files then keep
+ * changing until cut, or until give-up. No room, or a file that can't move: said, not a failure.
+ */
+static NTSTATUS resize(const char *op, ULONGLONG mib)
+{
+	static ULONGLONG		now, next;
+	SHRINK_VOLUME_INFORMATION	shrink = { .ShrinkRequestType = ShrinkPrepare };
+	ULONGLONG			sectors = (mib << 20) / disk.sector;
+	struct open			o;
+	ULONG				got;
+	NTSTATUS			s;
+
+	if (!now)
+		now = disk.size;
+	s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	if (*op != 'c' && *op != 'g' && mib << 20 > now) {
+		s = fsctl(&o, FSCTL_EXTEND_VOLUME, &sectors, sizeof(sectors), &got);
+		if (NT_SUCCESS(s))
+			now = mib << 20;
+	} else if (*op == 'g') {
+		shrink.ShrinkRequestType = ShrinkAbort;
+		s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
+	} else {
+		if (*op != 'c') {
+			next = mib << 20;
+			shrink.NewNumberOfSectors = sectors;
+			s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
+		}
+		if (NT_SUCCESS(s) && *op != 'r') {
+			shrink.ShrinkRequestType = ShrinkCommit;
+			shrink.NewNumberOfSectors = 0;
+			s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
+			if (NT_SUCCESS(s))
+				now = next;
+		}
+	}
+	close(&o);
+	host_printf("T %u %s %u : %08x, %u Mio\n", line, op, (unsigned)mib, (unsigned)s, (unsigned)(now >> 20));
+	/* cut: without a request that is ready */
+	return s == STATUS_DISK_FULL || s == STATUS_DEVICE_BUSY || s == STATUS_INVALID_PARAMETER ? STATUS_SUCCESS : s;
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -794,6 +839,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		run_background();
 		check(!dirty_pages() && lost_messages == said, "second essai reussi, rien a dire");
 		close(&o);
+	} else if (!strcmp(op, "size") || !strcmp(op, "ready") || !strcmp(op, "cut") || !strcmp(op, "give-up")) {
+		s = resize(op, atoi(a));
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */

@@ -87,6 +87,11 @@ do_trim_begin(void *arg)
 	if (!vcb->vol || !vcb->writable)
 		return;
 	/* what the journal on the disk still believes in use must not be erased */
+	job->error = 0;
+	if (vcb->shrinking) {		/* these blocks can receive the journal at any time */
+		job->off = job->end;
+		return;
+	}
 	job->error = xc_commit(vcb->vol);
 	if (!job->error)
 		vcb->dirty = FALSE;	/* otherwise, commit() will tell */
@@ -296,12 +301,26 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
 	ULONG			max = sp->Parameters.FileSystemControl.OutputBufferLength;
 	ULONG			head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), size;
-	ULONGLONG		total = vcb->info.total_blocks, left;
+	ULONGLONG		total = vcb->info.total_blocks, left, b;
 	STARTING_LCN_INPUT_BUFFER in;
 	VOLUME_BITMAP_BUFFER	*out;
 	struct bitmap_job	job = { .vcb = vcb };
+	BOOLEAN			shrink = resizer_of(irp) != RESIZER_NONE;
+	ULONGLONG		least = 0;
 	NTSTATUS		status;
 
+	/*
+	 * Windows computes how much a volume can shrink from its last block in use, and only moves the
+	 * files of NTFS. It gets a volume where everything is already at the start, up to the smallest
+	 * size: resize.c does the rest. Not the truth, so nothing is moved or erased for this service.
+	 */
+	if (shrink) {
+		status = smallest_size(vcb, &least);
+		if (!NT_SUCCESS(status))
+			return status;
+		total = vcb->size / vcb->info.block_size;
+		least = ROUND_UP(least, vcb->info.block_size) / vcb->info.block_size;
+	}
 	status = read_input(irp, sp, &in, sizeof(in));
 	if (!NT_SUCCESS(status))
 		return status;
@@ -321,7 +340,19 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	out->BitmapSize.QuadPart = left;
 	RtlFillMemory(out->Buffer, size, 0xff);
 	job.bits = out->Buffer;
-	status = core_run(do_bitmap, &job);
+	if (shrink) {
+		status = STATUS_SUCCESS;
+		for (b = max(least, job.first) - job.first; b < job.count; b++) {
+			if (!(b & 7) && job.count - b >= 8) {
+				job.bits[b / 8] = 0;
+				b += 7;
+			} else {
+				job.bits[b / 8] &= ~(1 << (b & 7));
+			}
+		}
+	} else {
+		status = core_run(do_bitmap, &job);
+	}
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
 	if (NT_SUCCESS(status))
@@ -544,6 +575,8 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	/* Windows only gives this access to the volume to administrators */
 	if (!file->ReadAccess && !file->WriteAccess)
 		return STATUS_ACCESS_DENIED;
+	if (code == FSCTL_MOVE_FILE && resizer_of(irp) != RESIZER_NONE)
+		return STATUS_NOT_SUPPORTED;		/* see get_bitmap() */
 	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;
 	if (code != FSCTL_GET_VOLUME_BITMAP && vcb->damaged)
