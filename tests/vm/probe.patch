@@ -19,10 +19,10 @@ index 0b3a262..89d55d6 100644
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
  			disk_write(vcb->target, buf, len, off)));
 diff --git a/driver/main.c b/driver/main.c
-index e37de1d..1d3c16e 100644
+index e37de1d..5a31ac1 100644
 --- a/driver/main.c
 +++ b/driver/main.c
-@@ -231,10 +231,130 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -231,10 +231,134 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -81,6 +81,10 @@ index e37de1d..1d3c16e 100644
 +	if (sp->MajorFunction == IRP_MJ_QUERY_VOLUME_INFORMATION) {
 +		probe_text_add(p, " info ");
 +		probe_hex(p, sp->Parameters.QueryVolume.FsInformationClass, 2);
++		if (sp->Parameters.QueryVolume.FsInformationClass == FileFsAttributeInformation) {
++			probe_text_add(p, resizer_of(irp) != RESIZER_NONE ? " NTFS pid " : " XFS pid ");
++			probe_hex(p, (ULONG)(ULONG_PTR)PsGetCurrentProcessId(), 8);
++		}
 +		return TRUE;
 +	}
 +	code = sp->Parameters.DeviceIoControl.IoControlCode;
@@ -154,7 +158,7 @@ index e37de1d..1d3c16e 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -242,13 +362,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -242,13 +366,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -173,7 +177,7 @@ index e37de1d..1d3c16e 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -329,6 +453,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -329,6 +457,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -203,6 +207,8 @@ index 0c544fc..4bc2c01 100644
  			return STATUS_OBJECT_NAME_COLLISION;
  		status = set_mask(vcb, TRUE);
  		if (NT_SUCCESS(status))
+diff --git a/driver/resize.c b/driver/resize.c
+index 1333900..46aa5cf 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,7 @@
@@ -213,7 +219,7 @@ index 0c544fc..4bc2c01 100644
  
  /* --- Who asks --- */
  
-@@ -293,9 +294,8 @@
+@@ -293,9 +294,8 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
  
  	if (!has_bitlocker(vcb))
  		return STATUS_SUCCESS;
@@ -225,7 +231,7 @@ index 0c544fc..4bc2c01 100644
  	/* they can have changed since the mount */
  	if (!find_areas(vcb) || !vcb->nr_areas)
  		return STATUS_NOT_SUPPORTED;
-@@ -444,10 +444,8 @@
+@@ -444,10 +444,8 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
  	*bytes = max(job.least, (vcb->info.total_blocks / 100) * vcb->info.block_size);
  	for (i = 0; i < vcb->nr_areas; i++)
  		*bytes = max(*bytes, vcb->areas[i].off + vcb->areas[i].len);

@@ -112,7 +112,11 @@ function Fs($l) { "[$((Get-Volume -DriveLetter $l -EA 0).FileSystem)]" }
 function Ask-Diskpart($l, $command) { "select volume $l", $command | Set-Content dp.txt; $o = diskpart /s dp.txt; "$LASTEXITCODE : $(@($o | select -Skip 5 | ? { "$_".Trim() }) -join ' | ')" }
 function Files($l) { if (!(Test-Path "${l}:\sums.txt")) { return 'illisible' }; $good = $all = 0
   foreach ($k in Get-Content "${l}:\sums.txt") { $all++; $s, $f = $k -split '\s+'; if ((Get-FileHash "${l}:\$f" -EA 0).Hash -eq $s) { $good++ } }; "$good bons sur $all" }
-function Trace($all) { $t = [Probe]::Log() -split "`n" | ? { $_ -and $_ -notmatch '^(powershell|pwsh)' -or $_ -match '900f0|901b0|90064' }
+# the name given to each service: only defragsvc and vds get NTFS
+function Names($text) { $names = @{}; foreach ($m in [regex]::Matches($text, '(?m)^(\S+) info 05 (\w+) pid (\w+)')) { $id = [Convert]::ToInt32($m.Groups[3].Value, 16)
+    $s = @(Get-CimInstance Win32_Service -Filter "ProcessId=$id" -EA 0 | % Name) -join '+'; $names["$($m.Groups[1].Value) [$s] = $($m.Groups[2].Value)"]++ }
+  foreach ($k in $names.Keys) { "    nom : $k x$($names[$k])"; if ($k -match '\[(.+)\] = NTFS' -and $Matches[1] -notin 'vds', 'defragsvc') { Check '  service qui voit NTFS' $Matches[1] 'vds ou defragsvc' } } }
+function Trace($all) { $text = [Probe]::Log(); Names $text; $t = $text -split "`n" | ? { $_ -and $_ -notmatch '^(powershell|pwsh)' -or $_ -match '900f0|901b0|90064' }
   $t | ? { $all -or $_ -match 'fsctl|ioctl 0007c|ioctl 0056' } | group | select -First 70 | % { "    $($_.Count) x $($_.Name)" } }
 function Check-Volume($l) { Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" }
 
