@@ -44,13 +44,16 @@ if ($step -gt 1) {
   # the operation can be done again, to its end
   if ((First) -eq 'XFSB') { $r = cmd /c "`"$dir\xfsbitlocker.exe`" ${l}: powershell -NoProfile -ExecutionPolicy Bypass -File C:\t\activer.ps1 ${l}:" 2>&1; Verdict ((First) -eq 'BitLocker') "coupure $c : activation recommencee : $r"
     foreach ($i in 1..60) { if ((State) -notlike 'Encryption*') { break }; Start-Sleep 2 } }
+  if ((Fs) -ne 'XFS') {
+    Note "  volume illisible : $(try { [IO.Directory]::GetFiles("${l}:\").Count } catch { "$_" }) ; $((mountvol "${l}:" /L 2>&1) -join ' ') ; $((manage-bde -status "${l}:" 2>&1 | ? { "$_".Trim() } | select -Skip 3) -join ' ; ')"
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management', 'System', 'Application'; StartTime = (Get-Date).AddMinutes(-2) } -EA 0 | ? { $_.ProviderName -match 'bitlocker|ntfs|xfsfsd|volmgr|disk|partmgr|volsnap|mount' } | select -First 25 | % { Note "  $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.ProviderName) $($_.Id) : $(($_.Message -split "`n")[0..1] -join ' ')" } }
   # the volume can leave and come back, with another letter
   foreach ($i in 1..30) { if ((Fs) -eq 'XFS') { break }; Note "  attente $i : lettre $l, [$(Fs)] $(First), $(State) ; volumes : $((Get-Volume | % { "$($_.DriveLetter):$($_.FileSystemType)" }) -join ' ')"; Start-Sleep 2; Find ($step - 1) }
   Verdict ((Fs) -eq 'XFS' -and (Wrong) -eq 0) "coupure $c : a la fin $(State), fichiers abimes $(Wrong)"
   Note "  evenements : $(@(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } -EA 0 | ? { $_.ProviderName -match 'ntfs|xfsfsd|chkdsk|wininit' } | % { "$($_.ProviderName) $($_.Id)" } | sort -Unique) -join ', ')" }
 if ($step -gt $cuts.Count) { Note 'FIN'; Stop-Computer -Force; exit }
 Find $step; $c = $cuts[$step - 1]; Set-Content C:\t\etape ($step + 1); Verdict ((Fs) -eq 'XFS' -and (Wrong) -eq 0) "disque $step, lettre $l, avant la coupure $c"
-"param(`$l); `$s = ConvertTo-SecureString 'essai-xfs-essai-xfs-essai' -AsPlainText -Force; Enable-BitLocker `$l -EncryptionMethod XtsAes128 -PasswordProtector -Password `$s -WarningAction SilentlyContinue | Out-Null" | Set-Content C:\t\activer.ps1
+"param(`$l); `$s = ConvertTo-SecureString 'essai-xfs-essai-xfs-essai' -AsPlainText -Force; Enable-BitLocker `$l -EncryptionMethod XtsAes128 -PasswordProtector -Password `$s -WarningAction SilentlyContinue -ErrorVariable e | Out-Null; if (`$e) { `"erreur : `$e`" }" | Set-Content C:\t\activer.ps1
 Write-VolumeCache C -EA 0
 $command = if ($c -eq 'seul') { 'ping -n 60 127.0.0.1' } else { "powershell -NoProfile -ExecutionPolicy Bypass -File C:\t\activer.ps1 ${l}:" }
 Start-Process "$dir\xfsbitlocker.exe" "${l}: $command" -RedirectStandardOutput C:\t\sortie.txt

@@ -130,7 +130,7 @@ if kill -0 $Q 2>/dev/null; then
 	picture fin; mon "screendump $W/s.ppm" >/dev/null; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit >/dev/null; sleep 3; kill -9 $Q 2>/dev/null
 fi
 kill $T
-for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tail -c 5000 "$out/trace$i.log"; echo; done
+for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tr -d '\r' <"$out/trace$i.log" | grep -av '^LUKS on\|^LUKS volume, no key 0* *$' | sed 's/^LUKS volume, no key 0* *//' | tail -c 14000; echo; done
 echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }
 grep -q " FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }
