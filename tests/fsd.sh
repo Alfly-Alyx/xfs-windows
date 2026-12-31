@@ -170,6 +170,8 @@ python3 - >ops <<-'E2'
 E2
 cp sain.img v.img; DELAI=300 fsd ecrire ops trace 512
 sed -n 's/^# memoire : \([0-9]*\) blocs, libxfs \([0-9]*\) .*/\1 \2/p' win.log | awk '{ for (i = 1; i <= 2; i++) if (NR > 35) { if ($i > b[i]) b[i] = $i } else if ($i > a[i]) a[i] = $i } END { printf "%d puis %d, libxfs %d puis %d", a[1], b[1], a[2], b[2]; exit !(NR == 60 && b[1] < a[1] * 1.3 + 30 && b[2] < a[2] * 1.3) }' >mem && [ $code = 0 ] && ok "memoire stable, volume monte : $(cat mem) blocs" || { ko "memoire, volume monte : $(cat mem) (code $code)"; grep -a "ERREUR\|memoire" win.log | head; }
+printf '%s\n' "mkdir vide" "create plein" commit absent >ops; cp sain.img v.img; fsd ecrire ops trace 512
+[ $code = 0 ] && ok "$(sed -n 's/^# \(2500 ouv.*\)/\1/p' win.log)" || ko "ouvertures refusees (code $code)"
 # unplugged during writes: 80 times, more than the volumes that can be mounted at the same time
 python3 -c '
 for i in range(80): print(f"create a{i}\nwrite a{i} 0 5000 7 c\ncommit\nflaky 0 1\nwrite a{i} 0 9000 8 c\ncreate b{i}\nremount")' >ops
