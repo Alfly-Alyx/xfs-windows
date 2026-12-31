@@ -921,6 +921,7 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
 	NTSTATUS		status;
 
 	STAT_BEGIN(begun);
+	trace("commit", (ULONG)(ULONG_PTR)vcb);
 	status = core_run(do_commit, &job);
 
 	if (NT_SUCCESS(status))
@@ -930,6 +931,7 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
 	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
 	    !InterlockedExchange(&vcb->told_lost, 1))
 		tell_lost(vcb, NULL);
+	trace("commit, end", status);
 	STAT_END(STAT_COMMIT, begun);
 	return status;
 }

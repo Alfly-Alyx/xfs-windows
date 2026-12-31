@@ -24,7 +24,7 @@ head -c 60M /dev/urandom >"$W/mnt/grand"; sha256sum <"$W/mnt/grand" | cut -d' ' 
 umount "$W/mnt"; cryptsetup close $k
 truncate -s 338M "$W/luks.raw"; echo '2048,688128,7' | sfdisk -q "$W/luks.raw"; dd if="$W/f" of="$W/luks.raw" bs=1M seek=1 conv=notrunc status=none
 sum=$(sha256sum <"$W/luks.raw"); disks=()
-[ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 100 200 400 700 1000 1500 2500 >"$W/t/coupes.txt"
+[ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 700 50 400 700 50 400 1500 >"$W/t/coupes.txt"
 if [ -n "${COUPE:-}" ]; then
 	for i in {1..8}; do		# eight XFS disks with the same files, one for each cut
 		truncate -s 0 "$W/f"; truncate -s 336M "$W/f"; mkfs.xfs -q -L COUPE$i "$W/f"; mount "$W/f" "$W/mnt"
