@@ -3,6 +3,7 @@
 # A LUKS volume when Windows hibernates and sleeps, in a disposable Windows Server 2022: it must be
 # locked, and its key must not stay in the memory of the machine. As root, with KVM.
 # COUPE=taille: the power goes off, or a USB disk is unplugged, while the size of XFS changes.
+# COUPE=verrou: the same while XFS grows under BitLocker, then a normal restart.
 # COUPE=1: instead, the power goes off while BitLocker is being turned on for XFS disks.
 set -ux
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
@@ -13,9 +14,10 @@ apt-get update >/dev/null
 apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
-[ "${COUPE:-}" != taille ] || git apply tests/vm/probe.patch || exit 1
+case "${COUPE:-}" in taille | verrou) probe=1 ;; *) probe= ;; esac
+[ -z "$probe" ] || git apply tests/vm/probe.patch || exit 1
 make -j"$(nproc)" TRACE=1 driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
-cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ "${COUPE:-}" != taille ] || { what=taille; make build/uxfs_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
+cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ -z "$probe" ] || { what=$COUPE; make build/uxfs_test.exe build/volfmt_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe build/volfmt_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
 
 # --- the disk; its key is known: volume.key
 head -c 64 /dev/urandom >"$W/volume.key"; echo -n essai >"$W/t/luks.key"; k=xfs$$
@@ -27,7 +29,13 @@ umount "$W/mnt"; cryptsetup close $k
 truncate -s 338M "$W/luks.raw"; echo '2048,688128,7' | sfdisk -q "$W/luks.raw"; dd if="$W/f" of="$W/luks.raw" bs=1M seek=1 conv=notrunc status=none
 sum=$(sha256sum <"$W/luks.raw"); disks=()
 [ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 700 50 400 700 50 400 1500 >"$W/t/coupes.txt"
-if [ -n "${COUPE:-}" ]; then
+if [ "${COUPE:-}" = verrou ]; then
+	for i in {1..11}; do	# Windows formats them, with room after the partition; 8 to 10: USB
+		truncate -s 638M "$W/c$i.raw"; echo "2048,688128,7" | sfdisk -q "$W/c$i.raw"
+		case $i in 8 | 9 | 10) disks+=(-blockdev "driver=raw,node-name=c$i,file.driver=file,file.filename=$W/c$i.raw") ;;
+		*) disks+=(-drive "if=none,id=c$i,format=raw,file=$W/c$i.raw,cache=unsafe" -device "ide-hd,bus=ahci$(((i - 1) / 6)).$(((i - 1) % 6)),drive=c$i,serial=COUPE$i-") ;; esac
+	done
+elif [ -n "${COUPE:-}" ]; then
 	many=8; [ "$COUPE" != taille ] || many=17
 	for ((i = 1; i <= many; i++)); do	# XFS disks with the same files, one for each cut
 		truncate -s 0 "$W/f"; truncate -s 336M "$W/f"; mkfs.xfs -q -L COUPE$i "$W/f"; mount "$W/f" "$W/mnt"
@@ -85,7 +93,7 @@ started=0 nic=none; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
 seen=0 slept=0 plugs=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
-while [ $((SECONDS - begin)) -lt 2700 ]; do
+while [ $((SECONDS - begin)) -lt 3900 ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	if [ $((SECONDS - last)) -ge 420 ]; then
 		echo "ECHEC  plus rien depuis 7 minutes"; fail=1

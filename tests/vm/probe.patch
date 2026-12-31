@@ -19,19 +19,20 @@ index 0b3a262..89d55d6 100644
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
  			disk_write(vcb->target, buf, len, off)));
 diff --git a/driver/main.c b/driver/main.c
-index 6e62848..096132c 100644
+index 6e62848..6848d42 100644
 --- a/driver/main.c
 +++ b/driver/main.c
-@@ -238,10 +238,146 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -238,10 +238,154 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
 +/* --- tests/vm/probe.patch, only in the builds of the tests: what Windows asks a mounted volume --- */
 +
++void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
 +static char		*probe_text;
 +static ULONG		probe_len;
 +static FAST_MUTEX	probe_lock;
-+ULONG			probe_mode;		/* / 256: ms before each write */
++ULONG			probe_mode;		/* 1: XFS does not grow under BitLocker; 2: BitLocker waits 4 s; / 256: ms before each write */
 +#define PROBE_MAX	(256 << 10)
 +#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
 +#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -92,6 +93,13 @@ index 6e62848..096132c 100644
 +	probe_hex(p, code, 8);
 +	if (irp->RequestorMode == KernelMode)
 +		probe_text_add(p, " noyau");
++	if ((probe_mode & 2) && irp->RequestorMode == KernelMode && code == FSCTL_GET_RETRIEVAL_POINTERS &&
++	    sp->FileObject && FCB(sp->FileObject) && FCB(sp->FileObject)->kind == FCB_VOLUME) {
++		LARGE_INTEGER	wait = { .QuadPart = -40000000LL };
++
++		probe_note("BitLocker attend", 0, 0);
++		KeDelayExecutionThread(KernelMode, FALSE, &wait);
++	}
 +	if (code == FSCTL_GET_RETRIEVAL_POINTERS && sp->FileObject && FCB(sp->FileObject)) {
 +		probe_text_add(p, FCB(sp->FileObject)->kind == FCB_VOLUME ? " volume" : FCB(sp->FileObject)->kind == FCB_FILE ? " fichier " : " dossier ");
 +		if (FCB(sp->FileObject)->kind != FCB_VOLUME)
@@ -170,7 +178,7 @@ index 6e62848..096132c 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -249,13 +385,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -249,13 +393,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -189,7 +197,7 @@ index 6e62848..096132c 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -337,6 +477,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -337,6 +485,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -199,26 +207,29 @@ index 6e62848..096132c 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index 3da9874..69614f5 100644
+index 3da9874..32a645a 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
   * nobody else, get the name NTFS, and the few numbers of NTFS that they compute with.
   */
  #include "fsd.h"
 +void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
++extern ULONG probe_mode;
  
  /* --- Who asks --- */
  
-@@ -382,6 +383,7 @@ grow_later(struct vcb *vcb)
+@@ -382,6 +384,9 @@ grow_later(struct vcb *vcb)
  	KeQuerySystemTimePrecise(&now);
  	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
 +	probe_note(changed ? "place chiffree" : "place pas encore chiffree", status, to);
++	if (probe_mode & 1)
++		return;
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -396,6 +398,7 @@ grow_later(struct vcb *vcb)
+@@ -396,6 +401,7 @@ grow_later(struct vcb *vcb)
  		vcb->grow_to = 0;
  		trace("not larger under BitLocker", status);
  	}
@@ -226,7 +237,7 @@ index 3da9874..69614f5 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -440,6 +443,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -440,6 +446,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
