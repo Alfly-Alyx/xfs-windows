@@ -15,6 +15,7 @@ test mode. Try it in a virtual machine first, with disks whose content you can l
 | `xfsdefrag.exe` | TRIM and defragmentation |
 | `uxfs.dll`, `xfs_check.exe` | check and repair, for `chkdsk` and the repair window |
 | `xfsunlock.exe` | asks for the password of a LUKS volume, for the driver ([LUKS](#luks)) |
+| `xfsbitlocker.exe`, `xfsmenu.dll` | turn on BitLocker for an XFS volume; show our entries of the context menu only where they are of use |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | the Linux tools, for image files only; not installed |
 
 The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use WinFsp.
@@ -22,7 +23,8 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
 ## The driver
 
 - XFS volumes are mounted by themselves and get a drive letter, on internal and external
-  disks. An internal disk keeps its letter after a restart, as with NTFS.
+  disks, also when Linux made the partition. An internal disk keeps its letter after a restart, as
+  with NTFS.
 - Changes go through the XFS journal, in the format of Linux. When a disk is unplugged
   without being ejected, the next mount, on Windows or on Linux, replays the journal: the
   filesystem stays consistent. As with NTFS, what a program had not saved yet is lost.
@@ -113,7 +115,9 @@ nothing is mounted, checked or written there.
 - **VeraCrypt**: create the volume without a filesystem, unlock it, then format it with VolFormat.
   TRIM only works on an encrypted partition or disk, if it is allowed in the options of VeraCrypt.
   Without a disk type given by VeraCrypt, `xfsdefrag X: /D` defragments, and the task does nothing.
-- **BitLocker**: encrypt the volume with NTFS first, unlock it, then format it as XFS with
+- **BitLocker**, on a volume that is already XFS: right-click the drive, then "Turn on BitLocker
+  (XFS)" ([how it works](#turning-on-bitlocker)). The files stay in place.
+- **BitLocker**, on a new volume: encrypt it with NTFS first, unlock it, then format it as XFS with
   VolFormat. BitLocker keeps its keys in three places inside the volume, where nothing can be
   written: they are reserved in the file `.bitlocker-reserved`, which can't be changed or deleted.
   A volume formatted there by a tool that does not do this, such as `mkfs.xfs` on Linux, is
@@ -121,6 +125,20 @@ nothing is mounted, checked or written there.
   BitLocker can also move them into its own files, `FVE2.*` in `System Volume Information`: only
   Windows can change those. Windows can turn BitLocker off: the files stay, and the volume becomes
   an ordinary XFS volume.
+
+### Turning on BitLocker
+
+Windows only offers BitLocker on its own filesystems, and recognizes them by the first sector of the
+disk. `xfsbitlocker.exe` asks the driver to replace this sector with one that looks like NTFS, opens the
+BitLocker window of Windows, and has the XFS header put back as soon as BitLocker has started, or when
+you close the window. Windows Home has no such window: the entry is not shown there.
+
+The XFS header is never lost: a copy of it is inside the replaced sector, and both are written in one piece.
+If the disk is unplugged or the PC stops at this moment, the driver puts the header back the next time that
+the disk is mounted by XFS for Windows. **Until then, Linux and a PC without XFS for Windows do not
+recognize this disk: do not format it, connect it again to a PC that has XFS for Windows.**
+
+With a command instead of the window: `xfsbitlocker.exe X: manage-bde -on X: -pw`.
 
 ### LUKS
 
@@ -143,8 +161,13 @@ key to the driver. It asks for administrator rights.
 - `chkdsk X:` checks an unlocked volume. `chkdsk X: /f`, defragmentation and TRIM are refused.
 - Supported: LUKS1 and LUKS2, on a partition, with AES-XTS or AES-CBC (`plain`, `plain64`, `essiv:sha256`),
   and passwords of at most 255 characters (PBKDF2, Argon2i or Argon2id). Refused, with a message:
-  Serpent, Twofish and other ciphers, LVM, a detached header, dm-integrity, a reencryption that
+  Serpent, Twofish and other ciphers, a detached header, dm-integrity, a reencryption that
   is not finished. Key files and tokens are not supported.
+- **LVM inside LUKS**, as the installers of Linux do: XFS is found in the logical volumes. If several
+  have XFS, the program asks which one to open; only one is open at a time. Supported: ordinary (linear)
+  volumes, in up to 128 pieces, on one disk. Refused, with their names and the reason: thin volumes,
+  mirrors and RAID, stripes, caches, volumes on several disks, and a volume whose snapshot is being merged.
+  LVM without LUKS is not supported.
 
 The password and the key are never written to a file or a log. The key only stays in memory that
 Windows does not write to its paging file, and is erased when the volume is locked, when the disk
@@ -215,6 +238,9 @@ the part of the Windows kernel, and compare what it reads and writes with Linux,
 after simulated power cuts. `tests/vm/run.sh` installs and tests it in a virtual machine
 with Windows Server 2022, under Driver Verifier.
 
+`tests/luks.sh` opens LUKS headers made by cryptsetup, and `tests/lvm.sh` finds the logical volumes of
+disks made by the LVM tools.
+
 These tests do not replace a trial on Windows 10 or 11.
 
 ## Contents
@@ -227,7 +253,8 @@ These tests do not replace a trial on Windows 10 or 11.
 - `core/`: access to an XFS volume, used by the driver; `driver/`: the Windows part.
 - `replay/`: `xfs_replay` and the layer between this code and libxfs.
 - `third_party/volformat`: VolFormat interfaces (MIT), unmodified.
-- `luks/`: LUKS headers, keys and decryption; `win/luks`: `xfsunlock.exe`.
+- `luks/`: LUKS headers, keys and decryption, LVM metadata; `win/luks`: `xfsunlock.exe`.
+- `win/bitlocker`: `xfsbitlocker.exe`; `win/menu`: `xfsmenu.dll`.
 - `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
 - `win/`: Windows adaptation layer.
 

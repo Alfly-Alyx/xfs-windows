@@ -9,12 +9,35 @@
 static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
 	{ 0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b } };
 
+/* where Windows puts the partitions of a type that it does not know, as those of Linux */
+static const GUID hidden_interface = { 0x7f108a28, 0x9833, 0x4b3b,
+	{ 0xb7, 0x80, 0x2c, 0x6b, 0x5f, 0xa5, 0xc0, 0x62 } };
+
 static const GUID volume_arrival = { 0xcb3a4004, 0x46f0, 0x11d0,
 	{ 0xb0, 0x8f, 0x00, 0x60, 0x97, 0x13, 0x05, 0x3f } };
+
+static const GUID volume_removal = { 0xcb3a4005, 0x46f0, 0x11d0,
+	{ 0xb0, 0x8f, 0x00, 0x60, 0x97, 0x13, 0x05, 0x3f } };
+
+/* missing from some headers */
+#ifndef IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION
+#define IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION	CTL_CODE('m', 11, METHOD_BUFFERED, FILE_READ_ACCESS)
+#endif
 
 struct arrival {
 	PIO_WORKITEM	item;
 	UNICODE_STRING	name;
+	BOOLEAN		hidden, removed;
+};
+
+/*
+ * A hidden volume that the mount manager knows only through us. It does not see that it leaves,
+ * and would keep its letter for a disk that is gone.
+ */
+struct known {
+	LIST_ENTRY	link;		/* global.hidden, under global.letters */
+	UNICODE_STRING	name;		/* of its interface */
+	UNICODE_STRING	device;
 };
 
 /* Reply of variable size from the mount manager. */
@@ -42,17 +65,107 @@ starts_with_xfs(PDEVICE_OBJECT dev)
 	if (!buf)
 		return FALSE;
 	if (NT_SUCCESS(disk_read(dev, size, buf, size, 0)))
-		yes = RtlCompareMemory(buf, "XFSB", 4) == 4;
+		yes = mask_remove(buf) || RtlCompareMemory(buf, "XFSB", 4) == 4;
 	ExFreePoolWithTag(buf, TAG_FSD);
 	return yes;
 }
 
+static NTSTATUS
+open_manager(PFILE_OBJECT *file, PDEVICE_OBJECT *manager)
+{
+	UNICODE_STRING	path = RTL_CONSTANT_STRING(MOUNTMGR_DEVICE_NAME);
+
+	return IoGetDeviceObjectPointer(&path, FILE_READ_ATTRIBUTES, file, manager);
+}
+
 static void
-ask_letter(PDEVICE_OBJECT dev)
+remember(PCUNICODE_STRING name, const MOUNTDEV_NAME *device)
+{
+	struct known	*k = fsd_alloc(sizeof(*k) + name->Length + device->NameLength);
+
+	if (!k)
+		return;
+	k->name.Buffer = (PWCH)(k + 1);
+	k->name.Length = k->name.MaximumLength = name->Length;
+	RtlCopyMemory(k->name.Buffer, name->Buffer, name->Length);
+	k->device.Buffer = k->name.Buffer + name->Length / sizeof(WCHAR);
+	k->device.Length = k->device.MaximumLength = device->NameLength;
+	RtlCopyMemory(k->device.Buffer, device->Name, device->NameLength);
+	InsertTailList(&global.hidden, &k->link);
+}
+
+/*
+ * Makes the mount manager forget the links of this device, then writes them again in its
+ * registry key: the volume gets the same letter when it comes back.
+ */
+static void
+free_letter(PCUNICODE_STRING device)
+{
+	const ULONG		size = 8192;
+	MOUNTMGR_MOUNT_POINT	*in;
+	MOUNTMGR_MOUNT_POINTS	*points;
+	PFILE_OBJECT		file;
+	PDEVICE_OBJECT		manager;
+	NTSTATUS		status;
+	WCHAR			link[100];
+	ULONG			i, len;
+
+	in = fsd_alloc(sizeof(*in) + device->Length);
+	points = fsd_alloc(size);
+	status = in && points ? open_manager(&file, &manager) : STATUS_INSUFFICIENT_RESOURCES;
+	if (NT_SUCCESS(status)) {
+		RtlZeroMemory(in, sizeof(*in));
+		in->DeviceNameOffset = sizeof(*in);
+		in->DeviceNameLength = device->Length;
+		RtlCopyMemory(in + 1, device->Buffer, device->Length);
+		/* without the whole answer, nothing is deleted */
+		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_POINTS, in,
+				    sizeof(*in) + device->Length, points, size);
+		if (NT_SUCCESS(status))
+			status = disk_ioctl(manager, IOCTL_MOUNTMGR_DELETE_POINTS, in,
+					    sizeof(*in) + device->Length, points, size);
+		for (i = 0; NT_SUCCESS(status) && i < points->NumberOfMountPoints; i++) {
+			const MOUNTMGR_MOUNT_POINT	*p = &points->MountPoints[i];
+
+			len = p->SymbolicLinkNameLength;
+			if (len >= sizeof(link) || p->SymbolicLinkNameOffset > size - len ||
+			    p->UniqueIdOffset > size - p->UniqueIdLength)
+				continue;
+			RtlCopyMemory(link, (PUCHAR)points + p->SymbolicLinkNameOffset, len);
+			link[len / sizeof(WCHAR)] = 0;
+			RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE,
+				L"\\Registry\\Machine\\System\\MountedDevices", link, REG_BINARY,
+				(PUCHAR)points + p->UniqueIdOffset, p->UniqueIdLength);
+		}
+		ObDereferenceObject(file);
+	}
+	trace("letter given back", status);
+	fsd_free(in);
+	fsd_free(points);
+}
+
+static void
+volume_left(PCUNICODE_STRING name)
+{
+	PLIST_ENTRY	e, next;
+	struct known	*k;
+
+	for (e = global.hidden.Flink; e != &global.hidden; e = next) {
+		next = e->Flink;
+		k = CONTAINING_RECORD(e, struct known, link);
+		if (!RtlEqualUnicodeString(&k->name, name, TRUE))
+			continue;
+		RemoveEntryList(e);
+		free_letter(&k->device);
+		fsd_free(k);
+	}
+}
+
+static void
+ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 {
 	MOUNTMGR_DRIVE_LETTER_INFORMATION	letter;
 	MOUNTMGR_QUERY_AUTO_MOUNT		automount;
-	UNICODE_STRING				path = RTL_CONSTANT_STRING(MOUNTMGR_DEVICE_NAME);
 	union device_name			*name;
 	PFILE_OBJECT				file;
 	PDEVICE_OBJECT				manager;
@@ -64,16 +177,26 @@ ask_letter(PDEVICE_OBJECT dev)
 	status = disk_ioctl(dev, IOCTL_MOUNTDEV_QUERY_DEVICE_NAME, NULL, 0, name,
 			    sizeof(*name));
 	if (NT_SUCCESS(status))
-		status = IoGetDeviceObjectPointer(&path, FILE_READ_ATTRIBUTES, &file,
-						  &manager);
+		status = open_manager(&file, &manager);
 	if (NT_SUCCESS(status)) {
 		/* honour "mountvol /N" */
 		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT, NULL, 0,
 				    &automount, sizeof(automount));
-		if (!NT_SUCCESS(status) || automount.CurrentState != Disabled)
+		if (!NT_SUCCESS(status) || automount.CurrentState != Disabled) {
+			/* nobody told it about a hidden volume */
+			if (hidden) {
+				status = disk_ioctl(manager,
+					IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION, name,
+					FIELD_OFFSET(MOUNTDEV_NAME, Name) +
+					name->name.NameLength, NULL, 0);
+				trace("hidden volume", status);
+				if (NT_SUCCESS(status))
+					remember(hidden, &name->name);
+			}
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) +
 				name->name.NameLength, &letter, sizeof(letter));
+		}
 		ObDereferenceObject(file);
 	}
 	trace("letter", status);
@@ -92,13 +215,19 @@ look_at_volume(PDEVICE_OBJECT unused, PVOID context)
 
 	UNREFERENCED_PARAMETER(unused);
 	/* access to the attributes only: causes no mount */
-	trace("volume arrived", 0);
-	if (NT_SUCCESS(IoGetDeviceObjectPointer(&a->name, FILE_READ_ATTRIBUTES,
+	trace(a->removed ? "volume left" : "volume arrived", 0);
+	KeEnterCriticalRegion();
+	ExAcquireResourceExclusiveLite(&global.letters, TRUE);
+	if (a->removed) {
+		volume_left(&a->name);
+	} else if (NT_SUCCESS(IoGetDeviceObjectPointer(&a->name, FILE_READ_ATTRIBUTES,
 						&file, &dev))) {
 		if (starts_with_xfs(dev))
-			ask_letter(dev);
+			ask_letter(dev, a->hidden ? &a->name : NULL);
 		ObDereferenceObject(file);
 	}
+	ExReleaseResourceLite(&global.letters);
+	KeLeaveCriticalRegion();
 	IoFreeWorkItem(a->item);
 	fsd_free(a);
 }
@@ -108,15 +237,17 @@ on_interface(PVOID notification, PVOID context)
 {
 	PDEVICE_INTERFACE_CHANGE_NOTIFICATION	n = notification;
 	struct arrival				*a;
+	BOOLEAN					removed;
 
-	UNREFERENCED_PARAMETER(context);
-	if (RtlCompareMemory(&n->Event, &volume_arrival,
-			     sizeof(GUID)) != sizeof(GUID))
+	removed = context && RtlCompareMemory(&n->Event, &volume_removal, sizeof(GUID)) == sizeof(GUID);
+	if (!removed && RtlCompareMemory(&n->Event, &volume_arrival, sizeof(GUID)) != sizeof(GUID))
 		return STATUS_SUCCESS;
 	/* nothing can be opened from this function */
 	a = fsd_alloc(sizeof(*a) + n->SymbolicLinkName->Length);
 	if (!a)
 		return STATUS_SUCCESS;
+	a->hidden = context != NULL;
+	a->removed = removed;
 	a->name.Buffer = (PWCH)(a + 1);
 	a->name.Length = a->name.MaximumLength = n->SymbolicLinkName->Length;
 	RtlCopyMemory(a->name.Buffer, n->SymbolicLinkName->Buffer, a->name.Length);
@@ -131,14 +262,19 @@ on_interface(PVOID notification, PVOID context)
 void
 automount_start(void)
 {
+	const GUID	*interfaces[] = { &volume_interface, &hidden_interface };
 	NTSTATUS	status;
+	PVOID		entry;
+	ULONG		i;
 
-	/* with the volumes that are already there */
-	status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange,
-			PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
-			(PVOID)&volume_interface, global.driver, on_interface, NULL,
-			&global.pnp);
-	if (!NT_SUCCESS(status))
-		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
-			   "xfsfsd: no automatic letters, error %x\n", status);
+	/* with the volumes that are already there; the context tells the hidden ones */
+	for (i = 0; i < 2; i++) {
+		status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange,
+				PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
+				(PVOID)interfaces[i], global.driver, on_interface,
+				i ? global.driver : NULL, &entry);
+		if (!NT_SUCCESS(status))
+			DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
+				   "xfsfsd: no automatic letters, error %x\n", status);
+	}
 }

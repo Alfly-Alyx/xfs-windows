@@ -108,7 +108,7 @@ $(B)/uxfs.dll: win/chkdsk/uxfs.c win/chkdsk/uxfs.def win/chkdsk/uxfs.h third_par
 $(B)/uxfs_test.exe: tests/uxfs_test.c win/chkdsk/uxfs.h
 	$(CC) -std=gnu11 -O2 -Wall -municode -static -s -o $@ $<
 # LUKS: from the password to the key, in a program (the driver only gets the key)
-LUKS_SRC := luks/header.c luks/unlock.c luks/argon2.c luks/sectors.c
+LUKS_SRC := luks/header.c luks/unlock.c luks/argon2.c luks/sectors.c luks/lvm.c
 LUKS_CC := $(CC) -std=gnu11 -O3 -Wall -static -s -D_WIN32_WINNT=0x0A00
 $(B)/luks_test.exe: tests/luks_test.c $(LUKS_SRC) $(wildcard luks/*.h)
 	@mkdir -p $(@D)
@@ -119,6 +119,14 @@ $(B)/xfsunlock.exe: win/luks/xfsunlock.c $(LUKS_SRC) win/luks/xfsunlock.rc $(wil
 	$(CROSS)windres win/luks/xfsunlock.rc -o $(B)/xfsunlock.res.o
 	$(LUKS_CC) -municode -mwindows -o $@ $(filter %.c,$^) $(B)/xfsunlock.res.o \
 		-lbcrypt -lcredui -lcomctl32 -lshell32 -lole32 -ladvapi32 -lcfgmgr32
+$(B)/xfsbitlocker.exe: win/bitlocker/xfsbitlocker.c win/bitlocker/xfsbitlocker.rc win/bitlocker/xfsbitlocker.manifest \
+		driver/xfsfsd_ioctl.h setup/xfs.ico
+	@mkdir -p $(@D)
+	$(CROSS)windres win/bitlocker/xfsbitlocker.rc -o $(B)/xfsbitlocker.res.o
+	$(LUKS_CC) -municode -mwindows -o $@ $< $(B)/xfsbitlocker.res.o -lshell32
+$(B)/xfsmenu.dll: win/menu/xfsmenu.c win/menu/xfsmenu.def driver/xfsfsd_ioctl.h
+	@mkdir -p $(@D)
+	$(LUKS_CC) -shared -o $@ $< win/menu/xfsmenu.def -lole32 -luuid
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description of a volume by Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c
@@ -189,7 +197,8 @@ $(B)/signed/xfsfsd.sys: $(B)/xfsfsd.sys setup/sign.sh
 	@mkdir -p $(@D)
 	bash setup/sign.sh $< $@
 setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/xfsfsd.sys $(B)/xfsdefrag.exe \
-		$(B)/uxfs.dll $(B)/xfs_check.exe $(B)/xfsunlock.exe
+		$(B)/uxfs.dll $(B)/xfs_check.exe $(B)/xfsunlock.exe \
+		$(B)/xfsbitlocker.exe $(B)/xfsmenu.dll
 	$(CROSS)strip -o $(B)/signed/xfs_check.exe $(B)/xfs_check.exe
 	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
 	makensis -V2 setup/xfs-windows.nsi

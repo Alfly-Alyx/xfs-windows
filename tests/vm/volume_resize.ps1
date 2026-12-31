@@ -80,7 +80,7 @@ public static class Expander {
         if (button("Mount") != IntPtr.Zero && id(1033) != IntPtr.Zero) {
           if (done.Contains("fin")) return string.Join(" | ", log.ToArray());
           if (done.Add(key)) { Set(id(1033), file); Thread.Sleep(300); log.Add("principale : " + Text(id(1033))); var c = (IntPtr)1; PostMessageW(top, 0x111, c, IntPtr.Zero); } }
-        else if (id(5132) != IntPtr.Zero) { if (done.Add(key)) { log.Add("mot de passe"); foreach (var k in kids) if (Class(k) == "Edit") { Set(k, password); break; } Click(id(5132)); }
+        else if (id(5132) != IntPtr.Zero || id(5130) != IntPtr.Zero) { if (done.Add(key)) { log.Add("mot de passe"); foreach (var k in kids) if (Class(k) == "Edit") { Set(k, password); break; } Click(id(5132)); }
           else if (id(5130) != IntPtr.Zero && done.Add(key + "p")) { Set(id(5130), "1"); Thread.Sleep(200); Click(button("OK")); } }
         else if (id(1038) != IntPtr.Zero && id(1013) != IntPtr.Zero) { if (done.Add(key)) { Click(id(1013)); Thread.Sleep(300); Set(id(1038), mib); Thread.Sleep(200); log.Add("taille " + Text(id(1038)) + ", " + Text(id(1017))); Click(button("Continue")); } }
         else if (id(1114) != IntPtr.Zero) {
@@ -291,19 +291,19 @@ if ($Part -eq 'chiffre') {
   function Fill-V { $g = New-Object Random 3; $script:sums = foreach ($i in 0..99) { $g.NextBytes($b); [IO.File]::WriteAllBytes("V:\$i", $b); (Get-FileHash "V:\$i").Hash } }
   function Wrong-V { $n = 0; foreach ($i in 0..99) { if ((Get-FileHash "V:\$i" -EA 0).Hash -ne $script:sums[$i]) { $n++ } }; $n }
   function Format-V { "  formatage : $(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' BIT 4096 1 2>&1)"; Start-Sleep 2 }
-  foreach ($how in 'XFS outil nom NTFS agrandir', 'XFS agrandir') {
-    Title "BitLocker, $how"; $k = "B$($how -replace ' ')"; "  mode : $([Probe]::Mode($(if ($how -like '*nom*') { 22 } else { 16 })))"; New-Ntfs $k V
+  foreach ($how in 'XFS agrandir', 'XFS bitmap agrandir') {
+    Title "BitLocker, $how"; $k = "B$($how -replace ' ')"; "  mode : $([Probe]::Mode($(if ($how -like '*nom*') { 22 } elseif ($how -like '*bitmap*') { 20 } else { 16 })))"; New-Ntfs $k V
     Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -WarningAction SilentlyContinue | Out-Null
     foreach ($i in 1..60) { $s = "$((Get-BitLockerVolume V:).VolumeStatus)"; if ($s -like 'FullyEncrypted*') { break }; Start-Sleep 2 }; "  $s"; if ($s -notlike 'Fully*') { Drop $k; continue }
     if ($how -like 'XFS*') { Format-V }; Fill-V; $v = '\\.\V:'; $p = Part-Of V; $disk = Number $k; "  avant : partition $($p.Size / 1MB) Mio, volume $([Probe]::Length($v)), $(Total V)"; [Probe]::Log() | Out-Null
-    switch ($how) {
+    switch ($how -replace 'bitmap ') {
       'NTFS shrink' { "  diskpart : $(Ask-Diskpart V 'shrink desired=100')" }
       'XFS agrandir' { "  partition : $([Probe]::Grow($disk, $p.PartitionNumber, 300MB)), volume $([Probe]::Length($v))"; $to = (Part-Of V).Size; $len = [double](([Probe]::Length($v)) -replace ' Mio').Replace(',', '.') * 1MB; Check 'agrandir XFS' ([Probe]::Extend($v, [long]$len)) 0 }
       'XFS reduire' { $to = [Probe]::Least($v) + 8MB; Check "reduire a $($to / 1MB) Mio" ([Probe]::Shrink($v, $to)) 0; "  partition : $([Probe]::Grow($disk, $p.PartitionNumber, $to - $p.Size))" }
       default { "  diskpart : $(Ask-Diskpart V 'extend size=200')" } }
     Trace; "  apres : partition $((Part-Of V).Size / 1MB) Mio, volume $([Probe]::Length($v)), $(Fs V), $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0
     Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2
-    "  verrouille puis deverrouille : $($u.LockStatus), $($u.VolumeStatus), $(Fs V), $(Total V), $(fsutil fsinfo volumeinfo V: | Select-String 'Read')"; Check 'fichiers abimes' (Wrong-V) 0; if ("$($u.VolumeStatus)" -match 'Suspended') { "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; foreach ($i in 1..60) { $s = Get-BitLockerVolume V:; if ("$($s.VolumeStatus)" -like 'Fully*') { break }; Start-Sleep 2 }; "  ensuite : $($s.VolumeStatus), $($s.EncryptionPercentage) %"; Check 'fichiers abimes' (Wrong-V) 0 }; if ($how -like 'XFS*') { Check 'verification' (Check-Volume V) '*ChkdskEx 1 etat 0 *' }; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 }
+    "  verrouille puis deverrouille : $($u.LockStatus), $($u.VolumeStatus), $(Fs V), $(Total V), $(fsutil fsinfo volumeinfo V: | Select-String 'Read')"; Check 'fichiers abimes' (Wrong-V) 0; if ("$($u.VolumeStatus)" -match 'Suspended') { "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; foreach ($i in 1..60) { $s = Get-BitLockerVolume V:; if ("$($s.VolumeStatus)" -like 'Fully*') { break }; Start-Sleep 2 }; "  ensuite : $($s.VolumeStatus), $($s.EncryptionPercentage) %"; Trace; Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $begin } -EA 0 | ? ProviderName -match 'BitLocker|FVE' | select -First 5 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }; Check 'fichiers abimes' (Wrong-V) 0 }; if ($how -like 'XFS*') { Check 'verification' (Check-Volume V) '*ChkdskEx 1 etat 0 *' }; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 }
   Title 'VeraCrypt'; "  mode : $([Probe]::Mode(16))"
   $p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; $vc = "$env:ProgramFiles\VeraCrypt"; "  installe : $($p.ExitCode)"
   function Vc { $p = Start-Process $args[0] $args[1] -PassThru; if (!$p.WaitForExit(90000)) { $p.Kill(); 'sans fin' } else { $p.ExitCode } }

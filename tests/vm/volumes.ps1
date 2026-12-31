@@ -97,7 +97,8 @@ Check 'ce qui convient au disque' (Defrag V: /O /V) '0, *'; Check 'verrouille' (
 Enable-Feature; $secret = ConvertTo-SecureString $pass -AsPlainText -Force
 foreach ($x in 'tout le volume', 'espace utilise seulement') {
   Title "creation du volume BitLocker, $x"
-  $name = "BIT$($x.Length)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null
+  # exFAT writes its first sector again when it leaves: it must be gone before XFS is written
+  $name = "BIT$($x.Length)"; "create vdisk file=$Files\$name.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', "format fs=$(if ($x -like 'espace*') { 'exfat' } else { 'ntfs' }) quick", 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null
   Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly:($x -like 'espace*') | Out-Null
   foreach ($i in 1..100) { $s = Get-BitLockerVolume V:; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
   Check 'chiffre' "$($s.VolumeStatus) $($s.ProtectionStatus)" 'FullyEncrypted* On'
@@ -114,12 +115,13 @@ foreach ($x in 'tout le volume', 'espace utilise seulement') {
   Remove-Item V:\.bitlocker-reserved -Force -EA 0; Check 'et protegees' (Test-Path V:\.bitlocker-reserved) True
   manage-bde -status V: | select -Last 12; Disk $name detach; $bitlocker = $false }
 
-Title 'le meme disque formate plusieurs fois : XFS, NTFS, FAT32'
+Title 'le meme disque formate plusieurs fois : XFS, NTFS, exFAT, FAT32'
 "create vdisk file=$Files\TOUR.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
-foreach ($turn in 1..4) { foreach ($fs in 'XFS', 'NTFS', 'FAT32') {
+foreach ($turn in 1..4) { foreach ($fs in 'XFS', 'NTFS', 'XFS', 'exFAT', 'XFS', 'FAT32') {
   if ($fs -eq 'XFS') { $o = & $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' TOUR 4096 1 2>&1 } else { $o = cmd /c "format V: /FS:$fs /Q /Y /X /V:TOUR 2>&1" }
   $r = $LASTEXITCODE; Start-Sleep 1; $b = New-Object byte[] 5000000; (New-Object Random $turn).NextBytes($b); try { [IO.File]::WriteAllBytes('V:\essai', $b) } catch { "  $_" }
-  Check "tour $turn" "$r $((New-Object IO.DriveInfo V).DriveFormat) $((Get-Item V:\essai -EA 0).Length)" "0 $fs 5000000"; if ($r) { "  $o" } } }
+  Check "tour $turn" "$r $((New-Object IO.DriveInfo V).DriveFormat) $((Get-Item V:\essai -EA 0).Length)" "0 $fs 5000000"; if ($r) { "  $o" }
+  if ($fs -eq 'XFS') { Disk TOUR detach; Start-Sleep 1; Disk TOUR attach; Start-Sleep 2; Check 'rebranche' "$((New-Object IO.DriveInfo V).DriveFormat) $((Get-Item V:\essai -EA 0).Length)" 'XFS 5000000' } } }
 Disk TOUR detach
 
 Title 'peripheriques gardes en memoire apres le demontage'
@@ -140,6 +142,20 @@ Disk LUKS attach; $l = Letter LUKS; $raw = "\\.\PhysicalDrive$(Number LUKS)"; $s
 Check 'pas de systeme de fichiers' "$((Get-Volume -DriveLetter $l -EA 0).FileSystem)$(Test-Path "${l}:\")" 'False'
 Check 'verification refusee' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" f) '*ChkdskEx 0 *'; Check 'defragmentation refusee' (Defrag "${l}:" /O) '1, *'
 Start-Sleep 5; Check 'rien n''est ecrit' ([Raw]::Look($raw, $MiB, 320 * $MiB)[0] -eq $sum) True; Disk LUKS detach
+
+Title 'partition plus petite que le volume XFS'
+Disk PETIT attach; $l = Letter PETIT; $raw = "\\.\PhysicalDrive$(Number PETIT)"; $sum = [Raw]::Look($raw, $MiB, 320 * $MiB)[0]
+Check 'ecriture refusee' $(try { [IO.File]::WriteAllText("${l}:\apres", 'x'); 'ecrit' } catch { 'refus' }) refus; Check 'etat, rien a reparer' (State $l) sain
+foreach ($m in '', 'f') { Check "verification $m refusee" (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" $m) '*ChkdskEx 0 *' }
+Check 'defragmentation refusee' (Defrag "${l}:" /O) '[14], *'
+Start-Sleep 5; Check 'rien n''est ecrit' ([Raw]::Look($raw, $MiB, 320 * $MiB)[0] -eq $sum) True; Disk PETIT detach
+Title 'partition plus grande que le volume XFS'
+Disk GRAND attach; $l = Letter GRAND; $raw = "\\.\PhysicalDrive$(Number GRAND)"; $sum = [Raw]::Look($raw, 321 * $MiB, 80 * $MiB)[0]; $size = (New-Object IO.DriveInfo $l).TotalSize
+$b = New-Object byte[] 200000000; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes("${l}:\plein", $b); Write-VolumeCache $l
+Check 'taille du volume' ($size -gt 250 * $MiB -and $size -le 320 * $MiB -and (New-Object IO.DriveInfo $l).TotalSize -eq $size) True
+Disk GRAND detach; Disk GRAND attach; $l = Letter GRAND; Check 'fichier relu' (Get-Item "${l}:\plein").Length 200000000
+Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:") '*ChkdskEx 1 etat 0 *'
+Check 'rien apres XFS' ([Raw]::Look($raw, 321 * $MiB, 80 * $MiB)[0] -eq $sum) True; Disk GRAND detach
 
 'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }
 foreach ($name in 'DOSSIER', 'RACINE') {

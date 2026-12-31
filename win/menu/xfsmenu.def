@@ -1,0 +1,4 @@
+LIBRARY xfsmenu
+EXPORTS
+	DllGetClassObject PRIVATE
+	DllCanUnloadNow PRIVATE

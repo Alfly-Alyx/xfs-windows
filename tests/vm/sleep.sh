@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0
 # A LUKS volume when Windows hibernates and sleeps, in a disposable Windows Server 2022: it must be
 # locked, and its key must not stay in the memory of the machine. As root, with KVM.
+# COUPE=taille: the power goes off while the size of XFS changes (study).
+# COUPE=1: instead, the power goes off while BitLocker is being turned on for XFS disks.
 set -ux
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
 rm -rf out; mkdir out; out=$PWD/out
@@ -12,7 +14,7 @@ apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode o
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
 make -j"$(nproc)" TRACE=1 driver setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
-cp build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"; mv "$W/t/veille.ps1" "$W/t/go.ps1"
+cp build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ "${COUPE:-}" != taille ] || { what=taille; make build/uxfs_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
 
 # --- the disk; its key is known: volume.key
 head -c 64 /dev/urandom >"$W/volume.key"; echo -n essai >"$W/t/luks.key"; k=xfs$$
@@ -22,7 +24,18 @@ cryptsetup open --key-file "$W/t/luks.key" "$W/f" $k; mkfs.xfs -q -L SECRET /dev
 head -c 60M /dev/urandom >"$W/mnt/grand"; sha256sum <"$W/mnt/grand" | cut -d' ' -f1 >"$W/t/grand.sum"
 umount "$W/mnt"; cryptsetup close $k
 truncate -s 338M "$W/luks.raw"; echo '2048,688128,7' | sfdisk -q "$W/luks.raw"; dd if="$W/f" of="$W/luks.raw" bs=1M seek=1 conv=notrunc status=none
-sum=$(sha256sum <"$W/luks.raw")
+sum=$(sha256sum <"$W/luks.raw"); disks=()
+if [ -n "${COUPE:-}" ]; then
+	for i in {1..8}; do		# eight XFS disks with the same files, one for each cut
+		truncate -s 0 "$W/f"; truncate -s 336M "$W/f"; mkfs.xfs -q -L COUPE$i "$W/f"; mount "$W/f" "$W/mnt"
+		if [ $i = 1 ]; then mkdir "$W/src"; for n in {1..200}; do head -c $((RANDOM * (n % 9 + 1))) /dev/urandom >"$W/src/f$n"; done; head -c 60M /dev/urandom >"$W/src/grand"; fi
+		cp "$W"/src/* "$W/mnt"; umount "$W/mnt"
+		size=336; [ "$COUPE" != taille ] || size=636	# room to grow in the partition
+		truncate -s $((size + 2))M "$W/c$i.raw"; echo "2048,$((size * 2048)),7" | sfdisk -q "$W/c$i.raw"; dd if="$W/f" of="$W/c$i.raw" bs=1M seek=1 conv=notrunc status=none
+		disks+=(-drive "if=none,id=c$i,format=raw,file=$W/c$i.raw,cache=unsafe" -device "ide-hd,bus=ahci$((i / 5)).$((i % 4)),drive=c$i,serial=COUPE$i")
+	done
+	(cd "$W/src"; sha256sum *) >"$W/t/coupe.sum"; rm -r "$W/src"
+fi
 
 VHD=${VHD:-$W/win.vhd}
 for i in 1 2 3 4 5; do
@@ -49,30 +62,42 @@ fi
 mon() { echo "$*" | socat - "unix-connect:$W/mon"; }
 start()		# the same machine each time: Windows goes on from its hibernation file
 {
+	started=$((started + 1))
 	qemu-system-x86_64 -enable-kvm -machine pc -cpu host -smp "$(nproc)" -m 3G "${fw[@]}" \
 		-global PIIX4_PM.disable_s3=0 -global PIIX4_PM.disable_s4=0 \
 		-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 		-drive if=none,id=d0,format=raw,file="$W/luks.raw",cache=unsafe -device ide-hd,bus=ahci.0,drive=d0,serial=CHIFFRE \
+		-device ich9-ahci,id=ahci0 -device ich9-ahci,id=ahci1 "${disks[@]}" \
 		-nic none -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
-		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$((++started)).log" &
+		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$started.log" &
 	Q=$!
 }
 started=0; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
-seen=0 slept=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
-while [ $((SECONDS - begin)) -lt 2400 ]; do
+seen=0 slept=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
+while [ $((SECONDS - begin)) -lt 2700 ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; fail=1; break; }
-	sleep 2
+	sleep 0.2
+	if [ "$(grep -c 'HOTE couper' "$out/serie.log")" -gt $slept ]; then
+		slept=$((slept + 1)); kill -9 $Q; wait $Q 2>/dev/null
+		[ "$COUPE" != taille ] || cp --sparse=always "$W/c$slept.raw" "$W/c$slept.cut"
+		echo "==== coupure $slept ; sur le disque : $(dd if="$W/c$slept.raw" bs=1 skip=1048576 count=11 status=none | tr -c '[:print:]' .)"; start; last=$SECONDS; continue
+	fi
 	if ! kill -0 $Q 2>/dev/null; then
 		grep -q " FIN" "$out/serie.log" && break
-		hibernated=$((hibernated + 1)); [ $hibernated -le 2 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
+		hibernated=$((hibernated + 1)); [ $hibernated -le 5 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
 		echo "==== machine eteinte ; remise en marche dans 20 s"; sleep 20; start; last=$SECONDS; continue
 	fi
-	n=$(grep -c 'HOTE memoire' "$out/serie.log")
+	n=$(grep -c 'HOTE memoire' "$out/serie.log") what=
 	if [ "$n" -gt $seen ]; then
 		seen=$n; what=$(grep 'HOTE memoire' "$out/serie.log" | tail -1 | sed 's/.*memoire //;s/\r//')
+	elif [ $paused != $started ] && grep -aq 'keys erased' "$out/trace$started.log"; then
+		# Windows is going to copy the memory to the disk: what will it find there?
+		paused=$started; what=hibernation; mon stop >/dev/null
+	fi
+	if [ -n "$what" ]; then
 		rm -f "$W/ram"; mon "pmemsave 0 0xc0000000 \"$W/ram\"" >/dev/null
 		for i in {1..20}; do sleep 1; [ "$(stat -c %s "$W/ram" 2>/dev/null)" != 3221225472 ] || break; done
 		python3 -I - "$W/ram" "$W/volume.key" "$what" <<-'P' || fail=1
@@ -90,6 +115,7 @@ while [ $((SECONDS - begin)) -lt 2400 ]; do
 		print("OK    " if ok else "ECHEC ", f"cle dans la memoire, {sys.argv[3]} : {found} fois")
 		sys.exit(not ok)
 		P
+		[ "$what" != hibernation ] || mon cont >/dev/null
 	fi
 	if [ "$(grep -c 'HOTE veille' "$out/serie.log")" -gt $slept ] && mon "info status" | grep -q suspended; then
 		slept=$((slept + 1)); echo "==== en veille ; reveil dans 20 s"; sleep 20; mon system_wakeup >/dev/null
@@ -102,6 +128,19 @@ kill $T
 for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tail -c 5000 "$out/trace$i.log"; echo; done
 echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }
+if [ "${COUPE:-}" = taille ]; then
+	# the disk as the power cut left it, given to Linux alone; then what Windows made of it
+	for i in {1..8}; do for f in cut raw; do
+		[ -f "$W/c$i.$f" ] || continue
+		dev=$(losetup -f --show -o 1M "$W/c$i.$f"); before=$(xfs_db -r -c 'sb 0' -c 'p dblocks agcount' "$dev" 2>/dev/null | tr '\n' ' '); log=$(xfs_logprint -t "$dev" 2>&1 | grep -c 'state: <DIRTY>')
+		if mount "$dev" "$W/mnt"; then
+			bad=$(cd "$W/mnt" && sha256sum -c "$W/t/coupe.sum" 2>/dev/null | grep -vc ': OK$'); after=$(df -m --output=size "$W/mnt" | tail -1); umount "$W/mnt"
+			xfs_repair -n "$dev" >"$out/repair" 2>&1; r=$?; [ "$bad$r" = 00 ] && ok=OK || { ok=ECHEC; fail=1; }
+			echo "$ok  Linux, disque $i.$f : $before, journal a rejouer $log ; monte, $after Mio, fichiers abimes $bad, xfs_repair $r"
+		else echo "ECHEC  Linux ne monte pas $i.$f ($before)"; fail=1; fi
+		losetup -d "$dev"
+	done; done
+fi
 grep -q " FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }
 grep "ECHEC" "$out/serie.log" && fail=1
 exit $fail

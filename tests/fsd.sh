@@ -74,6 +74,25 @@ luks aes-xts-plain64 512 4096 512
 luks aes-xts-plain64 256 512 512 -b size=1024
 luks aes-cbc-essiv:sha256 256 512 512
 luks aes-xts-plain64 512 4096 4096 -s size=4096
+# the same in a logical volume of LVM, in several pieces out of order
+if command -v lvcreate >/dev/null; then
+	rm -f c.img p.img; truncate -s 700M p.img; dev=$(losetup -f --show p.img)
+	{ lvm_() { "$@" --driverloaded n --config 'devices{use_devicesfile=0} backup{backup=0 archive=0}'; }
+	lvm_ pvcreate "$dev"; lvm_ vgcreate -s 1M fedora "$dev"; lvm_ lvcreate -y -an -Zn -Wn -L 101M -n swap fedora; lvm_ lvcreate -y -an -Zn -Wn -L 7M -n root fedora
+	for i in 5 60 1 150; do lvm_ lvcreate -y -an -Zn -Wn -L 1M -n "t$i" fedora; lvm_ lvextend -L "+${i}M" fedora/root; done
+	lvm_ lvremove -y fedora/swap; lvm_ lvextend -L 320M fedora/root; } >lvm.log 2>&1
+	places=$("$here/lvm_places.sh" "$dev" fedora/root); at=0
+	truncate -s 320M c.img; mkfs.xfs -q -L Chiffre c.img; mount -o loop c.img mnt; fill 300; mkdir -p mnt/dossier; head -c 9000 /dev/urandom >mnt/dossier/fichier; python3 "$here/fsd_tree.py" mnt Chiffre | sort >lin.txt; umount mnt
+	for p in $places; do dd if=c.img of="$dev" bs=1M iflag=skip_bytes,count_bytes oflag=seek_bytes skip=$((at * 512)) count=$((${p#*+} * 512)) seek=$((${p%+*} * 512)) conv=notrunc status=none; at=$((at + ${p#*+})); done
+	losetup -d "$dev"; rm -f v.img; truncate -s 720M v.img; head -c 64 /dev/urandom >lk
+	cryptsetup luksFormat -q --type luks2 --cipher aes-xts-plain64 --key-size 512 --sector-size 4096 --volume-key-file lk --pbkdf pbkdf2 --pbkdf-force-iterations 1000 v.img mdp 2>/dev/null
+	at=$(cryptsetup luksDump v.img | awk '/offset:/ { print $2; exit }'); python3 "$here/luks_encrypt.py" v.img p.img "$at" aes-xts-plain64 4096 lk
+	env -i PATH="$PATH" HOME="$HOME" WINEDEBUG=-all WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" "$WINE" luks_test.exe v.img mdp d.img cle fedora/root >/dev/null 2>&1 || ko "LUKS et LVM : volume introuvable"
+	s=$(sha256sum <v.img); fsd unlock cle
+	if [ $code = 0 ] && cmp -s lin.txt win.txt; then ok "LUKS et LVM, $(echo "$places" | wc -w) morceaux : $(wc -l <win.txt) noms ;$(grep -a refusees win.log | tr -d '#')"
+	else ko "LUKS et LVM (code $code)"; diff lin.txt win.txt | head -5; fi
+	[ "$s" = "$(sha256sum <v.img)" ] || ko "LUKS et LVM : image modifiee"
+fi
 fi
 if partie regles; then
 # disk cut off: the driver replays the journal in memory
@@ -107,6 +126,24 @@ cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x800b' v.
 sain && ok "fonction inconnue : rien a reparer" || ko "fonction inconnue (code $code)"
 cp sain.img v.img; truncate -s 200M v.img; fsd arbre
 sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
+# a disk that can be unplugged gets the data of a file that stays open; another one can wait
+printf '%s\n' "kept ouvert" commit >ops
+for u in "" externe cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "fichier garde ouvert, disque ${u:-interne}" || { ko "fichier garde ouvert, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -5; }; done
+# the partition is smaller than XFS, by little or by much, with a journal to replay or not: nothing is
+# written. Larger: XFS keeps its size, and nothing is written after it
+cp sain.img sale.img; mount -o loop sale.img mnt; mkdir mnt/n; touch mnt/n/{1..300}; xfs_io -x -c "shutdown -f" mnt; umount mnt
+printf '%s\n' "create n" "write a 0 100 1 n" "rm a 0" commit "mask 1" remount "write a 0 100 1 n" "trim 0" >ops
+for f in sain sale; do for n in 314572288 314568704 209715200 16777216 65536; do
+	cp $f.img v.img; truncate -s $n v.img; s=$(sha256sum <v.img)
+	fsd arbre; sain && a=1 || a=0; for op in {1..8}; do sed -n "${op}p" ops >op; fsd ecrire op trace 512; ! grep -aq "GRAVE" win.log || a=0; [ $code -le 1 ] || a=0; done
+	[ $a = 1 ] && [ "$s" = "$(sha256sum <v.img)" ] && ok "partition trop petite, $f, $n octets : rien n'est ecrit" || ko "partition trop petite, $f, $n octets (code $code)"
+done; done
+printf '%s\n' "create nouveau" "write a 0 90000000 1 n" commit remount "write b 0 90000000 2 n" "mask 1" "mask 0" "trim 0" >ops
+for f in sain sale; do
+	cp $f.img v.img; head -c 100000256 /dev/urandom >>v.img; s=$(tail -c 100000256 v.img | sha256sum); u=$(xfs_db -r -c 'sb 0' -c 'p dblocks' v.img)
+	fsd ecrire ops trace 512; [ $code = 0 ] && [ "$s" = "$(tail -c 100000256 v.img | sha256sum)" ] && [ "$u" = "$(xfs_db -r -c 'sb 0' -c 'p dblocks' v.img)" ] && mount -o loop,ro v.img mnt &&
+		[ "$(stat -c %s mnt/b)" = 90000000 ] && umount mnt && xfs_repair -n v.img >/dev/null 2>&1 && ok "partition plus grande, $f : ecriture, meme taille, rien apres XFS" || ko "partition plus grande, $f (code $code)"
+done; rm -f sale.img
 # an old XFS header under something else, with a readable root or not: neither mounted nor repaired
 for n in raid1.2 raid1.0 raid0.90 lvm ext swap bcache btrfs zfs; do for racine in lisible detruite; do
 	cp --sparse=always sain.img v.img
@@ -165,6 +202,8 @@ S=System~Volume~Information P=$S/FVE2.{e40ad34d}.1
 cp zones.img v.img; zones; [ $code = 0 ] && ! grep -aq "BitLocker, read-only" win.log && ok "BitLocker, ses fichiers proteges" || ko "BitLocker, ses fichiers proteges (code $code)"
 mount -o loop v.img mnt; at=$(filefrag -b512 -v "mnt/${P//\~/ }" | awk '$1 == "0:" { print $4 * 512; exit }'); umount mnt; Z0=$Z; Z="$at ${Z#* }"
 echo "write apres 0 100 1 n" >ops; zones; [ $code = 0 ] && ! grep -aq "BitLocker, read-only" win.log && ok "BitLocker, zone deplacee a $at : ecriture permise" || ko "BitLocker, zone deplacee (code $code)"
+cp v.img deplace.img; mount -o loop deplace.img mnt; mv "mnt/${P//\~/ }" mnt/ailleurs; umount mnt; printf 'refuse %s\n' "create n" >ops
+mv v.img garde.img; mv deplace.img v.img; cp v.img avant.img; zones; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && cmp -s v.img avant.img && ok "BitLocker, fichier de la zone deplace par Linux : lecture seule" || ko "BitLocker, fichier deplace par Linux (code $code)"; mv garde.img v.img
 mount -o loop v.img mnt; rm "mnt/${P//\~/ }"; echo A >mnt/A; umount mnt; printf 'refuse %s\n' "create n" >ops
 zones; [ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && ok "BitLocker, zone deplacee puis fichier perdu : lecture seule" || ko "BitLocker, fichier perdu (code $code)"; Z=$Z0
 printf 'refuse %s\n' "create n" "write A 0 100 1 n" "rm A 0" >ops

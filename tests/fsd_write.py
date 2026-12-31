@@ -369,6 +369,28 @@ def refusals(log):
     return {int(f[1]): int(f[2]) for f in (l.split() for l in open(log)) if f and f[0] == "F"}
 
 
+def recover(img, work, r, sector):
+    """REPRISE=program: a mount by the driver before Linux; sometimes it is cut off, too."""
+    with open(img, "rb") as f:
+        masked = f.read(11)[3:] == b"NTFS    "
+    for last in ((False, True) if r.random() < .5 else (True,)):
+        other = work + "/reprise.img"
+        subprocess.check_call(["cp", "--sparse=always", img, other])
+        x = run(os.environ["REPRISE"], other, work + "/reprise.trace")
+        if x.returncode:
+            return masked, ["reprise : " + x.stdout[:1500]]
+        if last:
+            os.rename(other, img)
+            break
+        t = read_trace(work + "/reprise.trace")
+        with open(img, "r+b", 0) as f:
+            for k, off, data in t[:r.randrange(len(t) + 1)]:
+                if k == b"W":
+                    os.pwrite(f.fileno(), data, off)
+    with open(img, "rb") as f:
+        return masked, [] if f.read(4) == b"XFSB" else ["en-tete XFS pas revenu"]
+
+
 def cut(base, trace, opsfile, log, work, seed, tries):
     r = random.Random(seed)
     trace = read_trace(trace)
@@ -381,7 +403,10 @@ def cut(base, trace, opsfile, log, work, seed, tries):
     cuts = sorted(r.choice(places) + 1 for _ in range(tries))
     subprocess.check_call(["cp", "--sparse=always", base, work + "/cumul.img"])
     cumul, done = open(work + "/cumul.img", "r+b", 0), 0
-    m, kept, bad = Model(refusals(log)), 0, 0
+    m, kept, bad, masks = Model(refusals(log)), 0, 0, 0
+    if "REPRISE" in os.environ:     # half of the cuts around the changes of the mask
+        near = [i + d for i in places if trace[i][0] == b"W" and not trace[i][1] for d in (0, 1)]
+        cuts = sorted(r.sample(near, min(len(near), tries // 2)) + cuts[::2])
     for c in cuts:
         last = max((i for i in range(c) if trace[i][0] == b"F"), default=-1) + 1
         for k, off, data in trace[done:last]:
@@ -408,8 +433,12 @@ def cut(base, trace, opsfile, log, work, seed, tries):
             touched.update(ps)
             touched.update(p for p, v in m.t.items() if isinstance(v, int) and v in inodes)
         safe = [p for p in m.t if not any(p == q or p.startswith(q + "/") for q in touched)]
+        was, wrong = recover(img, work, r, sector) if "REPRISE" in os.environ else (False, [])
+        masks += was
         x = run("mount", "-o", "loop,nouuid", img, mnt)
-        if x.returncode:
+        if wrong:
+            run("umount", mnt)
+        elif x.returncode:
             wrong = ["montage : " + x.stdout]
         else:
             tree = read_tree(mnt)
@@ -422,7 +451,7 @@ def cut(base, trace, opsfile, log, work, seed, tries):
             print(f"ECHEC coupure {c}/{len(trace)}, operations {low} a {high}, {keep:.0%} conserve\n   " + "\n   ".join(wrong[:8]))
             if bad > 3:
                 break
-    print(f"{tries} coupures, {kept} noms enregistres verifies, {bad} echecs")
+    print(f"{len(cuts)} coupures{f', dont {masks} avec le faux en-tete' if masks else ''}, {kept} noms enregistres verifies, {bad} echecs")
     return bad
 
 

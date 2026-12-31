@@ -94,6 +94,7 @@ struct fcb {
 	BOOLEAN			trimmed;	/* no block after the end */
 	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
+	BOOLEAN			waiting;	/* data for flush_waiting() */
 	BOOLEAN			pinned;		/* BitLocker keeps something there: don't move it */
 };
 
@@ -114,7 +115,8 @@ struct crypt;
 #define VCB_DISMOUNTED	2
 #define VCB_REWRITTEN	4	/* written by a format tool */
 #define VCB_LOST	8	/* disk gone or changed: write nothing any more */
-#define VCB_HOTPLUG	16	/* disk that can be unplugged: write without waiting */
+#define VCB_HOTPLUG	16	/* disk that can be unplugged: write when a file is closed */
+#define VCB_QUICK	32	/* "Quick removal": and without waiting for that */
 
 struct vcb {				/* extension of the volume device */
 	struct fcb	volume;			/* open of the volume itself */
@@ -137,6 +139,7 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		writable;
 	BOOLEAN		has_trim, trim_on_delete;
 	BOOLEAN		dirty;			/* changes to be journaled */
+	BOOLEAN		waiting;		/* some file is */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
 	LONG		announced;		/* Windows knows that it is mounted */
@@ -145,6 +148,8 @@ struct vcb {				/* extension of the volume device */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
+	BOOLEAN		masked;			/* the first sector has a mask; see mask.c */
+	PFILE_OBJECT	mask_owner;
 	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
 	ULONGLONG	shrink_to;		/* study: between the two requests of Windows */
 	BOOLEAN			probe_slow;
@@ -156,9 +161,10 @@ struct global {
 	PDEVICE_OBJECT	device;			/* \Xfs */
 	ERESOURCE	lock;
 	ERESOURCE	core;
+	ERESOURCE	letters;	/* automount.c; taken alone */
+	LIST_ENTRY	hidden;
 	CACHE_MANAGER_CALLBACKS cache;
 	FAST_IO_DISPATCH fast_io;
-	PVOID		pnp;
 	LIST_ENTRY	vcbs;			/* under global.lock */
 	LIST_ENTRY	unlocked;		/* LUKS keys that wait for a mount */
 	FAST_MUTEX	unlocked_lock;
@@ -188,6 +194,22 @@ NTSTATUS core_status(int error);
 /* bitlocker.c */
 BOOLEAN	find_areas(struct vcb *vcb);
 BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
+BOOLEAN	has_bitlocker(struct vcb *vcb);
+
+/* mask.c */
+#define MASK_SIZE	512
+struct mask_job {
+	struct vcb	*vcb;
+	BOOLEAN		on;
+	NTSTATUS	status;
+};
+BOOLEAN	mask_remove(PUCHAR sector);
+NTSTATUS mask_read(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
+NTSTATUS mask_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
+void	do_mask(void *mask_job);
+NTSTATUS mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG out_len,
+		    PULONG_PTR done);
+void	mask_cleanup(struct vcb *vcb, PFILE_OBJECT file);
 
 /* luks.c */
 struct crypt *luks_claim(PDEVICE_OBJECT device, const UCHAR *first);
@@ -198,6 +220,7 @@ void	luks_erase(struct crypt *c);
 void	luks_free(struct crypt *c);
 void	luks_forget(PFILE_OBJECT owner);
 NTSTATUS luks_unlock(PIRP irp, PIO_STACK_LOCATION sp);
+NTSTATUS luks_look(PIRP irp, PIO_STACK_LOCATION sp);
 void	luks_start(void);
 
 /* disk.c */
@@ -266,6 +289,9 @@ NTSTATUS map_set(struct fcb *fcb, ULONGLONG off, ULONGLONG len, LONGLONG disk);
 NTSTATUS map_load(struct fcb *fcb, struct xc_inode *ip, ULONGLONG off, ULONGLONG end);
 /* Forget everything after off, aligned to blocks. */
 void	map_cut(struct fcb *fcb, ULONGLONG off);
+
+/* read.c */
+void	start_cache(struct fcb *fcb, PFILE_OBJECT file);	/* fcb->resource exclusive */
 
 /* write.c */
 NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);

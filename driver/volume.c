@@ -124,6 +124,8 @@ do_mount(void *arg)
 		.damaged = set_damaged,
 	};
 
+	struct mask_job		mask = { job->vcb, FALSE, STATUS_SUCCESS };
+
 	if (job->vcb->writable && (job->vcb->exposed ||
 				   (job->vcb->nr_areas && is_exposed(job->vcb, disk)))) {
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
@@ -133,6 +135,9 @@ do_mount(void *arg)
 		disk.write = NULL;
 		disk.flush = NULL;
 	}
+	/* the machine stopped while BitLocker was being turned on: the superblock comes back */
+	if (job->vcb->masked && !job->vcb->mask_owner && job->vcb->writable)
+		do_mask(&mask);
 	job->error = xc_mount(&disk, &job->vcb->vol, &job->replayed);
 	if (job->error) {
 		job->vcb->vol = NULL;
@@ -299,17 +304,24 @@ can_write(struct vcb *vcb, const UCHAR *super)
 	return status != STATUS_MEDIA_WRITE_PROTECTED;
 }
 
-/* A USB key or an external disk can leave at any time. */
-static BOOLEAN
+/*
+ * A USB key or an external disk can leave at any time. With "Better performance" in the Device
+ * Manager, files that stay open can wait in the cache, as on an internal disk.
+ */
+static ULONG
 can_vanish(struct vcb *vcb)
 {
 	STORAGE_HOTPLUG_INFO	info;
+	ULONG			flags = 0;
 
-	if (vcb->target->Characteristics & FILE_REMOVABLE_MEDIA)
-		return TRUE;
-	return NT_SUCCESS(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0,
-				     &info, sizeof(info))) &&
-	       (info.MediaRemovable || info.MediaHotplug || info.DeviceHotplug);
+	RtlZeroMemory(&info, sizeof(info));
+	if (!NT_SUCCESS(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &info,
+				  sizeof(info))))
+		RtlZeroMemory(&info, sizeof(info));
+	if ((vcb->target->Characteristics & FILE_REMOVABLE_MEDIA) || info.MediaRemovable ||
+	    info.MediaHotplug || info.DeviceHotplug)
+		flags = VCB_HOTPLUG | (info.WriteCacheEnableOverride ? 0 : VCB_QUICK);
+	return flags;
 }
 
 struct disk_part {
@@ -358,6 +370,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	struct crypt		*crypt = NULL;
 	struct vcb		*vcb;
 	PUCHAR			super;
+	BOOLEAN			masked = FALSE;
 	NTSTATUS		status;
 	KIRQL			irql;
 
@@ -378,8 +391,10 @@ mount_volume(PIO_STACK_LOCATION sp)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	status = disk_read(target, geometry.BytesPerSector, super,
 			   geometry.BytesPerSector, 0);
-	if (NT_SUCCESS(status))
+	if (NT_SUCCESS(status)) {
+		masked = mask_remove(super);
 		crypt = luks_claim(vpb->RealDevice, super);
+	}
 	if (crypt) {
 		length.Length.QuadPart = min(length.Length.QuadPart, (LONGLONG)luks_length(crypt));
 		status = luks_read(crypt, target, geometry.BytesPerSector, super,
@@ -406,6 +421,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->target = target;
 	ObReferenceObject(target);
 	vcb->crypt = crypt;
+	vcb->masked = masked;
 	vcb->vpb = vpb;
 	vcb->sector = geometry.BytesPerSector;
 	vcb->size = length.Length.QuadPart;
@@ -417,8 +433,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InitializeListHead(&vcb->link);
 	vcb->writable = can_write(vcb, super);
 	vcb->exposed = vcb->writable && !find_areas(vcb);
-	if (can_vanish(vcb))
-		vcb->flags |= VCB_HOTPLUG;
+	vcb->flags |= can_vanish(vcb);
 	vcb->has_trim = !crypt && disk_has_trim(target);
 	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
@@ -705,12 +720,15 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	if ((vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)) ||
 	    vcb->handles > (file ? 1 : 0))
 		return STATUS_ACCESS_DENIED;
-	/* a tool must find the disk up to date, with an empty journal */
-	status = flush_volume(vcb);
-	if (!NT_SUCCESS(status))
-		return status;
-	purge(vcb);
-	close_core(vcb);
+	/* LUKS: never written, so nothing to give up. A dismount would erase the key. */
+	if (!vcb->crypt) {
+		/* a tool must find the disk up to date, with an empty journal */
+		status = flush_volume(vcb);
+		if (!NT_SUCCESS(status))
+			return status;
+		purge(vcb);
+		close_core(vcb);
+	}
 	vcb->flags |= VCB_LOCKED;
 	vcb->locker = file;
 	IoAcquireVpbSpinLock(&irql);
@@ -730,7 +748,7 @@ unlock_volume(struct vcb *vcb)
 	IoAcquireVpbSpinLock(&irql);
 	vcb->vpb->Flags &= ~VPB_LOCKED;
 	IoReleaseVpbSpinLock(irql);
-	if (vcb->flags & VCB_DISMOUNTED)
+	if ((vcb->flags & VCB_DISMOUNTED) || vcb->crypt)
 		return;
 	/* another content, or files still held by the cache: start all over */
 	if ((vcb->flags & VCB_REWRITTEN) || !IsListEmpty(&vcb->fcbs)) {
@@ -1056,6 +1074,7 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_UNLOCK_VOLUME:
 	case FSCTL_DISMOUNT_VOLUME:
 	case FSCTL_ALLOW_EXTENDED_DASD_IO:
+	case FSCTL_XFSWIN_MASK:
 		break;
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;
@@ -1079,6 +1098,11 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 			unlock_volume(vcb);
 		else
 			status = STATUS_NOT_LOCKED;
+		break;
+	case FSCTL_XFSWIN_MASK:
+		status = mask_fsctl(vcb, file, irp->AssociatedIrp.SystemBuffer,
+				    sp->Parameters.FileSystemControl.InputBufferLength, max,
+				    &irp->IoStatus.Information);
 		break;
 	case FSCTL_DISMOUNT_VOLUME:
 		if (vcb->flags & VCB_DISMOUNTED)
@@ -1113,10 +1137,16 @@ fsd_fsctl(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 				STATUS_INVALID_DEVICE_REQUEST;
 	case IRP_MN_USER_FS_REQUEST:
 	case IRP_MN_KERNEL_CALL:
-		return dev != global.device ?
-				user_fsctl(dev->DeviceExtension, irp, sp) :
-		       sp->Parameters.FileSystemControl.FsControlCode == FSCTL_XFSWIN_UNLOCK ?
-				luks_unlock(irp, sp) : STATUS_INVALID_DEVICE_REQUEST;
+		if (dev != global.device)
+			return user_fsctl(dev->DeviceExtension, irp, sp);
+		switch (sp->Parameters.FileSystemControl.FsControlCode) {
+		case FSCTL_XFSWIN_UNLOCK:
+			return luks_unlock(irp, sp);
+		case FSCTL_XFSWIN_LOOK:
+			return luks_look(irp, sp);
+		default:
+			return STATUS_INVALID_DEVICE_REQUEST;
+		}
 	default:
 		return STATUS_INVALID_DEVICE_REQUEST;
 	}

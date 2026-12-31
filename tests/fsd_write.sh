@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0
 # Writes by xfsfsd.sys without Windows (see fsd.sh), checked by Linux, then
 # simulated power cuts. As root. NB: operations; COUPURES: cuts; GRAINE: seed.
+# MASQUE=1: the first sector is disguised and restored all along, as when BitLocker is turned on;
+# after each cut, the driver mounts the disk before Linux, and can be cut off as well.
 # GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,18 +15,28 @@ WINE=/usr/lib/wine/wine64
 NB=${NB:-900} COUPURES=${COUPURES:-20} G=${GRAINE:-1}
 P="python3 $here/fsd_write.py"
 cp "$here/../build/fsd_test.exe" "$here/../build/xfsfsd.sys" "$T" || exit 1
+lance()	# image operations trace sector [external]
+{
+	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$PWD" WINEDEBUG=-all ${VISIBLE:+VISIBLE=1} \
+		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-100} "$WINE" ../fsd_test.exe \
+		../xfsfsd.sys "$1" ecrire "${@:2}"
+}
 one()	# seed sector external free-space mkfs options
 {
 	local g=$1 sector=$2 ext=$3 left=$4 code; shift 4
 	mkdir -p "$T/$g/mnt" "$T/$g/cut"; cd "$T/$g" || return 1
 	$P ops "$g" "$NB" "$sector" >ops || return 1
+	if [ -n "${MASQUE:-}" ]; then
+		awk '{ print } $1 != "have" && NR % 5 == 0 { print "mask", (n++ % 5 == 4 ? 2 : n % 2) }' ops >o && mv o ops
+		export -f lance
+		printf '#!/bin/bash\ncd "%s"; echo commit >rien; lance "$1" rien "$2" %s\n' "$T/$g" "$sector" >reprise; chmod +x reprise
+		export REPRISE=$T/$g/reprise WINE WINEPREFIX DELAI T VISIBLE=1
+	fi
 	truncate -s 1G base.img
 	mkfs.xfs -q "$@" base.img && mount -o loop base.img mnt || return 1
 	PLEIN=$left $P prepare ops mnt; code=$?; umount mnt; [ $code = 0 ] || return 1
 	cp --sparse=always base.img v.img
-	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$T/$g" WINEDEBUG=-all \
-		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-100} "$WINE" ../fsd_test.exe \
-		../xfsfsd.sys v.img ecrire ops trace "$sector" ${ext:+externe} >win.raw 2>err
+	lance v.img ops trace "$sector" ${ext:+externe} >win.raw 2>err
 	code=$?; tr -d '\r' <win.raw >win.log
 	[ $code = 0 ] || { echo "code $code"; grep -av '^[HF] ' win.log | head -12; return 1; }
 	$P check v.img ops win.log && $P cut base.img trace ops win.log cut "$g" "$COUPURES"

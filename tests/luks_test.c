@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
-/* luks_test.exe image password_file copy [key]: decrypts a LUKS image. key: for tests/fsd. */
+/*
+ * luks_test.exe image password_file copy [key [group/volume]]: decrypts a LUKS image. key: for
+ * tests/fsd, with the parts of this logical volume.
+ */
 #include <stdio.h>
 #include <string.h>
 #include "../luks/luks.h"
+#include "../luks/lvm.h"
 #include <winioctl.h>
 #include "../driver/xfsfsd_ioctl.h"
 
@@ -10,6 +14,35 @@ static int
 read_file(void *ctx, void *buf, uint32_t len, uint64_t off)
 {
 	return _fseeki64(ctx, off, SEEK_SET) || fread(buf, 1, len, ctx) != len;
+}
+
+static int
+read_clear(void *ctx, void *buf, uint32_t len, uint64_t off)
+{
+	return _fseeki64(ctx, off, SEEK_SET) || fread(buf, 1, len, ctx) != len;
+}
+
+/* The parts of this logical volume, found in the decrypted copy. */
+static int
+add_parts(XFSWIN_UNLOCK *u, const char *path, uint64_t size, const char *name)
+{
+	static struct lvm_volume	list[LVM_MAX_VOLUMES];
+	uint32_t			nr, i, j;
+	FILE				*f = fopen(path, "rb");
+
+	if (!f || lvm_find(read_clear, f, size, list, &nr) != LVM_OK)
+		return 0;
+	fclose(f);
+	for (i = 0; i < nr; i++) {
+		if (strcmp(list[i].name, name))
+			continue;
+		for (j = 0; j < list[i].nr; j++) {
+			u->Part[j].From = list[i].parts[j].from;
+			u->Part[j].Length = list[i].parts[j].len;
+		}
+		u->Parts = list[i].nr;
+	}
+	return u->Parts;
 }
 
 int
@@ -57,6 +90,9 @@ main(int argc, char **argv)
 		memcpy(u.Uuid, v.uuid, sizeof(u.Uuid));
 		memcpy(u.Key, c.key, sizeof(u.Key));
 		memcpy(u.IvKey, c.iv_key, sizeof(u.IvKey));
+		fflush(copy);
+		if (argc > 5 && !add_parts(&u, argv[3], v.length, argv[5]))
+			return 7;
 		f = fopen(argv[4], "wb");
 		if (!f || fwrite(&u, 1, sizeof(u), f) != sizeof(u) || fclose(f))
 			return 6;

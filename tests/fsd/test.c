@@ -650,7 +650,7 @@ static void rules(void)
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0), STATUS_NOT_A_DIRECTORY, "FILE_DIRECTORY_FILE");
 	expect(try_open(L"\\dossier", FILE_READ_DATA, FILE_OPEN, FILE_NON_DIRECTORY_FILE, 0), STATUS_FILE_IS_A_DIRECTORY, "FILE_NON_DIRECTORY_FILE");
 	expect(try_open(L"\\a", FILE_WRITE_DATA, FILE_OPEN, 0, 0), STATUS_ACCESS_DENIED, "ouverture en ecriture");
-	expect(try_open(L"\\a", DELETE, FILE_OPEN, 0, 0), STATUS_ACCESS_DENIED, "suppression");
+	expect(try_open(L"\\a", DELETE, FILE_OPEN, 0, 0), STATUS_MEDIA_WRITE_PROTECTED, "suppression");
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0), STATUS_CANNOT_DELETE, "FILE_DELETE_ON_CLOSE");
 	expect(try_open(L"\\a", MAXIMUM_ALLOWED, FILE_OPEN, 0, 0), STATUS_SUCCESS, "MAXIMUM_ALLOWED");
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_CREATE, 0, 0), STATUS_OBJECT_NAME_COLLISION, "FILE_CREATE existant");
@@ -768,8 +768,16 @@ static void rules(void)
 	close(&o);
 	check_clean("disque change");
 
-	announce_volume();
+	announce_volume(FALSE, FALSE);
 	check(letters == 1, "lettre de lecteur");
+	announce_volume(FALSE, TRUE);
+	check(!registry, "volume ordinaire : l'affaire de Windows");
+	announce_volume(TRUE, FALSE);
+	check(letters == 2 && points == 2, "partition Linux : lettre");
+	announce_volume(TRUE, TRUE);
+	check(!points && registry == 2, "partition Linux retiree : lettre liberee, et gardee pour son retour");
+	announce_volume(TRUE, TRUE);
+	check(registry == 2, "partition Linux deja retiree");
 	host_printf("regles : %d erreur(s)\n", errors);
 }
 
@@ -873,6 +881,24 @@ static NTSTATUS give_key(PFILE_OBJECT owner, const XFSWIN_UNLOCK *key, ULONG len
 	return s;
 }
 
+/* What the context menu asks: which entries for this drive? */
+static ULONG look(void)
+{
+	static FILE_OBJECT	volume, owner;
+	ULONGLONG		data = (ULONG_PTR)&volume;
+	PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &owner);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+
+	volume.DeviceObject = &disk.dev;
+	sp->Parameters.FileSystemControl.FsControlCode = FSCTL_XFSWIN_LOOK;
+	sp->Parameters.FileSystemControl.InputBufferLength = sizeof(data);
+	sp->Parameters.FileSystemControl.OutputBufferLength = sizeof(data);
+	irp->AssociatedIrp.SystemBuffer = &data;
+	expect(send(fs_device, irp), STATUS_SUCCESS, "menu");
+	free_irp(irp);
+	return (ULONG)data;
+}
+
 static void give_up(PFILE_OBJECT owner)
 {
 	PIRP	irp = new_irp(IRP_MJ_CLEANUP, 0, owner);
@@ -896,6 +922,7 @@ static void luks(const char *path)
 		return;
 	}
 	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "sans cle : pas a nous");
+	expect(look(), XFSWIN_LUKS_LOCKED, "menu : verrouille");
 	check_clean("sans cle");
 	no_privilege = TRUE;
 	expect(give_key(&owner, &key, sizeof(key)), STATUS_PRIVILEGE_NOT_HELD, "sans privilege");
@@ -964,6 +991,9 @@ static void luks(const char *path)
 	expect(fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
 	expect(write_volume(&o, 4096), STATUS_MEDIA_WRITE_PROTECTED, "ecriture refusee");
 	expect(fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou rendu");
+	expect(read_at(&o, buf, 65536, 0, TRUE, &got), STATUS_SUCCESS, "lecture apres le verrou");
+	check(got == 65536 && !memcmp(buf, "XFSB", 4), "toujours dechiffre apres le verrou");
+	expect(try_open(L"\\", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_SUCCESS, "racine apres le verrou");
 	expect(fsctl(&o, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
 	expect(fsctl(&o, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage");
 	expect(write_volume(&o, 4096), STATUS_MEDIA_WRITE_PROTECTED, "ecriture apres le demontage");
@@ -977,6 +1007,7 @@ static void luks(const char *path)
 	expect(mount(), STATUS_SUCCESS, "montage");
 	expect(give_key(&owner, &key, sizeof(key)), STATUS_SUCCESS, "cle en attente");
 	expect(open_path(&f, L"\\dossier\\fichier", FILE_READ_DATA, 0), STATUS_SUCCESS, "fichier");
+	expect(look(), XFSWIN_LUKS_UNLOCKED, "menu : deverrouille");
 	power_changed(NULL, (PVOID)PO_CB_SYSTEM_STATE_LOCK, (PVOID)1);
 	expect(read_at(&f, buf, 4096, 0, TRUE, &got), STATUS_SUCCESS, "reveil : rien ne change");
 	power_changed(NULL, (PVOID)PO_CB_SYSTEM_STATE_LOCK, NULL);
@@ -984,6 +1015,7 @@ static void luks(const char *path)
 	close(&f);
 	run_work_items();
 	expect(mount(), STATUS_UNRECOGNIZED_VOLUME, "veille : de nouveau verrouille");
+	expect(look(), XFSWIN_LUKS_LOCKED, "menu : verrouille par la veille");
 	check_clean("veille");
 
 	/* the whole content, compared with Linux */
@@ -1013,7 +1045,7 @@ int test_main(int argc, char **argv)
 			return 2;
 		disk.writable = TRUE;
 		disk.sector = argc > 6 && argv[6][0] == '4' ? 4096 : 512;
-		disk.hotplug = argc > 7;
+		disk.hotplug = argc > 7 ? 1 + (argv[7][0] == 'c') : 0;
 		host_disk_writable(argv[5]);
 	}
 	if (host_disk_open(image_path, &disk.size)) {

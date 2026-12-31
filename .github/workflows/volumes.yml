@@ -21,7 +21,7 @@ jobs:
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
-    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ nom ] } }
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ nom, chiffre ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -32,3 +32,11 @@ jobs:
         run: |
           curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
           & ./tests/vm/volume_resize.ps1 -Files $pwd\files -Part ${{ matrix.part }} -VeraCrypt $pwd\vc.msi
+  # the power goes off during the resize, in Windows Server 2022 under QEMU
+  coupure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+      - run: sudo -E env COUPE=taille bash tests/vm/sleep.sh

@@ -10,6 +10,7 @@
  * xfsunlock.exe             shows the LUKS volumes, with or without a letter
  * xfsunlock.exe /lock X:    locks it again; /force: even if it is in use
  * /stdin: for scripts; the password comes from the standard input, messages go to the output
+ * /volume NAME: the logical volume "group/volume", if LVM is inside and has several with XFS
  *
  * Exit code: 0 done, 1 cancelled, 2 not a LUKS volume, 3 wrong password, 4 not XFS inside,
  * 5 not supported, 6 in use, 7 other error.
@@ -17,11 +18,13 @@
 #include <stdio.h>
 #include <wchar.h>
 #include "../../luks/luks.h"
+#include "../../luks/lvm.h"
 #include <winioctl.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <cfgmgr32.h>
+#include <sddl.h>
 #include <wincred.h>
 #include "../../driver/xfsfsd_ioctl.h"
 #include "../../core/other_system.h"
@@ -53,7 +56,7 @@ static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
 
 #define TITLE	L"XFS for Windows"
 #define T(en, fr)	(french ? L##fr : L##en)
-#define DRIVE_MENU	L"Software\\Classes\\Drive\\shell\\XFSLock"
+#define PC_MENU		L"Software\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\XFSUnlock"
 #define MAX_VOLUMES	24
 
 enum { DONE, CANCELLED, NOT_LUKS, WRONG, NOT_XFS, UNSUPPORTED, IN_USE, FAILED };
@@ -66,6 +69,10 @@ struct volume {
 	BOOL	unlocked, whole;	/* whole: a disk that Windows made no volume of */
 };
 
+/* a partition of a Linux type: Windows makes a volume of it, but does not show it */
+static const GUID hidden_interface = { 0x7f108a28, 0x9833, 0x4b3b,
+	{ 0xb7, 0x80, 0x2c, 0x6b, 0x5f, 0xa5, 0xc0, 0x62 } };
+
 /* the only secrets of this program: locked in memory, zeroed at the end whatever happens */
 static struct {
 	WCHAR			wide[1024];
@@ -75,6 +82,7 @@ static struct {
 } secret;
 
 static BOOL	french, script;
+static const WCHAR	*wanted;	/* logical volume, for scripts */
 
 static LONG WINAPI
 forget(EXCEPTION_POINTERS *e)
@@ -292,21 +300,20 @@ find_disks(struct volume *list, int nr)
 }
 
 static int
-find_volumes(struct volume *list)
+find_volumes_of(const GUID *interface_of, struct volume *list, int nr)
 {
 	struct volume	*v;
 	WCHAR		*names, *p;
 	ULONG		len = 0;
 	HANDLE		h;
-	int		nr = 0;
 
 	/* FindFirstVolumeW does not know the partitions of a Linux type */
-	if (CM_Get_Device_Interface_List_SizeW(&len, (GUID *)&volume_interface, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
-		return 0;
+	if (CM_Get_Device_Interface_List_SizeW(&len, (GUID *)interface_of, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
+		return nr;
 	names = calloc(len + 1, sizeof(WCHAR));
 	if (!names)
-		return 0;
-	if (CM_Get_Device_Interface_ListW((GUID *)&volume_interface, NULL, names, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
+		return nr;
+	if (CM_Get_Device_Interface_ListW((GUID *)interface_of, NULL, names, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT))
 		names[0] = 0;
 	for (p = names; *p && nr < MAX_VOLUMES; p += wcslen(p) + 1) {
 		v = &list[nr];
@@ -322,7 +329,15 @@ find_volumes(struct volume *list)
 			nr++;
 	}
 	free(names);
-	return find_disks(list, nr);
+	return nr;
+}
+
+static int
+find_volumes(struct volume *list)
+{
+	int	nr = find_volumes_of(&volume_interface, list, 0);
+
+	return find_disks(list, find_volumes_of(&hidden_interface, list, nr));
 }
 
 /* "X:", "X:\", or a path of the list */
@@ -372,41 +387,6 @@ choose(struct volume *list, int nr)
 	if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, NULL)) || pressed < 100 || pressed >= 100 + nr)
 		return NULL;
 	return &list[pressed - 100];
-}
-
-/* --- The entry "Lock with XFS" is only on the drives that are unlocked --- */
-static void
-update_menu(void)
-{
-	WCHAR		where[1024] = L"", one[64];
-	struct volume	v;
-	HANDLE		h;
-	HKEY		key;
-	WCHAR		l;
-
-	for (l = L'A'; l <= L'Z'; l++) {
-		_snwprintf(v.path, 300, L"\\\\.\\%lc:", l);
-		if (!(GetLogicalDrives() & 1u << (l - L'A')))
-			continue;
-		h = open_volume(&v, GENERIC_READ);
-		if (h == INVALID_HANDLE_VALUE)
-			continue;
-		if (control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0)) {
-			_snwprintf(one, 64, L"%lsSystem.ItemPathDisplay:=\"%lc:\\\"", where[0] ? L" OR " : L"", l);
-			wcscat(where, one);
-		}
-		CloseHandle(h);
-	}
-	/* the entry exists since the installation; without drives, it is hidden */
-	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, DRIVE_MENU, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key))
-		return;
-	if (where[0]) {
-		RegSetValueExW(key, L"AppliesTo", 0, REG_SZ, (BYTE *)where, (DWORD)(wcslen(where) + 1) * 2);
-		RegDeleteValueW(key, L"LegacyDisable");
-	} else {
-		RegSetValueExW(key, L"LegacyDisable", 0, REG_SZ, (BYTE *)L"", 2);
-	}
-	RegCloseKey(key);
 }
 
 /* --- Letters --- */
@@ -516,11 +496,9 @@ lock(struct volume *v, BOOL force)
 	yes = h != INVALID_HANDLE_VALUE && control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0);
 	if (h != INVALID_HANDLE_VALUE)
 		CloseHandle(h);
-	if (!yes) {
-		update_menu();
+	if (!yes)
 		return say(NOT_LUKS, T("This drive is not a LUKS volume unlocked with XFS for Windows.",
 				       "Ce lecteur n'est pas un volume LUKS déverrouillé avec XFS for Windows."));
-	}
 	if (!dismount(v, force, &error)) {
 		if (error)
 			return say_error(T("The volume could not be locked.", "Le volume n'a pas pu être verrouillé."), error);
@@ -540,7 +518,6 @@ lock(struct volume *v, BOOL force)
 	} else {
 		tell_explorer(SHCNE_UPDATEDIR, v);
 	}
-	update_menu();
 	return script ? say(DONE, T("Locked.", "Verrouillé.")) : DONE;
 }
 
@@ -610,21 +587,50 @@ read_clear(void *ctx, void *buf, uint32_t len, uint64_t off)
 	return 0;
 }
 
-/* The name of what is in the volume; "XFS" is the only one that the driver gets. */
+/* The logical volumes of LVM, if there are some; what is in each of them. */
+static struct lvm_volume	logical[LVM_MAX_VOLUMES];
+static const char		*content[LVM_MAX_VOLUMES];
+
+struct clear_volume {
+	struct clear			*c;
+	const struct lvm_volume		*v;
+};
+
+static int
+read_logical(void *ctx, void *buf, uint32_t len, uint64_t off)
+{
+	struct clear_volume	*cv = ctx;
+
+	return lvm_read_volume(read_clear, cv->c, cv->c->l->length, cv->v, buf, len, off);
+}
+
+/*
+ * The name of what is in the volume; "XFS" is the only one that the driver gets. "LVM": *nr
+ * logical volumes are in the list.
+ */
 static const char *
-look_inside(struct disk *d, struct luks_volume *l)
+look_inside(struct disk *d, struct luks_volume *l, uint32_t *nr)
 {
 	static uint8_t		buf[OTHER_SIZE];
 	struct luks_keys	k;
 	struct clear		c = { d, l, &k };
+	struct clear_volume	cv = { &c };
 	const char		*name = "";
+	uint32_t		i;
 
+	*nr = 0;
 	if (luks_open_keys(&k, &secret.cipher) < 0)
 		return "";
 	c.in = VirtualAlloc(NULL, 131072, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 	if (c.in) {
 		c.out = c.in + 65536;
 		name = inside(read_clear, &c, buf, l->length);
+		if (!strcmp(name, "LVM") && lvm_find(read_clear, &c, l->length, logical, nr) != LVM_OK)
+			*nr = 0;
+		for (i = 0; i < *nr; i++) {
+			cv.v = &logical[i];
+			content[i] = logical[i].nr ? inside(read_logical, &cv, buf, logical[i].size) : logical[i].why;
+		}
 		SecureZeroMemory(c.in, 131072);
 		VirtualFree(c.in, 0, MEM_RELEASE);
 	}
@@ -634,7 +640,7 @@ look_inside(struct disk *d, struct luks_volume *l)
 }
 
 static BOOL
-privilege(void)
+privilege(const WCHAR *name)
 {
 	TOKEN_PRIVILEGES	p = { 1 };
 	HANDLE			token;
@@ -643,7 +649,7 @@ privilege(void)
 	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token))
 		return FALSE;
 	p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-	ok = LookupPrivilegeValueW(NULL, L"SeManageVolumePrivilege", &p.Privileges[0].Luid) &&
+	ok = LookupPrivilegeValueW(NULL, name, &p.Privileges[0].Luid) &&
 	     AdjustTokenPrivileges(token, FALSE, &p, 0, NULL, NULL) && !GetLastError();
 	CloseHandle(token);
 	return ok;
@@ -651,16 +657,16 @@ privilege(void)
 
 /* The driver keeps the key only if it mounts XFS with it. */
 static int
-give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
+give_key(struct volume *v, struct disk *d, const struct luks_volume *l, const struct lvm_volume *lv)
 {
 	const WCHAR	*text = T("The volume could not be unlocked.", "Le volume n'a pas pu être déverrouillé.");
-	WCHAR		root[304], fs[32] = L"";
+	WCHAR		root[304];
 	XFSWIN_UNLOCK	*k = &secret.key;
 	HANDLE		driver, h;
-	DWORD		error = 0, done;
+	DWORD		error = 0, reason = 0, done;
 	int		i;
 
-	if (!privilege())
+	if (!privilege(L"SeManageVolumePrivilege"))
 		return say_error(text, GetLastError());
 	driver = CreateFileW(L"\\\\?\\GLOBALROOT\\Xfs", GENERIC_READ | GENERIC_WRITE,
 			     FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -677,6 +683,11 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 	k->Offset = l->offset;
 	k->Length = l->length;
 	k->First = secret.cipher.first;
+	for (i = 0; lv && i < (int)lv->nr; i++) {
+		k->Part[i].From = lv->parts[i].from;
+		k->Part[i].Length = lv->parts[i].len;
+		k->Parts++;
+	}
 	memcpy(k->Uuid, l->uuid, sizeof(k->Uuid));
 	memcpy(k->Key, secret.cipher.key, sizeof(k->Key));
 	memcpy(k->IvKey, secret.cipher.iv_key, sizeof(k->IvKey));
@@ -684,27 +695,30 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 		error = GetLastError();
 	SecureZeroMemory(&secret, sizeof(secret));
 	leave_disk(d);
-	if (!error && dismount(v, TRUE, &error)) {
-		_snwprintf(root, 304, L"%ls\\", v->path);
-		for (i = 0; i < 20; i++) {
-			h = CreateFileW(root, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-					OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-			if (h != INVALID_HANDLE_VALUE)
-				CloseHandle(h);
-			if (GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 32))
-				break;
-			error = GetLastError();
-			Sleep(100);
-		}
-		h = open_volume(v, GENERIC_READ);
-		if (h != INVALID_HANDLE_VALUE) {
-			if (control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0))
-				error = 0;
-			else if (!error)
-				error = GetLastError();
+	/*
+	 * Any opening of the volume can cause the mount that takes the key: only what is not XFS
+	 * yet is dismounted. The volume can also be mounted by the raw filesystem of Windows
+	 * between two steps.
+	 */
+	for (i = 0; !error && i < 30; i++) {
+		h = open_volume(v, GENERIC_READ | GENERIC_WRITE);
+		if (h == INVALID_HANDLE_VALUE) {
+			reason = GetLastError();
+		} else if (control(h, FSCTL_XFSWIN_IS_LUKS, NULL, 0)) {
+			CloseHandle(h);
+			break;
+		} else {
+			reason = ERROR_UNRECOGNIZED_VOLUME;
+			control(h, FSCTL_LOCK_VOLUME, NULL, 0);
+			if (!control(h, FSCTL_DISMOUNT_VOLUME, NULL, 0))
+				reason = GetLastError();
 			CloseHandle(h);
 		}
+		if (i)
+			Sleep(100);
 	}
+	if (i == 30)
+		error = reason;
 	CloseHandle(driver);		/* a key that was not used is erased here */
 	if (error)
 		return say_error(text, error);
@@ -712,7 +726,6 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 		give_letter(v);
 	tell_explorer(SHCNE_DRIVEADD, v);
 	tell_explorer(SHCNE_UPDATEITEM, v);
-	update_menu();
 	if (script)
 		return say(DONE, v->letter);
 	_snwprintf(root, 304, L"%ls\\", v->letter);
@@ -721,9 +734,84 @@ give_key(struct volume *v, struct disk *d, const struct luks_volume *l)
 	return DONE;
 }
 
+/* "fedora/root: XFS, fedora/swap: thin" */
+static void
+list_logical(WCHAR *text, int max, uint32_t nr)
+{
+	uint32_t	i;
+	int		at = 0, len;
+
+	text[0] = 0;
+	for (i = 0; i < nr; i++) {
+		len = _snwprintf(text + at, max - at, L"%ls%hs: %hs", i ? L", " : L"", logical[i].name,
+				 *content[i] ? content[i] : french ? "format inconnu" : "unknown format");
+		if (len < 0 || len >= max - at) {
+			text[at] = 0;		/* no more room */
+			return;
+		}
+		at += len;
+	}
+}
+
+/* Which logical volume has the XFS that the person wants? NULL: none, *code says why. */
+static const struct lvm_volume *
+choose_logical(uint32_t nr, int *code)
+{
+	static WCHAR		names[LVM_MAX_VOLUMES][300], all[1200], text[1800];
+	TASKDIALOGCONFIG	c = { sizeof(c) };
+	TASKDIALOG_BUTTON	b[LVM_MAX_VOLUMES];
+	const struct lvm_volume	*found = NULL;
+	uint32_t		i, xfs = 0;
+	int			pressed = IDCANCEL;
+
+	for (i = 0; i < nr; i++) {
+		if (strcmp(content[i], "XFS"))
+			continue;
+		_snwprintf(names[xfs], 299, L"%hs", logical[i].name);
+		if (wanted && !wcscmp(wanted, names[xfs]))
+			return &logical[i];
+		_snwprintf(names[xfs], 299, L"%hs\n%llu %ls", logical[i].name,
+			   (unsigned long long)(logical[i].size >> 20), T("MB", "Mo"));
+		b[xfs].nButtonID = 100 + i;
+		b[xfs].pszButtonText = names[xfs];
+		found = &logical[i];
+		xfs++;
+	}
+	if (xfs == 1 && !wanted)
+		return found;
+	list_logical(all, 1200, nr);
+	if (!xfs || wanted) {
+		_snwprintf(text, 1799, T("The password is right, but there is no logical volume with XFS to open in the LVM of this volume (seen: %ls). It was not unlocked, and nothing was written.",
+					 "Le mot de passe est bon, mais le LVM de ce volume ne contient pas de volume logique en XFS à ouvrir (vu : %ls). Il n'a pas été déverrouillé et rien n'a été écrit."),
+			   nr ? all : T("nothing readable", "rien de lisible"));
+		*code = say(NOT_XFS, text);
+		return NULL;
+	}
+	if (script) {
+		_snwprintf(text, 1799, T("Several logical volumes have XFS, choose one with /volume: %ls",
+					 "Plusieurs volumes logiques sont en XFS, en choisir un avec /volume : %ls"), all);
+		*code = say(NOT_XFS, text);
+		return NULL;
+	}
+	c.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+	c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+	c.pszWindowTitle = TITLE;
+	c.pszMainInstruction = T("Which logical volume?", "Quel volume logique ?");
+	c.pszContent = T("This LUKS volume contains several logical volumes (LVM) with XFS. To open another one later, lock the volume, then unlock it again.",
+			 "Ce volume LUKS contient plusieurs volumes logiques (LVM) en XFS. Pour en ouvrir un autre ensuite, verrouillez le volume, puis déverrouillez-le de nouveau.");
+	c.pButtons = b;
+	c.cButtons = xfs;
+	*code = CANCELLED;
+	if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, NULL)) || pressed < 100 || pressed >= 100 + (int)nr)
+		return NULL;
+	return &logical[pressed - 100];
+}
+
 static int
 unlock(struct volume *v)
 {
+	const struct lvm_volume	*lv;
+	uint32_t		nr;
 	struct luks_volume	l;
 	struct disk		d;
 	enum luks_result	r;
@@ -731,7 +819,7 @@ unlock(struct volume *v)
 	WCHAR			text[600];
 	HCURSOR			arrow;
 	BOOL			again = FALSE;
-	int			len, code;
+	int			len, code = FAILED;
 
 	if (v->whole)
 		return say(UNSUPPORTED, T("This disk is entirely LUKS, without partitions: Windows does not make a volume of it, so it can't be unlocked here.",
@@ -760,9 +848,13 @@ unlock(struct volume *v)
 		}
 		if (r != LUKS_OK)
 			break;
-		name = look_inside(&d, &l);
+		name = look_inside(&d, &l, &nr);
 		if (!strcmp(name, "XFS")) {
-			code = give_key(v, &d, &l);
+			code = give_key(v, &d, &l, NULL);
+		} else if (!strcmp(name, "LVM")) {
+			lv = choose_logical(nr, &code);
+			if (lv)
+				code = give_key(v, &d, &l, lv);
 		} else {
 			SecureZeroMemory(&secret, sizeof(secret));
 			_snwprintf(text, 599, T("The password is right, but this volume does not contain XFS (seen: %hs). It was not unlocked, and nothing was written.",
@@ -797,6 +889,39 @@ unlock(struct volume *v)
 	}
 }
 
+/*
+ * The entry of "This PC". Windows lets only its own installer add keys there; an administrator can
+ * add one with the right to restore. Nothing that exists is changed. The new key belongs to the
+ * administrators, so that our uninstaller removes it as any other.
+ */
+static void
+add_pc_menu(void)
+{
+	SECURITY_ATTRIBUTES	sa = { sizeof(sa), NULL, FALSE };
+	const WCHAR		*text = T("LUKS volumes (XFS)...", "Volumes LUKS (XFS)...");
+	WCHAR			self[MAX_PATH], command[MAX_PATH + 3];
+	HKEY			key, sub;
+
+	if (!privilege(L"SeRestorePrivilege") || !GetModuleFileNameW(NULL, self, MAX_PATH) ||
+	    !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAG:BAD:P(A;CI;KA;;;BA)(A;CI;KA;;;SY)(A;CI;KR;;;BU)(A;CI;KR;;;AC)",
+			SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
+		return;
+	_snwprintf(command, MAX_PATH + 3, L"\"%ls\"", self);
+	if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, PC_MENU, 0, NULL, REG_OPTION_BACKUP_RESTORE,
+			     KEY_ALL_ACCESS | KEY_WOW64_64KEY, &sa, &key, NULL)) {
+		RegSetValueExW(key, NULL, 0, REG_SZ, (BYTE *)text, (DWORD)(wcslen(text) + 1) * 2);
+		RegSetValueExW(key, L"Icon", 0, REG_SZ, (BYTE *)self, (DWORD)(wcslen(self) + 1) * 2);
+		RegSetValueExW(key, L"HasLUAShield", 0, REG_SZ, (BYTE *)L"", 2);
+		if (!RegCreateKeyExW(key, L"command", 0, NULL, REG_OPTION_BACKUP_RESTORE,
+				     KEY_ALL_ACCESS | KEY_WOW64_64KEY, &sa, &sub, NULL)) {
+			RegSetValueExW(sub, NULL, 0, REG_SZ, (BYTE *)command, (DWORD)(wcslen(command) + 1) * 2);
+			RegCloseKey(sub);
+		}
+		RegCloseKey(key);
+	}
+	LocalFree(sa.lpSecurityDescriptor);
+}
+
 int WINAPI
 wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *line, int show)
 {
@@ -821,10 +946,12 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *line, int show)
 			force = TRUE;
 		else if (!_wcsicmp(argv[i], L"/stdin"))
 			script = TRUE;
+		else if (!_wcsicmp(argv[i], L"/volume") && i + 1 < argc)
+			wanted = argv[++i];
 		else if (!_wcsicmp(argv[i], L"/list"))
 			script = only_list = TRUE;
 		else if (!_wcsicmp(argv[i], L"/menu")) {	/* installer */
-			update_menu();
+			add_pc_menu();
 			return 0;
 		} else
 			drive = argv[i];

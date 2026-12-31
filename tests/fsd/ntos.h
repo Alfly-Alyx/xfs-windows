@@ -31,7 +31,7 @@ extern LONG		pools, pools_core;	/* live blocks */
 extern LONG		devices;		/* volumes created */
 extern LONG		fail_in;		/* n-th allocation refused; 0: never */
 extern BOOLEAN		fail_core;		/* including those of the core */
-extern LONG		letters;		/* drive letters requested */
+extern LONG		letters, points, registry;	/* drive letters: requested, held by the mount manager, written */
 extern PDRIVER_OBJECT	fsd;
 
 void	check(BOOLEAN ok, const char *what);
@@ -49,6 +49,7 @@ extern ULONG		reports;		/* reported changes */
 extern WCHAR		last_report[600];
 /* What the cache still holds: write it (one page out of n), give the files back. */
 void	lazy_writer(ULONG n);
+ULONG	dirty_pages(void);
 /* TRUE: the cache keeps this closed file, it will send IRP_MJ_CLOSE itself. */
 BOOLEAN	cache_keeps(PFILE_OBJECT file, PVPB vpb);
 void	drop_vpb(PVPB vpb);
@@ -59,6 +60,6 @@ PIRP	new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file);
 void	free_irp(PIRP irp);
 void	insert_disk(void);
 void	run_work_items(void);
-void	announce_volume(void);
+void	announce_volume(BOOLEAN hidden, BOOLEAN left);
 
 #endif
