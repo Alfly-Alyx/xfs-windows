@@ -63,7 +63,7 @@ function Rounds($what, $fs, $count, $do) {
   foreach ($i in 1..$count) { foreach ($o in & $do) { $said["$o"]++ } }
   $z = Snapshot $n[0]; $m = Ours $z
   "  $what, $fs, $count tours : $(@($said.Keys | sort | % { "$_ x$($said[$_])" }) -join ' ; ')"
-  if ($fs -ne 'NTFS') { Check "$what, $fs : blocs du driver en plus apres $count tours (au depart $($n[0]) blocs, $([int]($n[1] / 1KB)) Kio)" ($m[0] - $n[0]) 0 }
+  if ($fs -ne 'NTFS') { Check "$what, $fs : blocs du driver en plus apres $count tours (au depart $($n[0]) blocs, $([int]($n[1] / 1KB)) Kio)" ([Math]::Max($m[0] - $n[0], 0)) 0; if ($m[0] -lt $n[0]) { "  $($n[0] - $m[0]) blocs de moins : un volume retire etait encore garde par Windows au depart" } }
   $more = @{}; foreach ($k in $z.Keys) { $was = $(if ($a.ContainsKey($k)) { $a[$k][0] } else { 0 }); if ($z[$k][0] - $was -ge $count) { $more[$k] = "$k +$($z[$k][0] - $was) blocs, $([int](($z[$k][1] - $(if ($a.ContainsKey($k)) { $a[$k][1] } else { 0 })) / 1KB)) Kio" } }
   $grown["$what|$fs"] = $more; "  etiquettes de Windows qui gagnent au moins un bloc par tour : $(@($more.Values | sort) -join ' ; ')"
   $o = $grown["$what|NTFS"]; if ($fs -ne 'NTFS' -and $o) { "  A REGARDER, seulement avec $fs : $(@($more.Keys | ? { !$o.ContainsKey($_) } | sort | % { $more[$_] }) -join ' ; ')" } }
@@ -86,8 +86,11 @@ foreach ($fs in 'NTFS', 'XFS') {
   if ($fs -eq 'XFS') { Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *' }
 
   Title "longtemps, sans demonter : $fs"
-  $seen = @(foreach ($i in 1..30) { $w = [Job]::Files('V:', 400); if ($w) { "ECHEC  $w fautes" }; Write-VolumeCache V; if ($i % 5 -eq 0) { Start-Sleep 2; $t = [Pool]::Tags(); $o = Ours $t; "$i : $($o[0]) blocs, $([int]($o[1] / 1KB)) Kio, NTFS $([int](($t.Keys | ? { $_ -clike 'Ntf*' } | % { $t[$_][1] } | measure -Sum).Sum / 1KB)) Kio" } }); $seen | % { "  tour $_" }
-  if ($fs -eq 'XFS') { $k = @($seen | % { [int](($_ -split ', ')[1] -replace ' Kio') }); Check 'pas plus de memoire au tour 30 qu''au tour 15, a 20 % pres' ($k[-1] -le 1.2 * $k[2] + 512) True }
+  $turns = $(if ($fs -eq 'XFS') { 120 } else { 30 }); $k = @{}
+  foreach ($i in 1..$turns) { $w = [Job]::Files('V:', 400); if ($w) { "ECHEC  $w fautes" }; Write-VolumeCache V
+    if ($i % 10 -eq 0) { Start-Sleep 2; $t = [Pool]::Tags(); $k[$i] = (Ours $t)[1] / 1KB; "  tour $i : $(@($ours + 'File', 'MmSt', 'CcSc' | ? { $t.ContainsKey($_) } | % { "$_ $($t[$_][0]) blocs $([int]($t[$_][1] / 1KB)) Kio" }) -join ', '), NTFS $([int](($t.Keys | ? { $_ -clike 'Ntf*' } | % { $t[$_][1] } | measure -Sum).Sum / 1KB)) Kio" } }
+  Start-Sleep 30; $t = [Pool]::Tags(); "  30 s sans rien faire : $((Ours $t)[0]) blocs, $([int]((Ours $t)[1] / 1KB)) Kio"
+  if ($fs -eq 'XFS') { Check 'pas plus de memoire au tour 120 qu''au tour 60, a 10 % pres' ($k[120] -le 1.1 * $k[60] + 256) True }
   Disk "M$fs" detach }
 
 Title 'disques abimes'
@@ -100,7 +103,7 @@ Rounds 'LUKS' XFS 12 { Disk LUKS attach; $l = "$(Letter LUKS)"; "deverrouille $(
 
 Title 'menus du clic droit, dans ce programme'
 $me = Get-Process -Id $pid; function Mine { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); $me.Refresh(); $me.HandleCount, [Pool]::GetGuiResources($me.Handle, 0), [int]($me.PrivateMemorySize64 / 1KB) }
-Seen MXFS; foreach ($l in 'C', 'V') { foreach ($i in 1..50) { $u = Verbs $l }; $a = Mine; foreach ($i in 1..300) { $u = Verbs $l }; $z = Mine
+Seen MXFS; foreach ($l in 'C', 'V', 'V', 'V') { foreach ($i in 1..50) { $u = Verbs $l }; $a = Mine; foreach ($i in 1..300) { $u = Verbs $l }; $z = Mine
   "  ${l}: 300 menus [$u] : $($z[0] - $a[0]) poignees, $($z[1] - $a[1]) objets graphiques, $($z[2] - $a[2]) Kio de plus" }
 Disk MXFS detach
 Title 'BitLocker : verrouiller et deverrouiller'
