@@ -38,6 +38,19 @@ public static class Job {
         Refused(() => File.ReadAllBytes(s + @"\absent" + i)); Refused(() => Directory.CreateDirectory(f + @"\sous")); Refused(() => Directory.Delete(s)); Refused(() => new FileStream(f, FileMode.CreateNew).Close()); }
       if (Directory.GetFileSystemEntries(d, "*", SearchOption.AllDirectories).Length < count) wrong++; }
     Directory.Delete(d, true); return wrong; }
+  // one operation many times: which one keeps memory in Windows; what is prepared first is not counted
+  public static readonly string[] Names = { "lire par un lien", "lire par un lien casse", "attributs par un lien casse", "second nom", "renommer", "renommer un fichier a deux noms", "creer un lien", "supprimer un lien",
+    "supprimer un lien casse", "supprimer un fichier a deux noms", "ouvrir un nom absent", "creer un nom present", "dossier sous un fichier", "lister", "verrou refuse", "supprimer un dossier plein" };
+  public static void One(string d, int what, int count, bool prepare) {
+    for (int i = 0; i < count; i++) { string f = d + @"\f" + i, l = d + @"\l" + i, g = d + @"\g" + i;
+      if (prepare) { File.WriteAllText(f, "x"); if (what <= 2 || what == 7 || what == 8) CreateSymbolicLinkW(l, "f" + i, 0); if (what == 1 || what == 2 || what == 8) File.Delete(f); if (what == 5 || what == 9) CreateHardLinkW(g, f, IntPtr.Zero); continue; }
+      switch (what) {
+        case 0: case 1: Refused(() => File.ReadAllBytes(l)); break; case 2: Refused(() => { using (new FileStream(l, FileMode.Open, FileAccess.Write)) { } }); break;
+        case 3: CreateHardLinkW(g, f, IntPtr.Zero); break; case 4: case 5: File.Move(f, f + "r"); break; case 6: CreateSymbolicLinkW(l, "f" + i, 0); break;
+        case 7: case 8: File.Delete(l); break; case 9: File.Delete(f); break; case 10: Refused(() => File.ReadAllBytes(l)); break; case 11: Refused(() => new FileStream(f, FileMode.CreateNew).Close()); break;
+        case 12: Refused(() => Directory.CreateDirectory(f + @"\sous")); break; case 13: Directory.GetFiles(d); break;
+        case 14: using (var o = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { o.Lock(0, 1); Refused(() => { using (var p = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) p.Read(new byte[1], 0, 1); }); o.Unlock(0, 1); } break;
+        case 15: Refused(() => Directory.Delete(d)); break; } } }
   [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Id; public Guid Vendor; }
   [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)] static extern int OpenVirtualDisk(ref Kind k, string path, uint access, uint flags, IntPtr p, out IntPtr h);
   [DllImport("virtdisk.dll")] static extern int DetachVirtualDisk(IntPtr h, uint flags, uint p);
@@ -84,6 +97,10 @@ foreach ($fs in 'NTFS', 'XFS') {
   $n = 0; Rounds 'arrachage' $fs 67 { Seen "M$fs"; $script:n++; $r = $(if (Test-Path V:\garde) { [Job]::Unplug('V:', "$Files\M$fs.vhdx", 60 + 37 * ($script:n % 9)) } else { 'pas monte' }); $(if ($r -is [int] -and $r -gt 0) { 'arrache' } else { "$r" }) }
   Seen "M$fs"; Check "$fs, encore monte apres 70 arrachages" "$(Test-Path V:\garde) $((New-Object IO.DriveInfo V).DriveFormat)" "True $fs"
   if ($fs -eq 'XFS') { Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *' }
+
+  Title "une operation a la fois, 300 fois : $fs"
+  for ($o = 0; $o -lt [Job]::Names.Count; $o++) { New-Item -ItemType Directory V:\une | Out-Null; [Job]::One('V:\une', $o, 300, $true); Write-VolumeCache V; Start-Sleep 1; $a = [Pool]::Tags(); [Job]::One('V:\une', $o, 300, $false); Start-Sleep 1; $z = [Pool]::Tags()
+    [Job]::One('V:\une', 13, 1, $false); "  $([Job]::Names[$o]) : $(@($z.Keys | ? { $z[$_][0] - $(if ($a.ContainsKey($_)) { $a[$_][0] } else { 0 }) -ge 280 } | sort | % { "$_ +$($z[$_][0] - $a[$_][0])" }) -join ' ; ')"; Remove-Item V:\une -Recurse -Force -EA 0; cmd /c 'rd /s /q V:\une 2>nul' }
 
   Title "longtemps, sans demonter : $fs"
   $turns = $(if ($fs -eq 'XFS') { 120 } else { 30 }); $k = @{}
