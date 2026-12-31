@@ -1031,6 +1031,8 @@ static NTSTATUS paging_io(PDEVICE_OBJECT dev, PFILE_OBJECT f, UCHAR major, PVOID
 	return s;
 }
 
+BOOLEAN cache_forgets;
+
 static NTSTATUS flush_pages(struct cache *c, LONGLONG from, LONGLONG to, ULONG one_in)
 {
 	static UCHAR	run[16 * PAGE];
@@ -1052,7 +1054,8 @@ static NTSTATUS flush_pages(struct cache *c, LONGLONG from, LONGLONG to, ULONG o
 			s = paging_io(c->dev, &c->file, IRP_MJ_WRITE, run, p->no * PAGE, n * PAGE, &got);
 			if (!NT_SUCCESS(s)) {
 				status = s;
-				continue;
+				if (!cache_forgets)
+					continue;
 			}
 			for (k = 0; k < n; k++)
 				q[k]->dirty = FALSE;

@@ -98,6 +98,7 @@ touch(struct fcb *fcb, struct ccb *ccb)
 	if (!ccb || !ccb->keep_mtime)
 		fcb->st.mtime = now;
 	fcb->new_times = TRUE;
+	fcb->told_lost = FALSE;
 	if (ccb)
 		ccb->wrote = TRUE;
 }
@@ -704,6 +705,36 @@ out:
 	return status;
 }
 
+/*
+ * What the cache writes by itself has no program to receive an error, and Windows does not always
+ * write it again: remember it, until it is written or until somebody is told.
+ */
+static void
+note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
+{
+	ULONGLONG	end = off + len;
+	BOOLEAN		failed = !NT_SUCCESS(status);
+
+	if (!failed && !fcb->lost)
+		return;
+	ExAcquireFastMutex(&fcb->lost_lock);
+	if (failed) {
+		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
+		fcb->lost_to = fcb->lost ? max(fcb->lost_to, end) : end;
+		fcb->lost = status;
+	} else if (fcb->lost) {
+		if (off <= fcb->lost_from && end > fcb->lost_from)
+			fcb->lost_from = end;
+		if (end >= fcb->lost_to && off < fcb->lost_to)
+			fcb->lost_to = off;
+		if (fcb->lost_from >= fcb->lost_to)
+			fcb->lost = STATUS_SUCCESS;
+	}
+	ExReleaseFastMutex(&fcb->lost_lock);
+	if (failed && !fcb->told_lost)
+		fcb->waiting = fcb->vcb->waiting = TRUE;	/* one more try, then told */
+}
+
 static NTSTATUS
 write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *sent)
 {
@@ -720,6 +751,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 
 	if (irp->Flags & IRP_PAGING_IO) {
 		status = write_direct(fcb, irp->MdlAddress, off.QuadPart, len);
+		note_write(fcb, off.QuadPart, len, status);
 		if (NT_SUCCESS(status))
 			irp->IoStatus.Information = len;
 		return status;
@@ -859,10 +891,28 @@ flush_file(struct fcb *fcb)
 	if (fcb->section.DataSectionObject)
 		CcFlushCache(&fcb->section, NULL, 0, &ios);
 	save_times(fcb);
+	if (fcb->lost) {
+		ExAcquireFastMutex(&fcb->lost_lock);
+		if (NT_SUCCESS(ios.Status) &&
+		    fcb->lost_from < (ULONGLONG)fcb->header.FileSize.QuadPart)
+			ios.Status = fcb->lost;
+		fcb->lost = STATUS_SUCCESS;
+		ExReleaseFastMutex(&fcb->lost_lock);
+	}
 	return ios.Status;
 }
 
-#define NAME_OF(fcb)	CONTAINING_RECORD((fcb)->names.Flink, struct name, link)
+/* Once, until a program writes to it again. path: NULL, any name of the file. */
+void
+tell_lost_file(struct fcb *fcb, PUNICODE_STRING path)
+{
+	if (fcb->told_lost || fcb->deleted)
+		return;
+	fcb->told_lost = TRUE;
+	if (!path && !IsListEmpty(&fcb->names))
+		path = &CONTAINING_RECORD(fcb->names.Flink, struct name, link)->path;
+	tell_lost(fcb->vcb, path);
+}
 
 NTSTATUS
 flush_volume(struct vcb *vcb)
@@ -882,8 +932,7 @@ flush_volume(struct vcb *vcb)
 			ExReleaseResourceLite(&fcb->resource);
 			if (!NT_SUCCESS(one)) {
 				status = one;
-				if (!IsListEmpty(&fcb->names))
-					tell_lost(vcb, &NAME_OF(fcb)->path);
+				tell_lost_file(fcb, NULL);
 			}
 		}
 		next = e->Flink;
@@ -1059,8 +1108,8 @@ flush_waiting(struct vcb *vcb)
 			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
 			ExReleaseResourceLite(&fcb->resource);
 			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-			if (!NT_SUCCESS(status) && !IsListEmpty(&fcb->names))
-				tell_lost(vcb, &NAME_OF(fcb)->path);
+			if (!NT_SUCCESS(status))
+				tell_lost_file(fcb, NULL);
 			put_fcb(fcb);
 			ExReleaseResourceLite(&vcb->lock);
 		}

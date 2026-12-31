@@ -128,6 +128,8 @@ cp sain.img v.img; truncate -s 200M v.img; fsd arbre
 sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
 # a disk that can be unplugged gets the data of a file that stays open; another one can wait
 echo "broken perdu" >ops; cp sain.img v.img; fsd ecrire ops trace 512 externe; [ $code = 0 ] && ok "ecriture refusee par le disque : Windows previent" || { ko "ecriture refusee par le disque (code $code)"; grep -av '^[HF] ' win.log | head -5; }
+echo "lost perdu" >ops
+for u in "" cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "copie puis ecriture refusee, disque ${u:-interne} : dit a chaque moment" || { ko "copie puis ecriture refusee, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -8; }; done
 printf '%s\n' "kept ouvert" commit >ops
 for u in "" externe cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "fichier garde ouvert, disque ${u:-interne}" || { ko "fichier garde ouvert, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -5; }; done
 # many reads and writes without the cache, in place, some of them without waiting

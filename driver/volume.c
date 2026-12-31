@@ -14,6 +14,7 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	ExInitializeResourceLite(&fcb->resource);
 	ExInitializeResourceLite(&fcb->paging);
 	ExInitializeFastMutex(&fcb->mutex);
+	ExInitializeFastMutex(&fcb->lost_lock);
 	fcb->header.NodeTypeCode = 0x5846;	/* "XF" */
 	fcb->header.NodeByteSize = sizeof(*fcb);
 	fcb->header.Resource = &fcb->resource;
@@ -561,7 +562,10 @@ dismount(struct vcb *vcb)
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
+	/* the last moment when Windows can be told that something could not be written */
 	flush_volume(vcb);
+	if (vcb->dirty)
+		commit(vcb, FALSE);
 	IoAcquireVpbSpinLock(&irql);
 	vcb->flags |= VCB_DISMOUNTED;
 	if (real->Vpb == vcb->vpb) {
@@ -758,6 +762,8 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	if (!vcb->crypt) {
 		/* a tool must find the disk up to date, with an empty journal */
 		status = flush_volume(vcb);
+		if (NT_SUCCESS(status) && vcb->dirty)
+			status = commit(vcb, TRUE);
 		if (!NT_SUCCESS(status))
 			return status;
 		purge(vcb);

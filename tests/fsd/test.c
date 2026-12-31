@@ -251,6 +251,14 @@ NTSTATUS pnp(UCHAR minor)
 	return s;
 }
 
+void shut_down(void)
+{
+	PIRP	irp = new_irp(IRP_MJ_SHUTDOWN, 0, NULL);
+
+	check(send(fs_device, irp) == STATUS_SUCCESS, "arret de Windows");
+	free_irp(irp);
+}
+
 /* --- Description of the volume --- */
 
 static void put_utf8(const WCHAR *s, ULONG n)

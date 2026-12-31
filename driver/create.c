@@ -821,7 +821,7 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 		status = flush_file(fcb);
 		ExReleaseResourceLite(&fcb->resource);
 		if (!NT_SUCCESS(status))
-			tell_lost(vcb, &ccb->name->path);
+			tell_lost_file(fcb, &ccb->name->path);
 	} else {
 		save_times(fcb);
 	}

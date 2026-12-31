@@ -97,6 +97,10 @@ struct fcb {
 	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
 	BOOLEAN			waiting;	/* data for flush_waiting() */
+	BOOLEAN			told_lost;	/* since the last write by a program */
+	FAST_MUTEX		lost_lock;	/* protects what follows */
+	NTSTATUS		lost;		/* the disk refused what the cache wrote... */
+	ULONGLONG		lost_from, lost_to;	/* ...here, and it was not written since */
 	BOOLEAN			pinned;		/* BitLocker keeps something there: don't move it */
 };
 
@@ -310,6 +314,7 @@ void	set_sizes(struct fcb *fcb, ULONGLONG size);
 /* fcb->resource exclusive */
 NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size);
 NTSTATUS flush_file(struct fcb *fcb);
+void tell_lost_file(struct fcb *fcb, PUNICODE_STRING path);
 NTSTATUS flush_volume(struct vcb *vcb);		/* vcb->lock exclusive */
 NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
 void	refresh_stat(struct fcb *fcb);		/* in core_run */
