@@ -1,0 +1,47 @@
+# Drive letters of XFS partitions of a Linux type, with NTFS beside it: whatever Windows does for NTFS is expected.
+param($Files, $VeraCrypt)
+. $PSScriptRoot\volume_tools.ps1
+$linux = @{ MBR = '83'; GPT = '0FC63DAF-8483-4772-8E79-3D69D8477DE4' }
+function Diskpart { $args | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { Write-Host "  diskpart : $o" } }
+function Attach($name) { Disk $name attach | Out-Host; Start-Sleep 5; Now $name }
+function Detach($name) { Disk $name detach | Out-Host; Start-Sleep 3 }
+function Now($name) { "$((Get-Partition -DiskNumber (Number $name) -EA 0 | ? DriveLetter | select -First 1).DriveLetter)" }
+function Seen($l) { [bool]("$l" -and ((mountvol) -match "^\s+${l}:")) }
+# the values of the mount manager: letters, and "#", which means no letter
+function Kept { $k = Get-Item HKLM:\SYSTEM\MountedDevices; "$(@($k.Property | ? { $_ -notlike '\??\*' } | % { $_ -replace '\\DosDevices\\' -replace '^(#.{9}).*', '$1' } | sort) -join ' ')" }
+function Relation($l, $was) { if (!$l) { 'aucune' } elseif ($l -eq $was) { 'la meme' } else { 'une autre' } }
+
+function Make($name, $style, $fs, $type) {
+  Diskpart "create vdisk file=$Files\$name.vhdx maximum=400 type=expandable" 'attach vdisk' "convert $style" 'create partition primary' 'format fs=ntfs quick' 'assign letter=V'; Start-Sleep 2
+  if ($fs -eq 'XFS') { Check "$name, formatage" "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' $name 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
+  [IO.File]::WriteAllText('V:\garde', $name); $p = Get-Partition -DriveLetter V
+  if ($type) { Diskpart "select vdisk file=$Files\$name.vhdx" "select partition $($p.PartitionNumber)" "set id=$type override"; Start-Sleep 2 }
+  $q = Get-Partition -DiskNumber (Number $name) | ? PartitionNumber -eq $p.PartitionNumber; "  $name : type $($q.MbrType)$($q.GptType)"
+  Detach $name; mountvol /R }
+
+# each line: what was done = what became of the letter
+function Follow($name) {
+  $l = Attach $name; "nouveau disque = $(if ($l) { 'une lettre' } else { 'aucune' }), $(if ($l) { (New-Object IO.DriveInfo $l).DriveFormat -replace 'NTFS|XFS', 'monte' })"
+  if (!$l) { return }
+  Write-Host "  $name : lettre $l ; $(Kept)"
+  Detach $name; "retire = $(if (Seen $l) { 'lettre encore la' } else { 'lettre liberee' })"; Write-Host "  retire : $(Kept)"
+  "rebranche = $(Relation (Attach $name) $l)"; "fichier = $(Test-Path "${l}:\garde")"
+  Detach $name; $t = Attach PRIS; Diskpart "select volume $t" "assign letter=$l"; Start-Sleep 2; Write-Host "  $l prise par un autre : $(Now PRIS) ; $(Kept)"
+  $n = Attach $name; "sa lettre est prise = $(Relation $n $l)"; Detach $name; Detach PRIS; Write-Host "  apres : $n ; $(Kept)"
+  $m = Attach $name; "revenu, l'autre parti = $(if ($m) { 'une lettre' } else { 'aucune' })"; if (!$m) { return }
+  mountvol "${m}:" /D; Start-Sleep 1; Update-HostStorageCache; Start-Sleep 4; "lettre retiree = $(Relation (Now $name) $m)"; Write-Host "  sans lettre : $(Kept)"
+  Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"; Detach $name; "encore = $(Relation (Attach $name) $m)"
+  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"
+  Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"
+  Detach $name; mountvol /N; "mountvol /N, disque connu = $(Relation (Attach $name) $m)"; Detach $name
+  mountvol /R; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
+  mountvol /R; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
+
+$dir = "$env:ProgramFiles\XFS for Windows"
+Title 'preparation'; Make PRIS MBR NTFS
+foreach ($style in 'MBR', 'GPT') {
+  Title "$style, NTFS"; Make "NTFS$style" $style NTFS; $ntfs = @(Follow "NTFS$style"); $ntfs | % { "  $_" }
+  foreach ($type in 'Linux', 'Windows') {
+    Title "$style, XFS, partition de type $type"; $name = "XFS$style$type"; Make $name $style XFS $(if ($type -eq 'Linux') { $linux[$style] }); $xfs = @(Follow $name)
+    for ($i = 0; $i -lt [Math]::Max($ntfs.Count, $xfs.Count); $i++) { $a, $b = "$($xfs[$i])" -split ' = '; Check "$style $type, $a" "$b" (("$($ntfs[$i])" -split ' = ')[1]) } } }
+''; "echecs : $script:bad"; exit $script:bad

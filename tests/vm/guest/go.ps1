@@ -101,6 +101,9 @@ foreach ($tour in 1..$(if ($court) { 40 } else { 10 })) {
 }
 Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujours'
 Note "$((verifier /query | Select-String 'xfsfsd|Alloc|Fault') -join ' ; ')"
+# partitions of a Linux type
+foreach ($n in 'LGPT', 'LMBR', 'LSANS') { $k = Disque $n; Set-Disk $k.Number -IsOffline $false; $x = Lettre $n; Verdict $x "$n, partition de type Linux : monte tout seul, lettre $x"; Etat $k.Number; Set-Content "C:\t\$n.txt" "$x" }
+if ($x) { mountvol "${x}:" /D }
 # internal disk: same letter after a restart, without doing anything
 Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
 Restart-Computer -Force

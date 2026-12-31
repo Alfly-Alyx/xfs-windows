@@ -608,12 +608,12 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 			status = STATUS_ACCESS_DENIED;
 			goto out;
 		}
-		/* a directory can't go below itself */
+		/* a directory can't go below itself; core/change.c also checks it, without the paths */
 		if (path.Length > name->path.Length &&
 		    path.Buffer[name->path.Length / sizeof(WCHAR)] == L'\\' &&
 		    RtlCompareMemory(path.Buffer, name->path.Buffer, name->path.Length) ==
 		    name->path.Length) {
-			status = STATUS_INVALID_PARAMETER;
+			status = STATUS_ACCESS_DENIED;
 			goto out;
 		}
 	}

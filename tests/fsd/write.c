@@ -169,6 +169,47 @@ static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, i
 	return s;
 }
 
+/* two directories go below each other at the same time: everything is open before the first move */
+static NTSTATUS cross(const char *a, const char *b)
+{
+	static union { FILE_RENAME_INFORMATION r; UCHAR room[600]; } u;
+	struct open	o[2], dir[2];
+	static WCHAR	w[2][200];
+	const char	*from[2] = { a, b };
+	char		to[200];
+	NTSTATUS	s, t;
+	int		i;
+
+	for (i = 0; i < 2; i++) {
+		s = open_as(&o[i], from[i], DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+		if (!NT_SUCCESS(s))
+			return s;
+	}
+	for (i = 0; i < 2; i++) {
+		strcpy(to, from[!i]);
+		strcat(to, "/croise");
+		widen(to, w[i]);
+		s = open_at(&dir[i], NULL, w[i], (ULONG)wcslen(w[i]), FILE_ADD_FILE, ANY, FILE_OPEN, 0, SL_OPEN_TARGET_DIRECTORY);
+		if (!NT_SUCCESS(s))
+			return s;
+	}
+	for (i = 0; i < 2; i++) {
+		u.r.FileNameLength = (ULONG)wcslen(w[i]) * 2;
+		memcpy(u.r.FileName, w[i], u.r.FileNameLength);
+		t = set(&o[i], FileRenameInformation, &u, FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + u.r.FileNameLength, &dir[i], TRUE);
+		host_printf("# croise %d : %x\n", i, t);
+		if (i)
+			check(!NT_SUCCESS(t), "deplacement croise accepte");
+		else
+			s = t;
+	}
+	for (i = 0; i < 2; i++) {
+		close(&dir[i]);
+		close(&o[i]);
+	}
+	return s;
+}
+
 /* mode: d (request), c (on close), h (another handle stays open) */
 static NTSTATUS delete_file(const char *path, char mode)
 {
@@ -760,6 +801,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = delete_file(a, *b);
 	} else if (!strcmp(op, "mv")) {
 		s = rename_link(a, b, TRUE, FileRenameInformation);
+	} else if (!strcmp(op, "cross")) {
+		s = cross(a, b);
 	} else if (!strcmp(op, "link")) {
 		s = rename_link(a, b, FALSE, FileLinkInformation);
 	} else if (!strcmp(op, "symlink") && sscanf(text, "%*s %*s %*s %c", &mode) == 1) {

@@ -124,6 +124,39 @@ foreach ($turn in 1..4) { foreach ($fs in 'XFS', 'NTFS', 'XFS', 'exFAT', 'XFS', 
   if ($fs -eq 'XFS') { Disk TOUR detach; Start-Sleep 1; Disk TOUR attach; Start-Sleep 2; Check 'rebranche' "$((New-Object IO.DriveInfo V).DriveFormat) $((Get-Item V:\essai -EA 0).Length)" 'XFS 5000000' } } }
 Disk TOUR detach
 
+Title 'un dossier deplace dans lui-meme, par MoveFileEx : comme NTFS, et fichiers gardes'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading;
+public static class Move {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string a, string b, uint f);
+  public static int Try(string a, string b) { return MoveFileExW(a, b, 0) ? 0 : Marshal.GetLastWin32Error(); }
+  // two directories go below each other at the same moment: never both; returns "rounds, moved, both, lost"
+  public static string Cross(string top, int rounds) {
+    int moved = 0, both = 0, lost = 0;
+    for (int i = 0; i < rounds; i++) {
+      string r = top + @"\c" + i, a = r + @"\a", b = r + @"\b"; int x = -1, y = -1;
+      foreach (var d in new[] { a, b }) { Directory.CreateDirectory(d + @"\s"); File.WriteAllText(d + @"\s\f", "x"); }
+      using (var go = new Barrier(2)) {
+        var t = new Thread(() => { go.SignalAndWait(); x = Try(a, b + @"\s\a"); }); t.Start(); go.SignalAndWait(); y = Try(b, a + @"\s\b"); t.Join(); }
+      if (x == 0 || y == 0) moved++; if (x == 0 && y == 0) both++;
+      if (Directory.GetFiles(r, "f", SearchOption.AllDirectories).Length != 2) lost++; }
+    return rounds + ", " + (moved > 0 ? "deplaces" : "aucun") + ", " + both + ", " + lost; } }
+'@
+function Moves($top) {
+  New-Item -ItemType Directory "$top\Haut\sous\bas", "$top\vide" | Out-Null; foreach ($d in 'Haut', 'Haut\sous', 'Haut\sous\bas') { [IO.File]::WriteAllText("$top\$d\f", $d) }
+  cmd /c "mklink /J $top\jonction $top\Haut\sous & mklink /D $top\lien Haut\sous & mklink /D $top\Haut\ici ." | Out-Null
+  foreach ($to in 'Haut\n', 'Haut\sous\n', 'Haut\sous\bas\n', 'HAUT\SOUS\n', 'jonction\n', 'jonction\bas\n', 'lien\n', 'Haut\ici\n') { "Haut vers $to = $([Move]::Try("$top\Haut", "$top\$to"))" }
+  "haut vers Haut\sous\n = $([Move]::Try("$top\haut", "$top\Haut\sous\n"))"
+  "fichiers = $(@('Haut\f', 'Haut\sous\f', 'Haut\sous\bas\f' | ? { Test-Path "$top\$_" }).Count)"
+  "permis, bas vers Haut = $([Move]::Try("$top\Haut\sous\bas", "$top\Haut\bas"))"; "permis, Haut vers vide = $([Move]::Try("$top\Haut", "$top\vide\Haut"))"
+  "refuse, vide vers vide\Haut\sous = $([Move]::Try("$top\vide", "$top\vide\Haut\sous\vide"))"; "fichiers ensuite = $(@('Haut\f', 'Haut\sous\f', 'Haut\bas\f' | ? { Test-Path "$top\vide\$_" }).Count)"
+  "croises = $([Move]::Cross($top, 400))" }
+"create vdisk file=$Files\DANS.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+$ntfs = @(Moves 'V:\essai'); $ntfs | % { "  NTFS, $_" }
+Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' DANS 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
+$xfs = @(Moves 'V:\essai'); for ($i = 0; $i -lt $ntfs.Count; $i++) { $a, $b = $xfs[$i] -split ' = '; Check $a $b ($ntfs[$i] -split ' = ')[1] }
+Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk DANS detach
+
 Title 'peripheriques gardes en memoire apres le demontage'
 # mounts and dismounts several times; returns the number of devices that stay
 function Kept($open, $close) {
