@@ -30,7 +30,8 @@ int xc_checked(struct xc_vol *vol, int error);
 
 #define GUARD(vol, call) \
 	((vol)->dead ? -EIO : \
-	 xc_setjmp(xc_panic_buf) ? xc_kill_vol(vol) : xc_checked(vol, call))
+	 xc_setjmp(xc_panic_buf) ? xc_kill_vol(vol) : \
+	 (libxfs_owner = (vol), xc_checked(vol, call)))
 
 /* change.c: exact counters in the superblock, before a clean end */
 int xc_log_counters(struct xc_vol *vol);

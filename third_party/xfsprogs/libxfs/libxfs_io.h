@@ -187,6 +187,8 @@ int libxfs_readbuf_verify(struct xfs_buf *bp, const struct xfs_buf_ops *ops);
 struct xfs_buf *libxfs_getsb(struct xfs_mount *mp);
 extern void	libxfs_bcache_purge(void);
 extern void	libxfs_bcache_free(void);
+extern void	libxfs_bcache_drop(dev_t dev);
+extern void	*libxfs_owner;
 extern void	libxfs_bcache_flush(void);
 extern void	libxfs_bcache_forget(struct xfs_buftarg *btp, xfs_daddr_t bno,
 				     int64_t bblen, unsigned int step);

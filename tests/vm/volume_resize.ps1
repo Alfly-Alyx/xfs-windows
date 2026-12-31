@@ -116,7 +116,7 @@ function Files($l) { if (!(Test-Path "${l}:\sums.txt")) { return 'illisible' }; 
 function Names($text) { $names = @{}; foreach ($m in [regex]::Matches($text, '(?m)^(\S+) info 05 (\w+) pid (\w+)')) { $id = [Convert]::ToInt32($m.Groups[3].Value, 16)
     $s = @(Get-CimInstance Win32_Service -Filter "ProcessId=$id" -EA 0 | % Name) -join '+'; $names["$($m.Groups[1].Value) [$s] = $($m.Groups[2].Value)"]++ }
   foreach ($k in $names.Keys) { "    nom : $k x$($names[$k])"; if ($k -match '\[(.+)\] = NTFS' -and $Matches[1] -notin 'vds', 'defragsvc') { Check '  service qui voit NTFS' $Matches[1] 'vds ou defragsvc' } } }
-function Trace($all) { $text = [Probe]::Log(); Names $text; $t = $text -split "`n" | ? { $_ -and $_ -notmatch '^(powershell|pwsh)' -or $_ -match '900f0|901b0|90064' }
+function Trace($all) { $text = [Probe]::Log(); Names $text; $o = @($text -split "`n" | ? { $_ -match '^ fsctl' }); if ($o) { "    noyau, dans l'ordre : $(($o | select -Last 25 | % { $_.Trim() -replace 'fsctl 000|noyau ' }) -join ' ; ')" }; $t = $text -split "`n" | ? { $_ -and $_ -notmatch '^(powershell|pwsh)' -or $_ -match '900f0|901b0|90064' }
   $t | ? { $all -or $_ -match 'fsctl|ioctl 0007c|ioctl 0056' } | group | select -First 70 | % { "    $($_.Count) x $($_.Name)" } }
 function Check-Volume($l) { Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" }
 
@@ -242,7 +242,7 @@ if ($Part -eq 'chiffre') {
   function Status { $s = Get-BitLockerVolume V: -EA 0; "$($s.VolumeStatus) $($s.ProtectionStatus) $($s.EncryptionPercentage) %" }
   function Zones { [Raw]::Places("\\.\PhysicalDrive$(Number $k)", (Part-Of V).Offset) }
   function Wait-Full { foreach ($i in 1..60) { $s = Status; if ($s -like 'FullyEncrypted*') { break }; if ($s -like '*Suspended*' -or $s -like '*Paused*') { Start-Sleep 3; $s = Status; if ($i -gt 5) { break } }; Start-Sleep 1 }; $s }
-  function In-Clear($what) { $p = Part-Of V; [Probe]::Mark("V:\$what", [Math]::Min(150MB, [Math]::Max(1MB, (New-Object IO.DriveInfo V).TotalFreeSpace - 20MB)), "CLAIR-$what"); Write-VolumeCache V; $d = "\\.\PhysicalDrive$(Number $k)"
+  function In-Clear($what) { $p = Part-Of V; [Probe]::Mark("V:\$what", [Math]::Max(1MB, (New-Object IO.DriveInfo V).TotalFreeSpace - 10MB), "CLAIR-$what"); Write-VolumeCache V; $d = "\\.\PhysicalDrive$(Number $k)"
     Check "$what, sur le disque physique" ([Probe]::Clear($d, $p.Offset, $p.Offset + $p.Size, "CLAIR-$what")) '0 pages en clair'; Check "$what, dans le volume" ([Probe]::Clear($v, 0, $p.Size, "CLAIR-$what")) '[1-9]*'; Remove-Item "V:\$what" }
   function Unlocks { Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2; Check 'mot de passe' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
     Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'

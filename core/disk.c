@@ -86,11 +86,11 @@ void
 xc_disk_close(
 	int			fd)
 {
-	struct slot		*s = get_slot(fd);
+	unsigned int		i = fd - FD_BASE;
 
-	if (s) {
-		free_chunks(s);
-		s->used = false;
+	if (i < MAX_DISKS && slots[i].used) {	/* dead or not */
+		free_chunks(&slots[i]);
+		slots[i].used = false;
 	}
 }
 

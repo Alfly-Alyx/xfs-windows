@@ -374,7 +374,7 @@ get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	BOOLEAN				more = FALSE;
 	NTSTATUS			status;
 
-	if (fcb->kind != FCB_FILE)
+	if (fcb->kind != FCB_FILE && fcb->kind != FCB_VOLUME)
 		return STATUS_INVALID_PARAMETER;
 	status = read_input(irp, sp, &in, sizeof(in));
 	if (!NT_SUCCESS(status))
@@ -383,6 +383,14 @@ get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_BUFFER_TOO_SMALL;
 	if (in.StartingVcn.QuadPart < 0 || in.StartingVcn.QuadPart > MAXLONGLONG / bs)
 		return STATUS_INVALID_PARAMETER;
+	if (fcb->kind == FCB_VOLUME) {
+		/* one piece, the volume itself: BitLocker asks before it encrypts what was added */
+		RETRIEVAL_POINTERS_BUFFER	whole = { .ExtentCount = 1 };
+
+		whole.Extents[0].NextVcn.QuadPart = fcb->vcb->size / bs;
+		return in.StartingVcn.QuadPart < whole.Extents[0].NextVcn.QuadPart ?
+				write_output(irp, &whole, sizeof(whole)) : STATUS_END_OF_FILE;
+	}
 	status = load_map(fcb);
 	if (!NT_SUCCESS(status))
 		return status;

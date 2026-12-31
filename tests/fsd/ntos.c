@@ -34,7 +34,11 @@ struct pool {
 	ULONG	tag;
 	ULONG	pad;
 	PVOID	from;		/* who allocated it */
+	struct pool *next, *prev;
 };
+static struct pool	*alive;
+LONGLONG	pool_bytes;
+#define BUFFER_HEAD	264		/* struct xfs_buf, and what the driver puts before a block */
 #define ALIVE	0x4556494c41ULL
 #define END	0xE5
 
@@ -54,6 +58,12 @@ PVOID NTAPI my_ExAllocatePoolWithTag(POOL_TYPE type, SIZE_T size, ULONG tag)
 	p->size = size;
 	p->tag = tag;
 	p->from = __builtin_return_address(0);
+	p->next = alive;
+	p->prev = NULL;
+	if (alive)
+		alive->prev = p;
+	alive = p;
+	pool_bytes += size;
 	memset(p + 1, 0xCD, min(size, 65536));
 	memset((PUCHAR)(p + 1) + size, END, 16);
 	if (tag == 'cSFX')
@@ -77,12 +87,46 @@ VOID NTAPI my_ExFreePoolWithTag(PVOID v, ULONG tag)
 { {int k; for (k = -8; k < 64; k++) host_printf("%02x ", ((PUCHAR)v)[p->size + k]); host_printf("\n");} host_printf("# bloc de %u octets, alloue par %p, libere par %p, marque %d\n", (ULONG)p->size, (void*)(p->from), __builtin_return_address(0), i);
 			fatal("ecriture apres la fin d'un bloc");}
 	p->magic = 0;
+	if (p->prev)
+		p->prev->next = p->next;
+	else
+		alive = p->next;
+	if (p->next)
+		p->next->prev = p->prev;
+	pool_bytes -= p->size;
 	if (p->tag == 'cSFX')
 		pools_core--;
 	else
 		pools--;
 	memset(v, 0xDD, p->size);
 	host_free(p);
+}
+
+/* the last blocks that are still there */
+void show_pools(int n)
+{
+	struct pool	*p;
+
+	for (p = alive; p && n--; p = p->next)
+		host_printf("# bloc de %u octets, %.4s, alloue par %p\n", (ULONG)p->size, (char *)&p->tag, p->from);
+}
+
+/* Blocks of libxfs, except the buffers that it keeps to read them again: 2048 at most. */
+LONG pools_beside_buffers(void)
+{
+	struct pool	*p;
+	LONG		n = 0, heads = 0;
+
+	for (p = alive; p; p = p->next) {
+		if (p->tag != 'cSFX' || p->size >= 4096)
+			continue;
+		if (p->size == BUFFER_HEAD)
+			heads++;
+		else
+			n++;
+	}
+	check(heads <= 2048, "tampons de libxfs");
+	return n;
 }
 
 VOID NTAPI my_ExFreePool(PVOID v) { my_ExFreePoolWithTag(v, 0); }
@@ -1424,7 +1468,15 @@ NTSTATUS NTAPI my_RtlQueryRegistryValues(ULONG r, PCWSTR p, PVOID t, PVOID c, PV
 VOID FASTCALL my_ExInitializeRundownProtection(PEX_RUNDOWN_REF r) { r->Count = 0; }
 BOOLEAN FASTCALL my_ExAcquireRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count & 1) return FALSE; r->Count += 2; return TRUE; }
 VOID FASTCALL my_ExReleaseRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count < 2) fatal("rundown non pris"); r->Count -= 2; }
-VOID FASTCALL my_ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF r) { if (r->Count > 1) fatal("attente d'un transfert sans fin"); r->Count = 1; }
+VOID FASTCALL my_ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF r) 
+{
+	/* a TRIM can still be on its way */
+	for (int i = 0; i < 100 && r->Count > 1 && host_can_run(); i++)
+		run_background();
+	if (r->Count > 1)
+		fatal("attente d'un transfert sans fin");
+	r->Count = 1;
+}
 VOID FASTCALL my_ExAcquireFastMutex(PFAST_MUTEX m) { if (m->Contention == 77) fatal("mutex deja pris"); m->Contention = 77; }
 VOID FASTCALL my_ExReleaseFastMutex(PFAST_MUTEX m) { if (m->Contention != 77) fatal("mutex non pris"); m->Contention = 0; }
 NTSTATUS NTAPI my_IoVolumeDeviceToDosName(PVOID d, PUNICODE_STRING n)

@@ -201,6 +201,7 @@ void	fsd_free(PVOID p);
 
 /* core_call.c: fn runs alone, on an expanded stack */
 NTSTATUS core_run(void (*fn)(void *), void *arg);
+void krt_free_owned(void *owner);	/* krt.c */
 NTSTATUS core_status(int error);
 
 /* bitlocker.c */

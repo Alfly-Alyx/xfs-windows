@@ -15,7 +15,7 @@ void xc_disk_close(int fd);
 
 void xc_disk_resize(int fd, uint64_t size);
 
-/* Abandoned volume: the descriptor is not given back, every access fails. */
+/* Abandoned volume: every access fails until xc_disk_close(). */
 void xc_disk_kill(int fd);
 
 /* Write the sectors kept in memory to their place, then forget them. */
