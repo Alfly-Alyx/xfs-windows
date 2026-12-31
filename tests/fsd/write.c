@@ -729,7 +729,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 	} else if (!strcmp(op, "move")) {
 		s = move_some(a);
 	} else if (!strcmp(op, "absent")) {		/* opens that fail keep nothing, even before a dismount */
-		static const char	*names[] = { "absent####", "a/absent####", "absent####/b", "f/absent####" };
+		static const char	*names[] = { "absent####", "vide/absent####", "absent####/b", "plein/absent####" };
 		LONG			mine, core;
 		ULONG			i, n;
 		char			name[40];
@@ -744,7 +744,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 					check(FALSE, "fichier absent");
 			}
 			for (i = 0; i < 500; i++) {	/* present, but refused */
-				if (NT_SUCCESS(open_as(&o, i & 1 ? "a" : "f", access, i & 2 ? FILE_CREATE : FILE_OPEN,
+				if (NT_SUCCESS(open_as(&o, i & 1 ? "vide" : "plein", access, i & 2 ? FILE_CREATE : FILE_OPEN,
 						       i & 1 ? FILE_NON_DIRECTORY_FILE : FILE_DIRECTORY_FILE)))
 					check(FALSE, "ouverture refusee");
 			}

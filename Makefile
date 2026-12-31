@@ -86,6 +86,7 @@ KLINK	= $(KLD) -m i386pep --subsystem native -e DriverEntry --image-base 0x14000
 # Same addresses in both: xfsfsd-debug.sys is used to read a stack
 $(B)/xfsfsd.sys: $(DRV_OBJ) $(B)/ntoskrnl.a $(B)/cng.a
 	@echo "  LD $@"; $(KLINK) --strip-all -o $@ $^ $(NTLIB)
+	@python3 tests/seh_ranges.py $@ || { echo 'put asm volatile("nop") before the __try found by -v on $(B)/xfsfsd-debug.sys'; rm $@; exit 1; }
 $(B)/xfsfsd-debug.sys: $(DRV_OBJ) $(B)/ntoskrnl.a $(B)/cng.a
 	@echo "  LD $@"; $(KLINK) -o $@ $^ $(NTLIB)
 $(B)/ntoskrnl.a $(B)/cng.a: $(B)/%.a: driver/%.def
