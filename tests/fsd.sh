@@ -289,6 +289,12 @@ cp v.img zones.img
 { for i in {1..12}; do echo "write f$i 0 25000000 $i n"; done; echo commit; echo remount; echo "hash f1"; } >ops
 zones; r=$code; n=$(grep -ac "BitLocker, read-only" win.log); mount -o loop v.img mnt; u=$(du -sm mnt | cut -f1); umount mnt
 [ "$n" = 0 ] && ! grep -aq "ecriture dans une zone" win.log && [ "$u" -gt 200 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "BitLocker, zones reservees : $u Mio ecrits, zones intactes" || ko "BitLocker, zones reservees (code $r, $u Mio)"
+# BitLocker encrypts what was added to the partition after the request: XFS writes nothing there before that
+cp zones.img v.img; truncate -s 700M v.img
+{ printf '%s\n' "room 300" remount "write a 0 90000000 1 n" "room 500" "size 500" "grown 500 no" "write b 0 30000000 2 n" commit "grown 500 no" "coded 300" "grown 500"
+	for i in {1..15}; do echo "write f$i 0 19000000 $i n"; done; printf '%s\n' commit remount "hash a" "hash f1" "hash f15" "size 320" "rm a 0" "rm b 0"
+	for i in {5..15}; do echo "rm f$i 0"; done; printf '%s\n' commit "size 320" "room 320" remount "room 700" "size 700" "coded 320" "grown 700" remount "hash f1"; } >ops
+zones; r=$code; mount -o loop v.img mnt; u=$(df -m --output=size mnt | tail -1); umount mnt; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && [ "$u" -gt 550 ] && ok "BitLocker, agrandir une fois la place chiffree :$u Mio" || { ko "BitLocker, agrandir (code $r, $u Mio)"; grep -a "^T " win.log; head -5 repair; }
 # BitLocker moves its places into files of its own: only Windows can change them, and they count as reserved
 S=System~Volume~Information P=$S/FVE2.{e40ad34d}.1
 { printf '%s\n' "mkdir $S" "create autre" kernel "write $P 0 65536 1 t" "pin $P"

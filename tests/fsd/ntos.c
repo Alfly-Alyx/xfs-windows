@@ -220,7 +220,7 @@ NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE
 	if (t && host_thread_wait())
 		return STATUS_TIMEOUT;
 	/* the background task may be the one that will signal it */
-	for (int i = 0; i < 100 && !((PRKEVENT)o)->Header.SignalState && host_can_run(); i++)
+	for (int i = 0; i < 10000 && !((PRKEVENT)o)->Header.SignalState && host_can_run(); i++)
 		run_background();
 	if (!((PRKEVENT)o)->Header.SignalState)
 		fatal("attente sans fin");

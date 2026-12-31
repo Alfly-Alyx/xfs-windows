@@ -546,24 +546,26 @@ static NTSTATUS mask(int what)
  * size N: to N MiB, larger or smaller; ready N: only the first request of Windows, the files then keep
  * changing until cut, or until give-up. No room, or a file that can't move: said, not a failure.
  */
+static ULONGLONG	volume_size;
+
 static NTSTATUS resize(const char *op, ULONGLONG mib)
 {
-	static ULONGLONG		now, next;
+	static ULONGLONG		next;
 	SHRINK_VOLUME_INFORMATION	shrink = { .ShrinkRequestType = ShrinkPrepare };
 	ULONGLONG			sectors = (mib << 20) / disk.sector;
 	struct open			o;
 	ULONG				got;
 	NTSTATUS			s;
 
-	if (!now)
-		now = disk.size;
+	if (!volume_size)
+		volume_size = disk.size;
 	s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 	if (!NT_SUCCESS(s))
 		return s;
-	if (*op != 'c' && *op != 'g' && mib << 20 > now) {
+	if (*op != 'c' && *op != 'g' && mib << 20 > volume_size) {
 		s = fsctl(&o, FSCTL_EXTEND_VOLUME, &sectors, sizeof(sectors), &got);
 		if (NT_SUCCESS(s))
-			now = mib << 20;
+			volume_size = mib << 20;
 	} else if (*op == 'g') {
 		shrink.ShrinkRequestType = ShrinkAbort;
 		s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
@@ -578,14 +580,56 @@ static NTSTATUS resize(const char *op, ULONGLONG mib)
 			shrink.NewNumberOfSectors = 0;
 			s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
 			if (NT_SUCCESS(s))
-				now = next;
+				volume_size = next;
 		}
 	}
 	close(&o);
-	host_printf("T %u %s %u : %08x, %u Mio\n", line, op, (unsigned)mib, (unsigned)s, (unsigned)(now >> 20));
+	host_printf("T %u %s %u : %08x, %u Mio\n", line, op, (unsigned)mib, (unsigned)s, (unsigned)(volume_size >> 20));
 	/* cut: without a request that is ready */
 	return s == STATUS_DISK_FULL || s == STATUS_DEVICE_BUSY || s == STATUS_INVALID_PARAMETER ? STATUS_SUCCESS : s;
 
+}
+
+/*
+ * room N: the partition has N MiB; coded N: BitLocker has declared encrypted what is after N MiB, and
+ * what the driver wrote there before can't be read any more. grown N: XFS has nearly N MiB, or not yet.
+ */
+static NTSTATUS room(const char *op, ULONGLONG mib, BOOLEAN yes)
+{
+	static UCHAR			junk[65536];
+	FILE_FS_FULL_SIZE_INFORMATION	fs;
+	PIO_STACK_LOCATION		sp;
+	struct open			o;
+	ULONGLONG			at;
+	NTSTATUS			s;
+	PIRP				irp;
+
+	if (*op == 'r') {
+		if (!volume_size)
+			volume_size = mib << 20;
+		disk.size = mib << 20;
+	} else if (*op == 'c') {
+		memset(junk, 0x5A, sizeof(junk));
+		for (at = mib << 20; at < disk.size; at += sizeof(junk))
+			host_disk_write(junk, sizeof(junk), at);
+	} else {
+		run_background();
+		s = open_volume(&o);
+		if (!NT_SUCCESS(s))
+			return s;
+		irp = new_irp(IRP_MJ_QUERY_VOLUME_INFORMATION, 0, &o.file);
+		sp = IoGetNextIrpStackLocation(irp);
+		irp->AssociatedIrp.SystemBuffer = &fs;
+		sp->Parameters.QueryVolume.Length = sizeof(fs);
+		sp->Parameters.QueryVolume.FsInformationClass = FileFsFullSizeInformation;
+		check(send(disk.dev.Vpb->DeviceObject, irp) == STATUS_SUCCESS, "taille du volume");
+		free_irp(irp);
+		close(&o);
+		at = fs.TotalAllocationUnits.QuadPart * fs.SectorsPerAllocationUnit * fs.BytesPerSector >> 20;
+		host_printf("T %u XFS : %u Mio\n", line, (unsigned)at);
+		check((at + 90 > mib) == yes, "taille de XFS");
+	}
+	return STATUS_SUCCESS;
 }
 
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text);
@@ -935,6 +979,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		close(&o);
 	} else if (!strcmp(op, "size") || !strcmp(op, "ready") || !strcmp(op, "cut") || !strcmp(op, "give-up")) {
 		s = resize(op, atoi(a));
+	} else if (!strcmp(op, "room") || !strcmp(op, "coded") || !strcmp(op, "grown")) {
+		s = room(op, atoi(a), !b || strcmp(b, "no"));
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */

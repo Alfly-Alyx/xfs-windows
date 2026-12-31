@@ -307,8 +307,7 @@ new_size(struct vcb *vcb, ULONGLONG size)
 
 /*
  * The places that BitLocker keeps for itself, copies of its keys included: never moved, so never cut.
- * Refused until the tests show that the volume always unlocks afterwards, and that nothing is left in
- * clear; their build says otherwise (tests/vm/probe.patch). vcb->lock exclusive.
+ * vcb->lock exclusive.
  */
 static NTSTATUS
 bitlocker_allows(struct vcb *vcb, ULONGLONG size)
@@ -317,9 +316,6 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
 
 	if (!has_bitlocker(vcb))
 		return STATUS_SUCCESS;
-#ifndef BITLOCKER_RESIZE
-	return STATUS_NOT_SUPPORTED;
-#endif
 	/* they can have changed since the mount */
 	if (!find_areas(vcb) || !vcb->nr_areas)
 		return STATUS_NOT_SUPPORTED;
@@ -378,11 +374,13 @@ grow_later(struct vcb *vcb)
 	ULONGLONG		to = vcb->grow_to;
 	struct resize_job	job = { .vcb = vcb, .bytes = to, .disk = to };
 	BOOLEAN			changed = FALSE, late;
+	LARGE_INTEGER		now;
 	NTSTATUS		status;
 
 	if (!to)
 		return;
-	late = KeQueryInterruptTime() - vcb->grow_since > PROOF_TIME;
+	KeQuerySystemTimePrecise(&now);
+	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
 	status = proof(vcb, vcb->proven, to, FALSE, &changed);
 	if (NT_SUCCESS(status) && changed)
 		status = commit(vcb, TRUE);
@@ -432,7 +430,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
 		vcb->grow_to = 0;
 		status = proof(vcb, vcb->proven, job.disk, TRUE, &changed);
 		if (NT_SUCCESS(status)) {
-			vcb->grow_since = KeQueryInterruptTime();
+			KeQuerySystemTimePrecise(&vcb->grow_since);
 			vcb->grow_to = job.disk;
 		}
 	} else if (NT_SUCCESS(status)) {
@@ -557,10 +555,6 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
 	*bytes = max(job.least, (vcb->info.total_blocks / 100) * vcb->info.block_size);
 	for (i = 0; i < vcb->nr_areas; i++)
 		*bytes = max(*bytes, vcb->areas[i].off + vcb->areas[i].len);
-#ifndef BITLOCKER_RESIZE
-	if (has_bitlocker(vcb))
-		*bytes = vcb->size;		/* see bitlocker_allows() */
-#endif
 	return status;
 }
 

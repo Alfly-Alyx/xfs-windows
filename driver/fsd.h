@@ -168,7 +168,8 @@ struct vcb {				/* extension of the volume device */
 	ULONGLONG	resizer_seen;		/* time of the last request of a program of resizer_of() */
 	ULONGLONG	shrink_to;		/* ready for this size, in bytes; vcb->lock */
 	ULONGLONG	proven;			/* BitLocker, if any, encrypts up to there; see grow_later() */
-	ULONGLONG	grow_to, grow_since;	/* waiting for that */
+	ULONGLONG	grow_to;		/* waiting for that, */
+	LARGE_INTEGER	grow_since;
 	ULONG		grow_turn;
 };
 
