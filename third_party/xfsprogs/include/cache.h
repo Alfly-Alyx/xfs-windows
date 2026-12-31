@@ -121,6 +121,8 @@ void cache_destroy(struct cache *);
 void cache_walk(struct cache *, cache_walk_t);
 void cache_purge(struct cache *);
 void cache_flush(struct cache *);
+/* XFS for Windows */
+void cache_drop(struct cache *, int (*)(struct cache_node *, void *), void *);
 
 int cache_node_get(struct cache *, cache_key_t, struct cache_node **);
 void cache_node_put(struct cache *, struct cache_node *);

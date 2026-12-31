@@ -491,6 +491,26 @@ do_mount(
 	return error;
 }
 
+void			(*xc_free_owned)(void *owner);
+
+/*
+ * The disk is gone, or an operation stopped in the middle: nothing can be taken apart in order.
+ * Everything that was taken for this volume is freed at once.
+ */
+static void
+abandon(
+	struct xc_vol		*vol)
+{
+	if (!xc_free_owned)
+		return;			/* a program: it ends soon */
+	libxfs_bcache_drop(vol->xi.data.dev);
+	xc_disk_close(vol->xi.data.fd);
+	xc_free_owned(vol);
+	free(vol);
+	libxfs_owner = NULL;
+	libxfs_bcache_free();
+}
+
 static int
 try_mount(
 	const struct xc_disk	*disk,
@@ -503,6 +523,7 @@ try_mount(
 	int			fd, error;
 
 	*replayed = 0;
+	libxfs_owner = NULL;
 	fd = xc_disk_open(disk);
 	if (fd < 0)
 		return fd;
@@ -526,6 +547,9 @@ try_mount(
 			journal_free(&vol->journal);
 			xc_disk_close(fd);
 			free(vol);
+			libxfs_bcache_free();
+		} else {
+			abandon(vol);
 		}
 		return error;
 	}
@@ -574,14 +598,15 @@ xc_umount(
 	int			error = GUARD(vol, do_umount(vol));
 
 	if (error) {
-		/* abandoned: libxfs may still hold buffers of this volume */
 		if (!vol->dead)
 			xc_kill_vol(vol);
+		abandon(vol);
 		return error;
 	}
 	journal_free(&vol->journal);
 	xc_disk_close(vol->xi.data.fd);
 	free(vol);
+	libxfs_bcache_free();	/* kept to be used again, until here */
 	return 0;
 }
 

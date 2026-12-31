@@ -192,7 +192,7 @@ static void
 tell_windows(PDEVICE_OBJECT dev, PIRP irp)
 {
 	PIO_STACK_LOCATION	sp = SP(irp);
-	struct vcb		*vcb = dev->DeviceExtension;
+	struct vcb		*vcb;
 
 	if (dev == global.device || (irp->Flags & IRP_PAGING_IO))
 		return;
@@ -212,7 +212,8 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
 	default:
 		return;
 	}
-	/* the open file keeps the volume in memory */
+	/* after a close, the volume may be gone; for the others, the open file keeps it in memory */
+	vcb = dev->DeviceExtension;
 	if (!sp->FileObject || !FCB(sp->FileObject) ||
 	    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
 		return;
@@ -276,6 +277,7 @@ dispatch_pnp(PDEVICE_OBJECT dev, PIRP irp)
 static void
 do_init(void *arg)
 {
+	xc_free_owned = krt_free_owned;
 	*(int *)arg = xc_init();
 }
 

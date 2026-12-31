@@ -32,6 +32,9 @@ extern PDEVICE_OBJECT	fs_device;		/* IoRegisterFileSystem */
 extern LONG		held;			/* resources not released */
 extern LONG		critical;		/* open critical regions */
 extern LONG		pools, pools_core;	/* live blocks */
+extern LONGLONG	pool_bytes;
+void show_pools(int n);
+LONG pools_beside_buffers(void);
 extern LONG		devices;		/* volumes created */
 extern LONG		fail_in;		/* n-th allocation refused; 0: never */
 extern BOOLEAN		fail_core;		/* including those of the core */

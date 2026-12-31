@@ -12,7 +12,7 @@
 #include "../../driver/xfsfsd_ioctl.h"
 
 static char	*sys_path, *image_path;
-static LONG	base_pools;
+static LONG	base_pools, base_core;
 static BOOLEAN	skip_middle;	/* a damaged size can exceed 2^60 */
 
 static PDEVICE_OBJECT vdev(void) { return disk.dev.Vpb->DeviceObject; }
@@ -60,8 +60,9 @@ static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
 			r->SymbolicLinkReparseBuffer.SubstituteNameOffset / 2;
 	ULONG	tl = r->SymbolicLinkReparseBuffer.SubstituteNameLength / 2;
 
-	check(r->ReparseTag == IO_REPARSE_TAG_SYMLINK && r->SymbolicLinkReparseBuffer.Flags == 1 &&
-	      r->ReparseDataLength == 12 + 4 * tl, "tampon de lien");
+	/* absolute, to another disk: only reached when refused writes changed what a path means */
+	check(r->ReparseTag == IO_REPARSE_TAG_SYMLINK && (r->SymbolicLinkReparseBuffer.Flags == 1 ?
+	      r->ReparseDataLength == 12 + 4 * tl : disk.flaky && !r->SymbolicLinkReparseBuffer.Flags), "tampon de lien");
 	check(name[0] == L'\\' && unparsed <= total && (!unparsed || name[at] == L'\\'), "partie restante du chemin");
 	if (!tl || t[0] != L'\\') {			/* from the directory of the link */
 		while (at && name[at - 1] != L'\\')
@@ -503,10 +504,13 @@ void check_clean(const char *when)
 {
 	check(devices == 1, when);
 	check(pools == base_pools + 1, when);		/* + the VPB of the disk */
+	check(pools_core == base_core, when);
 	check(!disk.refs, when);
 	check(disk.dev.Vpb && !disk.dev.Vpb->DeviceObject && !disk.dev.Vpb->ReferenceCount, when);
 	if (errors)
-		host_printf("# %s : %d volumes, %d blocs (attendu %d), %d references\n", when, devices - 1, pools, base_pools + 1, disk.refs);
+		host_printf("# %s : %d volumes, %d blocs (attendu %d), libxfs %d (attendu %d), %d Kio, %d references\n", when, devices - 1, pools, base_pools + 1, pools_core, base_core, (int)(pool_bytes >> 10), disk.refs);
+	if (pools_core != base_core || pools != base_pools + 1)
+		show_pools(8);
 }
 
 static void tree(void)
@@ -1087,6 +1091,7 @@ int test_main(int argc, char **argv)
 		return 2;
 	}
 	base_pools = pools;
+	base_core = pools_core;
 	insert_disk();
 	if (argv[3][0] == 'u') {
 		disk.sector = argc > 5 ? 4096 : 512;

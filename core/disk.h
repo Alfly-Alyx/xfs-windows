@@ -13,7 +13,7 @@ void xc_disk_damaged(int fd);	/* tells the caller of xc_mount() */
 int xc_disk_open(const struct xc_disk *disk);	/* negative: too many volumes */
 void xc_disk_close(int fd);
 
-/* Abandoned volume: the descriptor is not given back, every access fails. */
+/* Abandoned volume: every access fails until xc_disk_close(). */
 void xc_disk_kill(int fd);
 
 /* Write the sectors kept in memory to their place, then forget them. */

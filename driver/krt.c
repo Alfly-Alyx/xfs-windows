@@ -11,10 +11,14 @@ NTKERNELAPI VOID NTAPI KeQuerySystemTimePrecise(PLARGE_INTEGER time);
 
 #define TAG_CORE	'cSFX'
 
-struct block {
-	size_t	size;
-	size_t	pad;		/* aligned to 16 bytes */
+struct block {			/* aligned to 16 bytes */
+	size_t		size;
+	void		*owner;		/* volume, or NULL */
+	struct block	*next, *prev;
 };
+
+extern void	*libxfs_owner;
+static struct block	*blocks;	/* those that have an owner; global.core protects them */
 
 void *malloc(size_t size)
 {
@@ -27,13 +31,46 @@ void *malloc(size_t size)
 	if (!b)
 		return NULL;
 	b->size = size;
+	b->owner = libxfs_owner;
+	if (b->owner) {
+		b->prev = NULL;
+		b->next = blocks;
+		if (blocks)
+			blocks->prev = b;
+		blocks = b;
+	}
 	return b + 1;
+}
+
+static void free_block(struct block *b)
+{
+	if (b->owner) {
+		if (b->prev)
+			b->prev->next = b->next;
+		else
+			blocks = b->next;
+		if (b->next)
+			b->next->prev = b->prev;
+	}
+	ExFreePoolWithTag(b, TAG_CORE);
 }
 
 void free(void *p)
 {
 	if (p)
-		ExFreePoolWithTag((struct block *)p - 1, TAG_CORE);
+		free_block((struct block *)p - 1);
+}
+
+/* All that is left of an abandoned volume. */
+void krt_free_owned(void *owner)
+{
+	struct block	*b, *next;
+
+	for (b = blocks; b; b = next) {
+		next = b->next;
+		if (b->owner == owner)
+			free_block(b);
+	}
 }
 
 void *calloc(size_t n, size_t size)

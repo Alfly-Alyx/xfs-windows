@@ -297,6 +297,12 @@ libxfs_initbuf_map(struct xfs_buf *bp, struct xfs_buftarg *btp,
 	bp->b_flags |= LIBXFS_B_DISCONTIG;
 }
 
+/*
+ * XFS for Windows: volume that the memory taken from now on belongs to, or NULL. The buffers
+ * belong to none: they are used again for other volumes.
+ */
+void	*libxfs_owner;
+
 static struct xfs_buf *
 __libxfs_getbufr(int blen)
 {
@@ -341,10 +347,13 @@ libxfs_getbufr(struct xfs_buftarg *btp, xfs_daddr_t blkno, int bblen)
 {
 	struct xfs_buf	*bp;
 	int		blen = BBTOB(bblen);
+	void		*owner = libxfs_owner;
 
+	libxfs_owner = NULL;
 	bp =__libxfs_getbufr(blen);
 	if (bp)
 		libxfs_initbuf(bp, btp, blkno, blen);
+	libxfs_owner = owner;
 	return bp;
 }
 
@@ -354,6 +363,7 @@ libxfs_getbufr_map(struct xfs_buftarg *btp, xfs_daddr_t blkno, int bblen,
 {
 	struct xfs_buf	*bp;
 	int		blen = BBTOB(bblen);
+	void		*owner = libxfs_owner;
 
 	if (!map || !nmaps) {
 		fprintf(stderr,
@@ -370,9 +380,11 @@ libxfs_getbufr_map(struct xfs_buftarg *btp, xfs_daddr_t blkno, int bblen,
 		exit(1);
 	}
 
+	libxfs_owner = NULL;
 	bp =__libxfs_getbufr(blen);
 	if (bp)
 		libxfs_initbuf_map(bp, btp, map, nmaps);
+	libxfs_owner = owner;
 	return bp;
 }
 
@@ -974,6 +986,16 @@ libxfs_bulkrelse(
 /*
  * Free everything from the xfs_buf_freelist MRU, used at final teardown
  */
+static void
+free_buf(
+	struct xfs_buf		*bp)
+{
+	free(bp->b_addr);
+	if (bp->b_maps != &bp->__b_map)
+		free(bp->b_maps);
+	kmem_cache_free(xfs_buf_cache, bp);
+}
+
 void
 libxfs_bcache_free(void)
 {
@@ -981,12 +1003,10 @@ libxfs_bcache_free(void)
 	struct xfs_buf		*bp, *next;
 
 	cm_list = &xfs_buf_freelist.cm_list;
-	list_for_each_entry_safe(bp, next, cm_list, b_node.cn_mru) {
-		free(bp->b_addr);
-		if (bp->b_maps != &bp->__b_map)
-			free(bp->b_maps);
-		kmem_cache_free(xfs_buf_cache, bp);
-	}
+	list_for_each_entry_safe(bp, next, cm_list, b_node.cn_mru)
+		free_buf(bp);
+	/* XFS for Windows: the driver goes on after this */
+	list_head_init(cm_list);
 }
 
 /*
@@ -1063,6 +1083,27 @@ libxfs_bcache_forget(
 			forget_buf(list_entry(pos, struct cache_node, cn_hash),
 				   btp, bno, bblen);
 	}
+}
+
+/* XFS for Windows: abandoned volume. Nothing is written, whoever still holds these buffers. */
+static int
+drop_buf(
+	struct cache_node	*node,
+	void			*dev)
+{
+	struct xfs_buf		*bp = container_of(node, struct xfs_buf, b_node);
+
+	if (bp->b_target->bt_bdev != *(dev_t *)dev)
+		return 0;
+	free_buf(bp);
+	return 1;
+}
+
+void
+libxfs_bcache_drop(
+	dev_t			dev)
+{
+	cache_drop(libxfs_bcache, drop_buf, &dev);
 }
 
 int

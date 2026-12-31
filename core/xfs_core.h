@@ -93,6 +93,9 @@ struct xc_disk {
 int xc_mount(const struct xc_disk *disk, struct xc_vol **volp, int *replayed);
 /* Error: the volume is abandoned, the next mount will replay the journal. */
 int xc_umount(struct xc_vol *vol);
+
+/* Set by the driver: frees what malloc() gave while libxfs_owner had this value. */
+extern void (*xc_free_owned)(void *owner);
 void xc_get_info(struct xc_vol *vol, struct xc_info *info);
 
 int xc_iget(struct xc_vol *vol, uint64_t ino, struct xc_inode **ipp);

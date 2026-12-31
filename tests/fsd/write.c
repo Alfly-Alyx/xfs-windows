@@ -720,6 +720,11 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		}
 	} else if (!strcmp(op, "move")) {
 		s = move_some(a);
+	} else if (!strcmp(op, "memory")) {		/* tests/fsd.sh compares them */
+		run_background();
+		host_printf("# memoire : %d blocs, libxfs %d hors tampons, %d en tout, %d Kio\n", pools, pools_beside_buffers(),
+			    pools_core, (int)(pool_bytes >> 10));
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "during")) {
 		s = during(a, text);
 	} else if (!strcmp(op, "kernel") || !strcmp(op, "user")) {	/* who asks from now on */

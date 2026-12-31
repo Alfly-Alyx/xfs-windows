@@ -151,6 +151,30 @@ printf 'mv un passage/a\nlink deux passage/b\nmv deux vrai/bas/c\nmv vrai/a pass
 fsd ecrire ops trace 512; mount -o loop v.img mnt
 [ $code = 0 ] && [ "$(cat mnt/vrai/d mnt/vrai/b mnt/vrai/sous/c 2>/dev/null | tr '\n' ' ')" = "un deux deux " ] && [ ! -e mnt/un ] && [ ! -e mnt/deux ] && ok "renommer et lier a travers un lien" || { ko "renommer et lier a travers un lien (code $code)"; ls -R mnt/vrai | head; grep -av '^[HF] ' win.log | head -5; }
 umount mnt
+# memory: the same during the first 35 times and the last 25 times the same work; check_clean() counts it after each dismount
+python3 - >ops <<-'E2'
+	import random
+	r = random.Random(3)
+	for t in range(60):
+	    d = f"d{t}"; print("mkdir", d)
+	    for i in range(80):
+	        print(f"write {d}/f{i} 0 {r.randrange(1, 60000)} {i} c" if i % 4 else f"write {d}/f{i} 0 4096 {i} d")
+	        if i % 7 == 0: print(f"link {d}/f{i} {d}/l{i}")
+	        if i % 5 == 0: print(f"mv {d}/f{i} {d}/m{i}")
+	        if i % 9 == 0: print(f"attr {d}/m0 {2 + i % 2 * 4}")
+	    print(f"move {d}/f1\ntruncate {d}/f2 100\nreplace {d}/f3 9000 4" if t % 9 == 0 else f"move {d}/f1\nsync {d}/f4")
+	    for i in range(80):
+	        print(f"rm {d}/{'fm'[i % 5 == 0]}{i} s")
+	        if i % 7 == 0: print(f"rm {d}/l{i} s")
+	    print(f"rm {d} s\ncommit\nmemory")
+E2
+cp sain.img v.img; DELAI=300 fsd ecrire ops trace 512
+sed -n 's/^# memoire : \([0-9]*\) blocs, libxfs \([0-9]*\) .*/\1 \2/p' win.log | awk '{ for (i = 1; i <= 2; i++) if (NR > 35) { if ($i > b[i]) b[i] = $i } else if ($i > a[i]) a[i] = $i } END { printf "%d puis %d, libxfs %d puis %d", a[1], b[1], a[2], b[2]; exit !(NR == 60 && b[1] < a[1] * 1.3 + 30 && b[2] < a[2] * 1.3) }' >mem && [ $code = 0 ] && ok "memoire stable, volume monte : $(cat mem) blocs" || { ko "memoire, volume monte : $(cat mem) (code $code)"; grep -a "ERREUR\|memoire" win.log | head; }
+# unplugged during writes: 80 times, more than the volumes that can be mounted at the same time
+python3 -c '
+for i in range(80): print(f"create a{i}\nwrite a{i} 0 5000 7 c\ncommit\nflaky 0 1\nwrite a{i} 0 9000 8 c\ncreate b{i}\nremount")' >ops
+cp sain.img v.img; fsd ecrire ops trace 512; n=$(grep -ac "^N .* c0000185" win.log)
+[ $code = 0 ] && [ "$n" -gt 5 ] && ok "80 disques retires apres un refus : memoire rendue, disque remonte" || { ko "80 disques retires (code $code)"; grep -a "ERREUR\|attendu" win.log | head; }
 # a file that changes while it is defragmented: nothing is damaged, and its content is right
 i=0
 for what in "rm d o" "truncate d 0" "truncate d 5000000" "truncate d 100" "mv d renomme" "refuse mv autre d" "link d second" "replace d 7000 9" "write d 3000000 6000000 9 c" "write d 3002368 6291456 9 d" "append d 12582912 3000000 1"; do

@@ -317,6 +317,50 @@ cache_node_allocate(
 	return node;
 }
 
+/*
+ * XFS for Windows: takes out the nodes that drop() accepts and frees, in use or not. The work on
+ * them may have stopped anywhere: the lists of the others are made again.
+ */
+void
+cache_drop(
+	struct cache *		cache,
+	int			(*drop)(struct cache_node *, void *),
+	void *			arg)
+{
+	struct cache_hash *	hash;
+	struct cache_node *	node;
+	struct cache_mru *	mru;
+	struct list_head *	pos;
+	struct list_head *	n;
+	unsigned int		i;
+
+	for (i = 0; i <= CACHE_DIRTY_PRIORITY; i++) {
+		list_head_init(&cache->c_mrus[i].cm_list);
+		cache->c_mrus[i].cm_count = 0;
+	}
+	cache->c_count = 0;
+	for (i = 0; i < cache->c_hashsize; i++) {
+		hash = &cache->c_hash[i];
+		hash->ch_count = 0;
+		for (pos = hash->ch_list.next, n = pos->next;
+		     pos != &hash->ch_list; pos = n, n = pos->next) {
+			node = list_entry(pos, struct cache_node, cn_hash);
+			list_del_init(&node->cn_hash);
+			if (drop(node, arg))
+				continue;
+			list_add(&node->cn_hash, n->prev);
+			hash->ch_count++;
+			cache->c_count++;
+			list_head_init(&node->cn_mru);
+			if (node->cn_count)
+				continue;
+			mru = &cache->c_mrus[node->cn_priority];
+			list_add(&node->cn_mru, &mru->cm_list);
+			mru->cm_count++;
+		}
+	}
+}
+
 int
 cache_overflowed(
 	struct cache *		cache)

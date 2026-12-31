@@ -1,0 +1,116 @@
+# Kernel memory of the driver in a real Windows: the same work again and again, then the count of
+# the blocks that stay for each tag, once the disk has left. NTFS does the same work for comparison.
+#   memory.ps1 -Files directory -VeraCrypt VeraCrypt_Setup_x64.msi
+param($Files, $VeraCrypt)
+. $PSScriptRoot\volume_tools.ps1
+$dir = "$env:ProgramFiles\XFS for Windows"; $uxfs = "$dir\uxfs.dll"
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class Pool {
+  [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int c, IntPtr b, int l, out int n);
+  [DllImport("user32.dll")] public static extern int GetGuiResources(IntPtr p, int f);
+  // tag: blocks, bytes ; paged and nonpaged together
+  public static Dictionary<string, long[]> Tags() {
+    int n, size = 1 << 20; IntPtr b = Marshal.AllocHGlobal(size);
+    try { int s = NtQuerySystemInformation(22, b, size, out n); if (s != 0) throw new IOException("etiquettes : " + s.ToString("x"));
+      var r = new Dictionary<string, long[]>(StringComparer.Ordinal); var t = new byte[4];
+      for (int i = Marshal.ReadInt32(b); i > 0; i--) { IntPtr p = new IntPtr(b.ToInt64() + 8 + 40L * (i - 1)); Marshal.Copy(p, t, 0, 4);
+        string k = Encoding.ASCII.GetString(t).TrimEnd('\0', ' '); long[] v; if (!r.TryGetValue(k, out v)) r[k] = v = new long[2];
+        v[0] += (uint)(Marshal.ReadInt32(p, 4) - Marshal.ReadInt32(p, 8)); v[0] += (uint)(Marshal.ReadInt32(p, 24) - Marshal.ReadInt32(p, 28));
+        v[1] += Marshal.ReadInt64(p, 16) + Marshal.ReadInt64(p, 32); }
+      return r; } finally { Marshal.FreeHGlobal(b); } } }
+public static class Job {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string n, string o, IntPtr s);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateSymbolicLinkW(string n, string o, int f);
+  static void Refused(Action a) { try { a(); } catch (Exception) { } }
+  // what programs do with files, and what is refused; everything is deleted at the end
+  public static int Files(string root, int count) {
+    int wrong = 0; string d = root + @"\travail"; Directory.CreateDirectory(d); var b = new byte[70000]; new Random(4).NextBytes(b);
+    using (var w = new FileSystemWatcher(d)) { w.IncludeSubdirectories = true; w.EnableRaisingEvents = true;
+      for (int i = 0; i < count; i++) { string s = d + @"\" + i / 100, f = s + @"\f" + i; int n = 1 + i * 997 % b.Length; if (i % 100 == 0) Directory.CreateDirectory(s);
+        using (var o = new FileStream(f, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, 4096, i % 3 == 0 ? FileOptions.Asynchronous : i % 3 == 1 ? FileOptions.WriteThrough : 0)) {
+          if (i % 3 == 0) o.WriteAsync(b, 0, n).Wait(); else o.Write(b, 0, n);
+          if (i % 5 == 0) { o.Lock(0, 100); Refused(() => { using (var p = File.OpenRead(f)) p.Read(new byte[50], 0, 50); }); o.Unlock(0, 100); }
+          if (i % 7 == 0) o.SetLength(n / 2); if (i % 11 == 0) o.Flush(true); }
+        if (i % 7 != 0) { var r = File.ReadAllBytes(f); if (r.Length != n || r[n - 1] != b[n - 1]) wrong++; }
+        if (i % 6 == 0) { CreateHardLinkW(s + @"\dur" + i, f, IntPtr.Zero); CreateSymbolicLinkW(s + @"\lien" + i, "f" + i, 0); Refused(() => File.ReadAllBytes(s + @"\lien" + i)); }
+        if (i % 4 == 0) { File.Move(f, f + "r"); File.SetAttributes(f + "r", FileAttributes.Hidden); File.SetLastWriteTime(f + "r", DateTime.Now); }
+        Refused(() => File.ReadAllBytes(s + @"\absent" + i)); Refused(() => Directory.CreateDirectory(f + @"\sous")); Refused(() => Directory.Delete(s)); Refused(() => new FileStream(f, FileMode.CreateNew).Close()); }
+      if (Directory.GetFileSystemEntries(d, "*", SearchOption.AllDirectories).Length < count) wrong++; }
+    Directory.Delete(d, true); return wrong; }
+  [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Id; public Guid Vendor; }
+  [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)] static extern int OpenVirtualDisk(ref Kind k, string path, uint access, uint flags, IntPtr p, out IntPtr h);
+  [DllImport("virtdisk.dll")] static extern int DetachVirtualDisk(IntPtr h, uint flags, uint p);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  // the disk goes away while files are written; gives the number of writes that failed
+  public static int Unplug(string root, string vhdx, int wait) {
+    var k = new Kind { Id = 3, Vendor = new Guid("EC984AEC-A0F9-47e9-901F-71415A66345B") }; IntPtr h; int r = OpenVirtualDisk(ref k, vhdx, 0x00040000, 0, IntPtr.Zero, out h); if (r != 0) return -r;
+    int failed = 0; var b = new byte[65536]; string d = root + @"\arrache"; Directory.CreateDirectory(d);
+    var t = new Thread(() => { for (int n = 0; n < 100000 && failed < 20; n++) try { using (var f = new FileStream(d + @"\" + n % 500, FileMode.Create)) { f.Write(b, 0, b.Length); if (n % 3 == 0) f.Flush(true); } } catch (Exception) { failed++; Thread.Sleep(5); } });
+    t.Start(); Thread.Sleep(wait); r = DetachVirtualDisk(h, 0, 0); CloseHandle(h); t.Join(60000); return r != 0 ? -r : failed; }
+}
+'@
+$ours = 'XFSd', 'XFSc', 'XLuk'
+function Ours($t) { $n = 0; $b = 0; foreach ($k in $ours) { if ($t.ContainsKey($k)) { $n += $t[$k][0]; $b += $t[$k][1] } }; $n, $b }
+# Windows gives some things back a little later: the smallest count of ours in a few seconds
+function Snapshot($least) { foreach ($i in 1..40) { $t = [Pool]::Tags(); $n = (Ours $t)[0]; if (!$best -or $n -lt (Ours $best)[0]) { $best = $t }; if ($null -ne $least -and $n -le $least) { break }; if ($null -eq $least -and $i -ge 12) { break }; Start-Sleep -Milliseconds 500 }; $best }
+function Seen($name) { Disk $name attach; foreach ($i in 1..30) { if (Test-Path V:\) { return }; Start-Sleep -Milliseconds 300 } }
+$grown = @{}
+# $do once per round, ending without any disk of the test; the first rounds are not counted
+function Rounds($what, $fs, $count, $do) {
+  $said = @{}; foreach ($i in 1..3) { foreach ($o in & $do) { $said["$o"]++ } }
+  $a = Snapshot $null; $n = Ours $a
+  foreach ($i in 1..$count) { foreach ($o in & $do) { $said["$o"]++ } }
+  $z = Snapshot $n[0]; $m = Ours $z
+  "  $what, $fs, $count tours : $(@($said.Keys | sort | % { "$_ x$($said[$_])" }) -join ' ; ')"
+  if ($fs -ne 'NTFS') { Check "$what, $fs : blocs du driver en plus apres $count tours (au depart $($n[0]) blocs, $([int]($n[1] / 1KB)) Kio)" ($m[0] - $n[0]) 0 }
+  $more = @{}; foreach ($k in $z.Keys) { $was = $(if ($a.ContainsKey($k)) { $a[$k][0] } else { 0 }); if ($z[$k][0] - $was -ge $count) { $more[$k] = "$k +$($z[$k][0] - $was) blocs, $([int](($z[$k][1] - $(if ($a.ContainsKey($k)) { $a[$k][1] } else { 0 })) / 1KB)) Kio" } }
+  $grown["$what|$fs"] = $more; "  etiquettes de Windows qui gagnent au moins un bloc par tour : $(@($more.Values | sort) -join ' ; ')"
+  $o = $grown["$what|NTFS"]; if ($fs -ne 'NTFS' -and $o) { "  A REGARDER, seulement avec $fs : $(@($more.Keys | ? { !$o.ContainsKey($_) } | sort | % { $more[$_] }) -join ' ; ')" } }
+
+Title 'preparation'; $t = Snapshot $null; "  au depart, sans disque XFS : $((Ours $t)[0]) blocs, $((Ours $t)[1]) octets"
+foreach ($fs in 'NTFS', 'XFS') {
+  "create vdisk file=$Files\M$fs.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
+  if ($fs -eq 'XFS') { Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' MEMOIRE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
+  [IO.File]::WriteAllBytes('V:\garde', (New-Object byte[] 3MB)); Check 'monte' (New-Object IO.DriveInfo V).DriveFormat $fs; Disk "M$fs" detach }
+
+foreach ($fs in 'NTFS', 'XFS') {
+  Title "brancher, lire, retirer : $fs"
+  Rounds 'brancher' $fs 25 { Seen "M$fs"; "lu $([IO.File]::ReadAllBytes('V:\garde').Length)"; Disk "M$fs" detach }
+  Title "travail sur les fichiers : $fs"
+  Rounds 'fichiers' $fs 12 { Seen "M$fs"; "fautes $([Job]::Files('V:', 400))"
+    if ($fs -eq 'XFS') { "defrag $((Defrag V: /O) -replace ',.*')"; "chkdsk $((Uxfs $uxfs V:) -replace '.*(ChkdskEx \d etat \d).*', '$1')" }
+    "vidage $(try { Write-VolumeCache V -EA Stop; 0 } catch { 'refuse' })"; "demontage $((fsutil volume dismount V:) -replace '\s+', ' ')"; "encore $(Test-Path V:\garde)"; Disk "M$fs" detach }
+  Title "retire pendant les ecritures, 70 fois : $fs"
+  $n = 0; Rounds 'arrachage' $fs 67 { Seen "M$fs"; $script:n++; $r = $(if (Test-Path V:\garde) { [Job]::Unplug('V:', "$Files\M$fs.vhdx", 60 + 37 * ($script:n % 9)) } else { 'pas monte' }); $(if ($r -is [int] -and $r -gt 0) { 'arrache' } else { "$r" }) }
+  Seen "M$fs"; Check "$fs, encore monte apres 70 arrachages" "$(Test-Path V:\garde) $((New-Object IO.DriveInfo V).DriveFormat)" "True $fs"
+  if ($fs -eq 'XFS') { Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *' }
+
+  Title "longtemps, sans demonter : $fs"
+  $seen = @(foreach ($i in 1..30) { $w = [Job]::Files('V:', 400); if ($w) { "ECHEC  $w fautes" }; Write-VolumeCache V; if ($i % 5 -eq 0) { Start-Sleep 2; $t = [Pool]::Tags(); $o = Ours $t; "$i : $($o[0]) blocs, $([int]($o[1] / 1KB)) Kio, NTFS $([int](($t.Keys | ? { $_ -clike 'Ntf*' } | % { $t[$_][1] } | measure -Sum).Sum / 1KB)) Kio" } }); $seen | % { "  tour $_" }
+  if ($fs -eq 'XFS') { $k = @($seen | % { [int](($_ -split ', ')[1] -replace ' Kio') }); Check 'pas plus de memoire au tour 30 qu''au tour 15, a 20 % pres' ($k[-1] -le 1.2 * $k[2] + 512) True }
+  Disk "M$fs" detach }
+
+Title 'disques abimes'
+foreach ($name in 'DOSSIER', 'RACINE', 'PETIT') { Rounds "disque $name" XFS 10 { Disk $name attach; $l = "$(Letter $name)"; "etat $(if ($l) { $u = Test-Path "${l}:\bad"; $u = Get-ChildItem "${l}:\bad" -EA 0; State $l })"; Disk $name detach } }
+
+Title 'LUKS : deverrouiller et verrouiller'
+[IO.File]::WriteAllText("$pwd\cle", 'essai')
+function Luks($a) { $p = Start-Process "$dir\xfsunlock.exe" $a -RedirectStandardInput "$pwd\cle" -RedirectStandardOutput out.txt -PassThru; $h = $p.Handle; if (!$p.WaitForExit(60000)) { $p.Kill(); 'sans fin' } else { $p.ExitCode } }
+Rounds 'LUKS' XFS 12 { Disk LUKS attach; $l = "$(Letter LUKS)"; "deverrouille $(Luks "/stdin ${l}:")"; "lu $((New-Object IO.DriveInfo $l).DriveFormat)"; "verrouille $(Luks "/stdin /lock ${l}:")"; "encore $(Luks "/stdin ${l}:")"; Disk LUKS detach }
+
+Title 'BitLocker : verrouiller et deverrouiller'
+Enable-Feature; $secret = ConvertTo-SecureString $pass -AsPlainText -Force; $bitlocker = $true
+"create vdisk file=$Files\MB.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
+Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -WarningAction SilentlyContinue | Out-Null
+foreach ($i in 1..60) { if ("$((Get-BitLockerVolume V:).VolumeStatus)" -like 'FullyEncrypted*') { break }; Start-Sleep 1 }
+Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' MEMOIRE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2
+Rounds 'BitLocker' XFS 10 { "deverrouille $(Unlock bitlocker V)"; "$((New-Object IO.DriveInfo V).DriveFormat), fautes $([Job]::Files('V:', 100))"; "verrouille $(Lock V)" }
+Disk MB detach
+
+Title 'menus du clic droit, dans ce programme'
+$me = Get-Process -Id $pid; function Mine { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); $me.Refresh(); $me.HandleCount, [Pool]::GetGuiResources($me.Handle, 0), [int]($me.PrivateMemorySize64 / 1KB) }
+Seen MXFS; foreach ($l in 'C', 'V') { foreach ($i in 1..50) { $u = Verbs $l }; $a = Mine; foreach ($i in 1..300) { $u = Verbs $l }; $z = Mine
+  "  ${l}: 300 menus [$u] : $($z[0] - $a[0]) poignees, $($z[1] - $a[1]) objets graphiques, $($z[2] - $a[2]) Kio de plus" }
+Disk MXFS detach
+$t = Snapshot $null; ''; "a la fin, sans disque XFS : $((Ours $t)[0]) blocs, $((Ours $t)[1]) octets ; echecs : $script:bad"; exit $script:bad
