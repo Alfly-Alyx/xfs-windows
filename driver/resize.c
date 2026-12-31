@@ -38,7 +38,7 @@ is_defrag_service(void)
 }
 
 enum resizer
-resizer_of(PIRP irp)
+program_of(PIRP irp)
 {
 	static const struct {
 		PCWSTR		program;
@@ -66,6 +66,28 @@ resizer_of(PIRP irp)
 	}
 	ExFreePool(name);
 	return who == RESIZER_DEFRAG && !is_defrag_service() ? RESIZER_NONE : who;
+}
+
+#define RESIZER_TIME	(120 * 10000000ULL)
+
+/*
+ * irp: for a mounted volume. The service of defragsvc also optimizes the disks every week, and must then
+ * leave XFS alone: it only counts while Disk Management or diskpart are at work, that is, soon after a
+ * request of vds.exe.
+ */
+enum resizer
+resizer_of(PIRP irp)
+{
+	struct vcb	*vcb = SP(irp)->DeviceObject->DeviceExtension;
+	enum resizer	who = program_of(irp);
+	ULONGLONG	now = KeQueryInterruptTime();
+
+	if (who == RESIZER_NONE ||
+	    (who == RESIZER_DEFRAG && !vcb->shrinking &&
+	     (!vcb->resizer_seen || now - vcb->resizer_seen > RESIZER_TIME)))
+		return RESIZER_NONE;
+	vcb->resizer_seen = now;
+	return who;
 }
 
 /* --- Steps, in core_run --- */

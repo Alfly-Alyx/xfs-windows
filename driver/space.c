@@ -583,7 +583,7 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	/* Windows only gives this access to the volume to administrators */
 	if (!file->ReadAccess && !file->WriteAccess)
 		return STATUS_ACCESS_DENIED;
-	if (code == FSCTL_MOVE_FILE && resizer_of(irp) != RESIZER_NONE)
+	if (code == FSCTL_MOVE_FILE && program_of(irp) != RESIZER_NONE)
 		return STATUS_NOT_SUPPORTED;		/* see get_bitmap() */
 	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;

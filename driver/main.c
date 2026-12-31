@@ -42,7 +42,7 @@ disk_command(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 
 	/* what is free, for this service, is not free: see get_bitmap() */
 	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
-	    resizer_of(irp) != RESIZER_NONE)
+	    program_of(irp) != RESIZER_NONE)
 		return STATUS_NOT_SUPPORTED;
 	if (vcb->crypt)
 		switch (sp->Parameters.DeviceIoControl.IoControlCode) {

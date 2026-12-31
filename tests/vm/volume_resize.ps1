@@ -227,7 +227,7 @@ if ($Part -eq 'outils') {
   $o = @($job | Wait-Job | Receive-Job); $last = @{}; foreach ($x in $o) { $f, $s = $x -split ' '; $last[$f] = $s }; "  $($o.Count) ecritures"
   function Bad { @($last.Keys | ? { if ($last[$_]) { !(Test-Path $_) -or (Sha $_) -ne $last[$_] } else { Test-Path $_ } }).Count }
   Check 'fichiers ecrits pendant, faux' (Bad) 0; Check 'fichiers' (Files $l) $good; $l2 = Again E1; if ($l2 -ne $l) { "  lettre $l2" } else { Check 'faux apres rebranchement' (Bad) 0 }; Check 'fichiers' (Files $l2) $good; Check 'verification' (Check-Volume $l2) $sound; Drop E1
-  Title 'optimisation demandee a Windows'; $l = New-Copy O1; [Probe]::Log() | Out-Null
+  Title 'optimisation demandee a Windows'; $l = New-Copy O1; Start-Sleep 130; [Probe]::Log() | Out-Null
   foreach ($a in '/L', '/O', '/D', '/X', '/A') { $o = defrag.exe "${l}:" $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 4) -join ' | ')"; Check '  fichiers' (Files $l) $good }
   "  Optimize-Volume : $(try { Optimize-Volume -DriveLetter $l -ReTrim -EA Stop; 'accepte' } catch { "$_" })"; Trace $true; $l = Again O1; Check 'fichiers' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound; Drop O1
   Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $begin } -EA 0 | ? { $_.ProviderName -match 'efrag|Virtual Disk|xfs' } | select -First 12 | % { "  journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
