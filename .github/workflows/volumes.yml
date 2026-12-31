@@ -49,7 +49,7 @@ jobs:
           sudo apt-get update >/dev/null; sudo apt-get install -y qemu-utils xfsprogs >/dev/null; bad=0; sudo mkdir /mnt/x
           for f in files/relire/*.vhdx; do qemu-img convert -O raw "$f" d.raw; L=$(sudo losetup -fP --show d.raw)
             for p in "$L"p*; do [ "$(sudo blkid -o value -s TYPE "$p")" = xfs ] || continue
-              sudo mount "$p" /mnt/x; (cd /mnt/x; sha256sum -c sums.txt 2>&1 | grep -c ': OK$'); wrong=$(cd /mnt/x; sha256sum -c sums.txt 2>/dev/null | grep -vc ': OK$'); df -m /mnt/x; sudo umount /mnt/x
+              sudo mount "$p" /mnt/x; (cd /mnt/x; sha256sum -c sums.txt 2>&1 | grep -c ': OK$'); wrong=$(cd /mnt/x; sha256sum -c sums.txt 2>/dev/null | grep -vc ': OK$' || true); df -m /mnt/x; sudo umount /mnt/x
               sudo xfs_repair -n "$p" >r 2>&1 && [ "$wrong" = 0 ] && echo "OK     $f" || { echo "ECHEC  $f"; tail -20 r; bad=1; }; done; sudo losetup -d "$L"; done; exit $bad
   coupure:
     if: false

@@ -131,9 +131,9 @@ Dans VolFormat, choisir XFS.
 ## Changer la taille d'un volume
 
 Les volumes XFS s'agrandissent et se réduisent avec les outils de Windows, pendant qu'ils sont utilisés : Gestion des
-disques (Étendre le volume, Réduire le volume), `diskpart` (`extend`, `shrink`), `Resize-Partition`. Pour réduire, le
-driver déplace d'abord les fichiers qui se trouvent dans la partie à retirer, puis change la taille en une seule écriture.
-Après une coupure de courant, le volume a l'ancienne taille ou la nouvelle, et l'opération peut être refaite.
+disques (Étendre le volume, Réduire le volume) et `diskpart` (`extend`, `shrink`). Pour réduire, le driver déplace
+d'abord les fichiers qui se trouvent dans la partie à retirer, puis change la taille en une seule écriture. Après une
+coupure de courant, le volume a l'ancienne taille ou la nouvelle, et l'opération peut être refaite.
 
 Limites :
 
@@ -145,6 +145,7 @@ Limites :
   par exemple certains programmes de sauvegarde, peut les prendre pour de nouveaux fichiers.
 - BitLocker : la taille ne peut pas changer tant que BitLocker est activé. Le driver refuse avant toute
   écriture. Désactiver BitLocker, changer la taille, puis l'activer à nouveau.
+- PowerShell : `Resize-Partition` répond « Not Supported » et ne change rien. Utiliser la Gestion des disques ou `diskpart`.
 - Les volumes LUKS sont en lecture seule : leur taille ne change pas.
 - Après une coupure de courant pendant l'opération, laisser Windows monter le disque avant de le vérifier sous Linux : le
   driver met alors à jour les copies de secours du superbloc. Linux monte le disque sans elles, mais `xfs_repair` les signale.
