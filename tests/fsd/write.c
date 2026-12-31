@@ -186,6 +186,8 @@ static NTSTATUS delete_file(const char *path, char mode)
 		s = set(&o, FileDispositionInformation, &d, sizeof(d), NULL, FALSE);
 	if (o.file.FsContext)
 		close(&o);
+	if (mode == 'o')			/* the caller has it open too */
+		return s;
 	if (mode == 'h') {
 		check(open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT) ==
 		      STATUS_DELETE_PENDING, "fichier en cours de suppression");
@@ -540,6 +542,58 @@ static NTSTATUS mask(int what)
 	return s;
 }
 
+static NTSTATUS one(const char *op, const char *a, const char *b, const char *text);
+
+/*
+ * "during file operation...": the file is moved in eight steps by a defragmenter that does not
+ * look again, and the operation comes after the third one. The volume must not look damaged.
+ */
+static NTSTATUS during(const char *path, const char *text)
+{
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
+	static char	op[20], a[5000], b[5000];
+	MOVE_FILE_DATA	m;
+	struct open	vol, o;
+	LONGLONG	size = size_of(path), i, free = 0;
+	ULONG		dirty = 1, got, bs, step, done = 0;
+	NTSTATUS	s, moved;
+
+	*a = *b = 0;
+	sscanf(text, "%*s %*s %19s %4999s %4999s", op, a, b);
+	text = strstr(strstr(text, path) + strlen(path), op);
+	s = open_volume(&vol);
+	if (!NT_SUCCESS(s))
+		return s;
+	s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+	check(NT_SUCCESS(s), "fichier a defragmenter");
+	flush(&o);
+	bs = 4096;
+	step = (ULONG)(size / bs / 8);
+	check(step, "fichier assez grand");
+	map.in.StartingLcn.QuadPart = 0;
+	check(NT_SUCCESS(fsctl(&vol, FSCTL_GET_VOLUME_BITMAP, &map, sizeof(map), NULL)), "carte du volume");
+	for (i = 0; i < map.b.BitmapSize.QuadPart && free < step * 8; i++)
+		free = map.b.Buffer[i / 8] >> (i & 7) & 1 ? 0 : free + 1;
+	check(free == step * 8, "place libre");
+	m.FileHandle = &o.file;
+	m.ClusterCount = step;
+	for (ULONG n = 0; n < 8; n++) {
+		if (n == 3)
+			s = one(op, a, b, text);
+		m.StartingVcn.QuadPart = (LONGLONG)n * step;
+		m.StartingLcn.QuadPart = i - free + (LONGLONG)n * step;
+		moved = fsctl(&vol, FSCTL_MOVE_FILE, &m, sizeof(m), NULL);
+		check(n >= 3 || NT_SUCCESS(moved), "partie deplacee");
+		check(moved != STATUS_DISK_CORRUPT_ERROR && moved != STATUS_FILE_CORRUPT_ERROR, "deplacement : disque abime");
+		done += NT_SUCCESS(moved);
+	}
+	host_printf("# %s pendant la defragmentation : %lu parties sur 8, la derniere %08lx\n", op, done, moved);
+	close(&o);
+	check(NT_SUCCESS(fsctl(&vol, FSCTL_IS_VOLUME_DIRTY, &dirty, sizeof(dirty), &got)) && !dirty, "volume signale abime a tort");
+	close(&vol);
+	return s;
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -666,6 +720,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		}
 	} else if (!strcmp(op, "move")) {
 		s = move_some(a);
+	} else if (!strcmp(op, "during")) {
+		s = during(a, text);
 	} else if (!strcmp(op, "kernel") || !strcmp(op, "user")) {	/* who asks from now on */
 		requestor = *op == 'k' ? KernelMode : UserMode;
 		s = STATUS_SUCCESS;
