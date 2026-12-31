@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0
 # A LUKS volume when Windows hibernates and sleeps, in a disposable Windows Server 2022: it must be
 # locked, and its key must not stay in the memory of the machine. As root, with KVM.
-# COUPE=taille: the power goes off while the size of XFS changes (study).
+# COUPE=taille: the power goes off, or a USB disk is unplugged, while the size of XFS changes.
 # COUPE=1: instead, the power goes off while BitLocker is being turned on for XFS disks.
 set -ux
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
@@ -13,6 +13,7 @@ apt-get update >/dev/null
 apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
+[ "${COUPE:-}" != taille ] || git apply tests/vm/probe.patch || exit 1
 make -j"$(nproc)" TRACE=1 driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ "${COUPE:-}" != taille ] || { what=taille; make build/uxfs_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
 
@@ -27,13 +28,17 @@ truncate -s 338M "$W/luks.raw"; echo '2048,688128,7' | sfdisk -q "$W/luks.raw"; 
 sum=$(sha256sum <"$W/luks.raw"); disks=()
 [ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 700 50 400 700 50 400 1500 >"$W/t/coupes.txt"
 if [ -n "${COUPE:-}" ]; then
-	for i in {1..8}; do		# eight XFS disks with the same files, one for each cut
+	many=8; [ "$COUPE" != taille ] || many=17
+	for ((i = 1; i <= many; i++)); do	# XFS disks with the same files, one for each cut
 		truncate -s 0 "$W/f"; truncate -s 336M "$W/f"; mkfs.xfs -q -L COUPE$i "$W/f"; mount "$W/f" "$W/mnt"
 		if [ $i = 1 ]; then mkdir "$W/src"; for n in {1..200}; do head -c $((RANDOM * (n % 9 + 1))) /dev/urandom >"$W/src/f$n"; done; head -c 60M /dev/urandom >"$W/src/grand"; fi
 		cp "$W"/src/* "$W/mnt"; umount "$W/mnt"
 		size=336; [ "$COUPE" != taille ] || size=636	# room to grow in the partition
 		truncate -s $((size + 2))M "$W/c$i.raw"; echo "2048,$((size * 2048)),7" | sfdisk -q "$W/c$i.raw"; dd if="$W/f" of="$W/c$i.raw" bs=1M seek=1 conv=notrunc status=none
-		disks+=(-drive "if=none,id=c$i,format=raw,file=$W/c$i.raw,cache=unsafe" -device "ide-hd,bus=ahci$((i / 5)).$((i % 4)),drive=c$i,serial=COUPE$i")
+		if [ $i -gt 12 ]; then		# USB: plugged and unplugged by the monitor
+			disks+=(-blockdev "driver=raw,node-name=c$i,file.driver=file,file.filename=$W/c$i.raw"); continue
+		fi
+		disks+=(-drive "if=none,id=c$i,format=raw,file=$W/c$i.raw,cache=unsafe" -device "ide-hd,bus=ahci$(((i - 1) / 6)).$(((i - 1) % 6)),drive=c$i,serial=COUPE$i")
 	done
 	(cd "$W/src"; sha256sum *) >"$W/t/coupe.sum"; rm -r "$W/src"
 fi
@@ -71,7 +76,7 @@ start()		# the same machine each time: Windows goes on from its hibernation file
 		-global PIIX4_PM.disable_s3=0 -global PIIX4_PM.disable_s4=0 \
 		-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 		-drive if=none,id=d0,format=raw,file="$W/luks.raw",cache=unsafe -device ide-hd,bus=ahci.0,drive=d0,serial=CHIFFRE \
-		-device ich9-ahci,id=ahci0 -device ich9-ahci,id=ahci1 "${disks[@]}" \
+		-device ich9-ahci,id=ahci0 -device ich9-ahci,id=ahci1 -device qemu-xhci,id=xhci "${disks[@]}" \
 		-nic "$nic" -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
 		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$started.log" &
 	Q=$!
@@ -79,7 +84,7 @@ start()		# the same machine each time: Windows goes on from its hibernation file
 started=0 nic=none; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
-seen=0 slept=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
+seen=0 slept=0 plugs=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
 while [ $((SECONDS - begin)) -lt 2700 ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	if [ $((SECONDS - last)) -ge 420 ]; then
@@ -91,14 +96,18 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 	sleep 0.2
 	if [ "$(grep -c 'HOTE couper' "$out/serie.log")" -gt $slept ]; then
 		slept=$((slept + 1)); kill -9 $Q; wait $Q 2>/dev/null
-		[ "$COUPE" != taille ] || cp --sparse=always "$W/c$slept.raw" "$W/c$slept.cut"
-		echo "==== coupure $slept ; sur le disque : $(dd if="$W/c$slept.raw" bs=1 skip=1048576 count=11 status=none | tr -c '[:print:]' .)"; start; last=$SECONDS; continue
+		[ "$COUPE" != taille ] || cp --sparse=always "$W/c$((slept + 2)).raw" "$W/c$((slept + 2)).cut"
+		echo "==== coupure $slept ; sur le disque : $(dd if="$W/c$((slept + $([ "$COUPE" = taille ] && echo 2 || echo 0))).raw" bs=1 skip=1048576 count=11 status=none | tr -c '[:print:]' .)"; start; last=$SECONDS; continue
 	fi
 	if ! kill -0 $Q 2>/dev/null; then
 		grep -q " FIN" "$out/serie.log" && break
 		[ -z "${nmi:-}" ] || nic=user
 		hibernated=$((hibernated + 1)); [ $hibernated -le 5 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
 		echo "==== machine eteinte ; remise en marche dans 20 s"; sleep 20; start; last=$SECONDS; continue
+	fi
+	if [ "$(grep -c 'HOTE usb' "$out/serie.log")" -gt $plugs ]; then
+		plugs=$((plugs + 1)); set -- $(grep 'HOTE usb' "$out/serie.log" | sed -n "${plugs}p" | tr -d '\r' | sed 's/.*HOTE usb //')
+		if [ "$1" = arracher ]; then mon "device_del u$2"; else mon "device_add usb-storage,id=u$2,bus=xhci.0,drive=c$2,serial=COUPE$2-"; fi | tail -n +2 | grep . | sed 's/^/==== qemu : /'
 	fi
 	n=$(grep -c 'HOTE memoire' "$out/serie.log") what=
 	if [ "$n" -gt $seen ]; then
@@ -144,7 +153,7 @@ echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }
 if [ "${COUPE:-}" = taille ]; then
 	# the disk as the power cut left it, given to Linux alone; then what Windows made of it
-	for i in {1..8}; do for f in cut raw; do
+	for i in {1..17}; do for f in cut raw; do
 		[ -f "$W/c$i.$f" ] || continue
 		dev=$(losetup -f --show -o 1M "$W/c$i.$f"); before=$(xfs_db -r -c 'sb 0' -c 'p dblocks agcount' "$dev" 2>/dev/null | tr '\n' ' '); log=$(xfs_logprint -t "$dev" 2>&1 | grep -c 'state: <DIRTY>')
 		if mount "$dev" "$W/mnt"; then

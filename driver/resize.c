@@ -283,8 +283,8 @@ new_size(struct vcb *vcb, ULONGLONG size)
 
 /*
  * The places that BitLocker keeps for itself, copies of its keys included: never moved, so never cut.
- * Refused until tests/vm shows that the volume always unlocks afterwards; its build says otherwise
- * (make BITLOCKER_RESIZE=1). vcb->lock exclusive.
+ * Refused until the tests show that the volume always unlocks afterwards, and that nothing is left in
+ * clear; their build says otherwise (tests/vm/probe.patch). vcb->lock exclusive.
  */
 static NTSTATUS
 bitlocker_allows(struct vcb *vcb, ULONGLONG size)

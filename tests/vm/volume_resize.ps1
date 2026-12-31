@@ -1,6 +1,6 @@
-# Study: what Windows accepts to resize with an XFS volume, without the driver, with it, and with
-# a driver that says yes without doing anything. Only for a disposable machine in test mode.
-#   volume_resize.ps1 -Files directory -Part sans|driver|prototype|chiffre -VeraCrypt msi
+# The size of an XFS volume changed by the tools of Windows, by VeraCrypt, and under BitLocker, on a
+# disposable machine in test mode, with the driver of tests/vm/probe.patch.
+#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt -VeraCrypt msi
 param($Files, $Part, $VeraCrypt)
 $source = Get-Content -Raw $PSScriptRoot\volume_tools.ps1
 . ([scriptblock]::Create($source.Substring(0, $source.IndexOf('$p = Start-Process msiexec'))))
@@ -22,7 +22,18 @@ public static class Probe {
   public static string Shrink(string v, long bytes) { int n; var i = new byte[24]; BitConverter.GetBytes(1).CopyTo(i, 0); BitConverter.GetBytes(bytes / 512).CopyTo(i, 16);
     var r = Call(v, 0xC0000000, 0x901B0, i, null, out n); if (r != "0") return "preparation " + r;
     i = new byte[24]; i[0] = 2; return Call(v, 0xC0000000, 0x901B0, i, null, out n); }
-  public static long Least(string v) { int n; var o = new byte[8]; return Call(v, 0x80000000, 0x93DC8, null, o, out n) == "0" ? BitConverter.ToInt64(o, 0) : -1; }
+  // hides XFS from BitLocker as xfsbitlocker.exe does, for as long as the handle is open
+  static SafeFileHandle hidden;
+  public static string Hide(string v) { int n; hidden = CreateFileW(v, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (hidden.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
+    return DeviceIoControl(hidden, 0x9FD70, BitConverter.GetBytes(1), 4, new byte[4], 4, out n, IntPtr.Zero) ? "0" : "" + Marshal.GetLastWin32Error(); }
+  public static void Show() { hidden.Close(); }
+  // pages of 4 KiB of the disk that contain a text in clear
+  public static string Clear(string disk, long from, long to, string text) { long pages = 0, first = -1; int n; var want = Encoding.ASCII.GetBytes(text); var b = new byte[1 << 20];
+    using (var h = CreateFileW(disk, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) using (var f = new FileStream(h, FileAccess.Read, 1)) { f.Position = from;
+      for (; from < to; from += n) { n = f.Read(b, 0, (int)Math.Min(b.Length, to - from)); if (n <= 0) break; for (int i = 0; i + 4096 <= n; i += 4096) { int j = 0; while (j < want.Length && b[i + j] == want[j]) j++; if (j == want.Length) { pages++; if (first < 0) first = from + i; } } } }
+    return pages + " pages en clair" + (first < 0 ? "" : ", la premiere a " + first); }
+  // a file whose pages all start with this text
+  public static void Mark(string file, long bytes, string text) { var p = new byte[1 << 20]; var t = Encoding.ASCII.GetBytes(text); for (int i = 0; i < p.Length; i += 4096) t.CopyTo(p, i); using (var f = File.Create(file)) { for (long d = 0; d < bytes; d += p.Length) f.Write(p, 0, p.Length); f.Flush(true); } }
   [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Id; public Guid Vendor; }
   [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)] static extern int OpenVirtualDisk(ref Kind k, string path, uint access, uint flags, IntPtr p, out IntPtr h);
   [DllImport("virtdisk.dll")] static extern int DetachVirtualDisk(IntPtr h, uint flags, uint p);
@@ -173,157 +184,91 @@ function Picture($name) { $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b 
   try { $g.CopyFromScreen(0, 0, 0, 0, $b.Size) } catch { "  image impossible : $_"; return }; $m = New-Object IO.MemoryStream; $b.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
   $t = [Convert]::ToBase64String($m.ToArray()); for ($i = 0; $i -lt $t.Length; $i += 4000) { "IMAGE $name $($t.Substring($i, [Math]::Min(4000, $t.Length - $i)))" } }
 
-$actions = [ordered]@{
-  'diskpart shrink' = { param($l) Ask-Diskpart $l 'shrink desired=150' }
-  'diskpart extend' = { param($l) Ask-Diskpart $l 'extend size=200' }
-  'Resize-Partition 350 Mio' = { param($l) try { Resize-Partition -DriveLetter $l -Size 350MB -EA Stop; 'accepte' } catch { "refuse : $_" } }
-  'Resize-Partition 700 Mio' = { param($l) try { Resize-Partition -DriveLetter $l -Size 700MB -EA Stop; 'accepte' } catch { "refuse : $_" } } }
 function Ask($l) {
   "  diskpart filesystems : $(Ask-Diskpart $l 'filesystems')"
   "  diskpart shrink querymax : $(Ask-Diskpart $l 'shrink querymax')"
   "  Get-PartitionSupportedSize : $(try { $s = Get-PartitionSupportedSize -DriveLetter $l -EA Stop; "$($s.SizeMin / 1MB) a $($s.SizeMax / 1MB) Mio" } catch { "$_" })" }
 function Install { . $PSScriptRoot\guest\install.ps1; Check 'installation, commandes du README' (Steps "$Files\XFS for Windows" 0) 0; Check 'driver' (Get-Service xfsfsd).Status Running }
 
-if ($Part -eq 'sans') {
-  Title 'sans driver'
-  $l = New-Copy MENU; "  lettre $l, $(Size MENU), systeme $(Fs $l)"; Ask $l; if ($l) { Menu "(${l}:)" }; Drop MENU
-  $n = 0; foreach ($a in $actions.Keys) { $n++; $l = New-Copy "SANS$n"; "  $a : $(& $actions[$a] $l)"; "    partition $(Size "SANS$n")"; Drop "SANS$n" }
-  Title 'les memes disques, driver installe ensuite'; Install
-  foreach ($i in 1..4) { $k = "SANS$i"; Disk $k attach; Start-Sleep 3; $l = Letter $k; "  $(@($actions.Keys)[$i - 1]) : $(Size $k), $(Fs $l), $(Files $l), $(State $l)"; "    $(Check-Volume $l)"
-    # does the content come back when the partition gets its size back?
-    if ($i -in 1, 3) { "    rendu a la partition : $([Probe]::Grow((Number $k), (Get-Partition -DriveLetter $l).PartitionNumber, 500MB - (Get-Partition -DriveLetter $l).Size))"; Drop $k; Disk $k attach; Start-Sleep 3; $l = Letter $k; "    puis $(Size $k), $(Fs $l), $(Files $l), $(State $l)"; "    $(Check-Volume $l)" }
-    Drop $k }
-}
-if ($Part -eq 'driver') {
-  Install; Title 'NTFS, pour comparer'
-  foreach ($k in 'extend', 'shrink') { New-Ntfs "NTFS$k" N; if ($k -eq 'extend') { Ask N; Menu '(N:)' }; "  $k : $(Ask-Diskpart N $(if ($k -eq 'extend') { 'extend size=200' } else { 'shrink desired=150' })), $(Size "NTFS$k")"; Drop "NTFS$k" }
-  foreach ($mode in 0, 1, 7, 9, 16, 22) {
-    Title "driver, mode $mode (1 : dit oui sans rien faire ; 2 : nom NTFS ; 4 : chiffres de NTFS ; 8 : nom ReFS ; 16 : change vraiment la taille)"
-    "  mode : $([Probe]::Mode($mode))"; $l = New-Copy "M$mode"; "  $(Fs $l), $(Files $l)"; [Probe]::Log() | Out-Null
-    Ask $l; '  demandes de diskpart et de PowerShell :'; Trace
-    if ($mode -in 0, 16, 22) { Menu "(${l}:)"; '  demandes de la fenetre :'; Trace }
-    Drop "M$mode"; $n = 0
-    foreach ($a in $actions.Keys) { $n++; $k = "M$mode-$n"; $l = New-Copy $k; [Probe]::Log() | Out-Null; "  $a : $(& $actions[$a] $l)"; Start-Sleep 1; Trace
-      "    partition $(Size $k), volume $([Probe]::Length("\\.\${l}:")), XFS $((New-Object IO.DriveInfo $l).TotalSize / 1MB) Mio, encore monte : $(Files $l)"
-      Drop $k; Disk $k attach; Start-Sleep 3; $l = Letter $k; "    rebranche : $(Size $k), $(Fs $l), XFS $((New-Object IO.DriveInfo $l).TotalSize / 1MB) Mio, $(Files $l), $(State $l)"; "    $(Check-Volume $l)"; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 } }
-}
+
 function Total($l) { "XFS $([Math]::Round((New-Object IO.DriveInfo $l).TotalSize / 1MB, 1)) Mio, libre $([Math]::Round((New-Object IO.DriveInfo $l).TotalFreeSpace / 1MB, 1))" }
 function Part-Of($l) { Get-Partition -DriveLetter $l }
 function Again($k) { Drop $k; Disk $k attach | Out-Host; Start-Sleep 3; Letter $k }
-if ($Part -eq 'prototype') {
-  Install; "  mode : $([Probe]::Mode(16))"
-  Title 'agrandir : volume monte, un fichier ouvert'
-  $l = New-Copy P1; $v = "\\.\${l}:"; $f = [IO.File]::Create("${l}:\ouvert"); $b = New-Object byte[] 1MB; (New-Object Random 1).NextBytes($b); $f.Write($b, 0, $b.Length)
-  "  avant : $(Size P1), $(Total $l)"; "  partition +300 Mio : $([Probe]::Grow((Number P1), (Part-Of $l).PartitionNumber, 300MB))"; $n = (Part-Of $l).Size; "  volume $([Probe]::Length($v))"
-  Check 'agrandir XFS' ([Probe]::Extend($v, $n)) 0; "  apres : $(Size P1), $(Total $l)"; $f.Write($b, 0, $b.Length); $f.Flush($true); $f.Close()
-  Check 'fichiers' (Files $l) '128 bons sur 128'; Check 'fichier ouvert' (Get-Item "${l}:\ouvert").Length 2097152
-  $g = New-Object Random 2; $sums = foreach ($i in 0..149) { $g.NextBytes($b); [IO.File]::WriteAllBytes("${l}:\plus$i", $b + $b); (Get-FileHash "${l}:\plus$i").Hash }
-  $l = Again P1; "  rebranche : $(Size P1), $(Total $l)"; Check 'fichiers' (Files $l) '128 bons sur 128'
-  Check 'fichiers ecrits dans la nouvelle place' @(0..149 | ? { (Get-FileHash "${l}:\plus$_" -EA 0).Hash -ne $sums[$_] }).Count 0; Check 'etat' (State $l) sain; Check 'verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop P1
-  Title 'agrandir un volume plein'
-  $l = New-Copy P2; $v = "\\.\${l}:"; $n = 0; try { while ($true) { [IO.File]::WriteAllBytes("${l}:\p$n", $b); $n++ } } catch { "  plein apres $n fichiers : $($_.Exception.InnerException.Message)" }; Remove-Item "${l}:\p$n" -EA 0; try { [IO.File]::WriteAllBytes("${l}:\reste", (New-Object byte[] ((New-Object IO.DriveInfo $l).TotalFreeSpace - 65536))) } catch { "  $_" }
-  "  avant : $(Total $l), partition : $([Probe]::Grow((Number P2), (Part-Of $l).PartitionNumber, 300MB))"; Check 'agrandir XFS' ([Probe]::Extend($v, (Part-Of $l).Size)) 0; "  apres : $(Total $l)"
-  try { [IO.File]::WriteAllBytes("${l}:\encore", $b); 'OK     ecriture ensuite' } catch { "ECHEC  $_" }; Check 'fichiers' (Files $l) '128 bons sur 128'
-  $l = Again P2; Check 'fichiers' (Files $l) '128 bons sur 128'; $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)); Check 'fichiers du remplissage faux' @(0..($n - 1) | ? { (Sha "${l}:\p$_") -ne $h }).Count 0; Check 'verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop P2
-  Title 'agrandir par etapes pendant des ecritures'
-  $l = New-Copy P3; $v = "\\.\${l}:"; $a = (Part-Of $l).Size; "  partition : $([Probe]::Grow((Number P3), (Part-Of $l).PartitionNumber, 400MB))"
-  "  $([Probe]::Busy("${l}:\occupe", $v, $a, (Part-Of $l).Size, 10))"; "  $(Total $l)"; Check 'fichiers' (Files $l) '128 bons sur 128'; $l = Again P3; Check 'fichiers' (Files $l) '128 bons sur 128'; Check 'verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop P3
-  Title 'reduire'
-  $l = New-Copy P4; $v = "\\.\${l}:"; $least = [Probe]::Least($v); "  avant : $(Total $l), plus petite taille possible : $($least / 1MB) Mio"
-  "  demander 300 Mio : $([Probe]::Shrink($v, 300MB))"; Check 'refuse, fichiers' (Files $l) '128 bons sur 128'; "  $(Total $l)"
-  $to = $least + 8MB; Check "reduire a $($to / 1MB) Mio" ([Probe]::Shrink($v, $to)) 0; "  $(Total $l)"; $p = Part-Of $l
-  "  puis la partition : $([Probe]::Grow((Number P4), $p.PartitionNumber, $to - $p.Size)), $(Size P4)"; Check 'fichiers' (Files $l) '128 bons sur 128'
-  $l = Again P4; "  rebranche : $(Size P4), $(Total $l)"; Check 'fichiers' (Files $l) '128 bons sur 128'; Check 'etat' (State $l) sain; Check 'verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop P4
-  foreach ($shrink in $false, $true) {
-    Title "disque retire pendant l'operation, $(if ($shrink) { 'reduire' } else { 'agrandir' })"
-    foreach ($wait in 0, 300, 1000, 2000, 3500, 5000, 8000, 12000, 20000, 40000) { $k = "C$wait$shrink"; $l = New-Copy $k; $v = "\\.\${l}:"
-      if ($shrink) { $to = [Probe]::Least($v) + 8MB } else { [Probe]::Grow((Number $k), (Part-Of $l).PartitionNumber, 300MB) | Out-Null; $to = (Part-Of $l).Size }
-      $r = [Probe]::Cut($v, $to, $shrink, "$Files\$k.vhdx", $wait); Start-Sleep 1; Disk $k attach; Start-Sleep 3; $l = Letter $k
-      "  $wait us : $r ; rebranche : $(Total $l)"; Check '  fichiers' (Files $l) '128 bons sur 128'; Check '  etat' (State $l) sain; Check '  verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 } }
+$good = '128 bons sur 128'; $sound = '*ChkdskEx 1 etat 0 *'
+# after an operation: the files, then again once the disk was connected again
+function After($k, $l, $from, $to) { Start-Sleep 1; Trace; $size = (Part-Of $l).Size / 1MB; "  apres : $(Size $k), $(Total $l)"; Check 'taille' ($size -ge $from -and $size -le $to) True
+  Check 'XFS suit la partition' ([Math]::Abs((New-Object IO.DriveInfo $l).TotalSize / 1MB - $size) -lt 80) True; Check 'fichiers' (Files $l) $good; try { [IO.File]::WriteAllBytes("${l}:\apres", (New-Object byte[] 5MB)) } catch { Check 'ecriture' "$_" non }
+  $l = Again $k; "  rebranche : $(Size $k), $(Total $l)"; Check 'fichiers' (Files $l) $good; Check 'etat' (State $l) sain; Check 'verification' (Check-Volume $l) $sound }
+function Resize($l, $size) { try { Resize-Partition -DriveLetter $l -Size $size -EA Stop; 'accepte' } catch { "refuse : $_" } }
+function Least($l) { try { (Get-PartitionSupportedSize -DriveLetter $l -EA Stop).SizeMin } catch { "$_" } }
+
+if ($Part -eq 'outils') {
+  $script:pictures = 0; Install; [Probe]::Log() | Out-Null
+  $l = New-Copy A0; "  lettre $l, nom pour les programmes : $((New-Object IO.DriveInfo $l).DriveFormat)"; Ask $l; Trace; Drop A0
+  $tests = [ordered]@{
+    'diskpart extend' = @({ param($l) Ask-Diskpart $l 'extend size=200' }, 699, 701)
+    'diskpart shrink' = @({ param($l) Ask-Diskpart $l 'shrink desired=150' }, 349, 351)
+    'Resize-Partition agrandir' = @({ param($l) Resize $l 700MB }, 699, 701)
+    'Resize-Partition au plus petit' = @({ param($l) $m = Least $l; "$($m / 1MB) Mio, $(Resize $l $m)" }, 250, 499)
+    'agrandir puis reduire' = @({ param($l) "$(Ask-Diskpart $l 'extend') ; $(Resize $l 400MB)" }, 399, 401)
+    'fenetre, agrandir' = @({ param($l) Menu "(${l}:)" Extend }, 501, 1000)
+    'fenetre, reduire' = @({ param($l) Menu "(${l}:)" Shrink }, 250, 499) }
+  $keep = New-Item -ItemType Directory -Force "$Files\relire"
+  foreach ($t in $tests.Keys) { Title $t; $n++; $k = "T$n"; $l = New-Copy $k; [Probe]::Log() | Out-Null; & $tests[$t][0] $l | % { "  $_" }; After $k $l $tests[$t][1] $tests[$t][2]; Drop $k
+    if ($n -in 2, 4) { Move-Item "$Files\$k.vhdx" $keep } else { Remove-Item "$Files\$k.vhdx" -EA 0 } }
+  Title 'refus : plus petit que les donnees'; $l = New-Copy N1; "  diskpart : $(Ask-Diskpart $l 'shrink desired=400 minimum=400')"; "  PowerShell : $(Resize $l 100MB)"; "  le driver seul : $([Probe]::Shrink("\\.\${l}:", 100MB))"
+  Check 'taille inchangee' (Size N1) '500 Mio'; Check 'fichiers' (Files $l) $good; Drop N1
+  Title 'reduire et agrandir pendant des ecritures'; $l = New-Copy E1
+  $job = Start-Job { param($d) mkdir $d | Out-Null; $i = 0; $r = New-Object Random 5; $end = (Get-Date).AddSeconds(60); while ((Get-Date) -lt $end) { $b = New-Object byte[] ($r.Next(1, 300000)); $r.NextBytes($b); $f = "$d\$($i % 150)"; [IO.File]::WriteAllBytes($f, $b); $s = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)); if ($i % 3 -eq 0) { Remove-Item $f; $s = '' }; "$f $s"; $i++ } } -ArgumentList "${l}:\occupe"
+  Start-Sleep 5; foreach ($s in 380MB, 900MB, 350MB, 600MB, 360MB) { "  $($s / 1MB) Mio : $(Resize $l $s), $(Total $l)" }
+  $o = @($job | Wait-Job | Receive-Job); $last = @{}; foreach ($x in $o) { $f, $s = $x -split ' '; $last[$f] = $s }; "  $($o.Count) ecritures"
+  function Bad { @($last.Keys | ? { if ($last[$_]) { !(Test-Path $_) -or (Sha $_) -ne $last[$_] } else { Test-Path $_ } }).Count }
+  Check 'fichiers ecrits pendant, faux' (Bad) 0; Check 'fichiers' (Files $l) $good; $l2 = Again E1; if ($l2 -ne $l) { "  lettre $l2" } else { Check 'faux apres rebranchement' (Bad) 0 }; Check 'fichiers' (Files $l2) $good; Check 'verification' (Check-Volume $l2) $sound; Drop E1
+  Title 'optimisation demandee a Windows'; $l = New-Copy O1; [Probe]::Log() | Out-Null
+  foreach ($a in '/L', '/O', '/D', '/X', '/A') { $o = defrag "${l}:" $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 4) -join ' | ')"; Check '  fichiers' (Files $l) $good }
+  "  Optimize-Volume : $(try { Optimize-Volume -DriveLetter $l -ReTrim -EA Stop; 'accepte' } catch { "$_" })"; Trace $true; $l = Again O1; Check 'fichiers' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound; Drop O1
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $begin } -EA 0 | ? { $_.ProviderName -match 'efrag|Virtual Disk|xfs' } | select -First 12 | % { "  journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
 }
-# what the first run left without an answer
-if ($Part -eq 'fenetre') {
-  $script:pictures = 0; Title 'fenetre, sans driver'
-  New-Ntfs NT N; Menu 'TEMOIN' Extend; "  NTFS apres l'assistant : $(Size NT)"; Menu 'TEMOIN' Shrink; "  NTFS apres l'assistant : $(Size NT)"; Drop NT
-  $l = New-Copy W0; Menu "(${l}:)" Extend; "  RAW apres l'assistant : $(Size W0)"; Drop W0; Install; $l = Again W0; "  avec le driver : $(Size W0), $(Fs $l), $(Files $l), $(State $l)"; Drop W0
-  foreach ($mode in 0, 9, 25, 22) { Title "fenetre, driver, mode $mode"; $k = "W$mode"; "  mode : $([Probe]::Mode($mode))"; $l = New-Copy $k; [Probe]::Log() | Out-Null; "  $(Fs $l)"; Menu "(${l}:)" Extend; Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"
-    if ($mode -eq 22) { Drop $k; $k = 'W22b'; $l = New-Copy $k; Menu "(${l}:)" Shrink; Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)" }
-    $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
-  Title 'reduire peu avec les outils de Windows, nom NTFS'; "  mode : $([Probe]::Mode(22))"; $since = Get-Date
-  foreach ($a in 'diskpart', 'Resize-Partition') { $k = "R$a"; $l = New-Copy $k; "  possible : $([Probe]::Least("\\.\${l}:") / 1MB) Mio"; [Probe]::Log() | Out-Null
-    "  $a : $(if ($a -eq 'diskpart') { Ask-Diskpart $l 'shrink desired=30 minimum=20' } else { try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" } })"; Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"; $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
-  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -EA 0 | ? ProviderName -match 'efrag' | select -First 4 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
-}
-# another name for the service of Disk Management only (64), and shrinking with a bitmap that reaches the end
-if ($Part -eq 'nom') {
-  $script:pictures = 0; New-Ntfs NT N; Title 'NTFS, pour comparer'; Menu 'TEMOIN' Shrink; "  NTFS apres l'assistant : $(Size NT)"; Drop NT; Install
-  function After($k, $l) { Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"; $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
-  foreach ($c in @(88, 'Extend'), @(86, 'Extend'), @(86, 'Shrink')) { $mode, $what = $c; Title "fenetre, mode $mode, $what"; $k = "Q$mode$what"; "  mode : $([Probe]::Mode($mode))"; $l = New-Copy $k; [Probe]::Log() | Out-Null
-    "  nom pour les autres programmes : $((New-Object IO.DriveInfo $l).DriveFormat), Get-Volume $(Fs $l) ; possible : $([Probe]::Least("\\.\${l}:") / 1MB) Mio"; Menu "(${l}:)" $what; After $k $l }
-  foreach ($c in @(86, 'diskpart'), @(88, 'diskpart extend'), @(22, 'Resize-Partition')) { $mode, $a = $c; Title "$a, mode $mode"; $k = "R$($a -replace ' ')"; "  mode : $([Probe]::Mode($mode))"; $l = New-Copy $k; [Probe]::Log() | Out-Null
-    if ($a -eq 'diskpart') { "  querymax : $(Ask-Diskpart $l 'shrink querymax')" }
-    "  $a : $(if ($a -eq 'diskpart') { Ask-Diskpart $l 'shrink desired=30 minimum=20' } elseif ($a -eq 'diskpart extend') { Ask-Diskpart $l 'extend size=200' } else { try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" } })"; After $k $l }
-  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin } -EA 0 | ? ProviderName -match 'efrag' | select -First 8 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
-}
-# shrinking only, on a machine where the services of Windows have not seen the name XFS yet
-if ($Part -eq 'reduire22' -or $Part -eq 'reduire214') {
-  $mode = [int]($Part -replace '\D'); $script:pictures = 0; Install; "  mode : $([Probe]::Mode($mode))"
-  foreach ($a in 'querymax', 'diskpart', 'Resize-Partition', 'fenetre') { Title "$a, mode $mode"; $k = "R$a"; $l = New-Copy $k; [Probe]::Log() | Out-Null; "  possible : $([Probe]::Least("\\.\${l}:") / 1MB) Mio, nom $((New-Object IO.DriveInfo $l).DriveFormat)"
-    switch ($a) { 'querymax' { "  $(Ask-Diskpart $l 'shrink querymax')" } 'diskpart' { "  $(Ask-Diskpart $l 'shrink desired=30 minimum=20')" } 'fenetre' { Menu "(${l}:)" Shrink }
-      default { "  $(try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" })" } }
-    Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"; $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
-  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin } -EA 0 | ? ProviderName -match 'efrag' | select -First 8 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
-}
-if ($Part -eq 'coupures') {
-  Install; "  mode : $([Probe]::Mode(16))"
-  foreach ($t in 1..2) { Title "agrandir un volume plein, puis rebrancher ($t)"; $k = "PL$t"; $b = New-Object byte[] 1MB; (New-Object Random $t).NextBytes($b)
-    $l = New-Copy $k; $n = 0; try { while ($true) { [IO.File]::WriteAllBytes("${l}:\p$n", $b); $n++ } } catch { }; Remove-Item "${l}:\p$n" -EA 0; "  $n fichiers, $(Total $l), partition : $([Probe]::Grow((Number $k), (Part-Of $l).PartitionNumber, 300MB))"
-    Check 'agrandir XFS' ([Probe]::Extend("\\.\${l}:", (Part-Of $l).Size)) 0; [IO.File]::WriteAllBytes("${l}:\encore", $b); $l = Again $k; "  rebranche en ${l}: : $(Total $l)"; Check 'fichiers' (Files $l) '128 bons sur 128'
-    $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)); Check 'fichiers du remplissage faux' @(0..($n - 1) | ? { (Sha "${l}:\p$_") -ne $h }).Count 0; Check 'verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 }
-  Title 'agrandir par etapes pendant des ecritures'
-  $l = New-Copy P3; $v = "\\.\${l}:"; $a = (Part-Of $l).Size; "  partition : $([Probe]::Grow((Number P3), (Part-Of $l).PartitionNumber, 400MB))"
-  "  $([Probe]::Busy("${l}:\occupe", $v, $a, (Part-Of $l).Size, 10))"; $l = Again P3; "  rebranche en ${l}: : $(Total $l)"; Check 'fichiers' (Files $l) '128 bons sur 128'; Check 'verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop P3
-  "  mode : $([Probe]::Mode(48))"
-  foreach ($shrink in $false, $true) { $during = $old = $new = 0
-    Title "disque retire pendant l'operation ralentie, $(if ($shrink) { 'reduire' } else { 'agrandir' })"; $whole = 0
-    foreach ($i in -1..13) { $k = "L$i$shrink"; $l = New-Copy $k; $v = "\\.\${l}:"
-      if ($shrink) { $to = [Probe]::Least($v) + 8MB } else { [Probe]::Grow((Number $k), (Part-Of $l).PartitionNumber, 300MB) | Out-Null; $to = (Part-Of $l).Size }
-      if ($i -lt 0) { $w = [Diagnostics.Stopwatch]::StartNew(); $r = if ($shrink) { [Probe]::Shrink($v, $to) } else { [Probe]::Extend($v, $to) }; $whole = $w.ElapsedMilliseconds; "  sans retrait : $r en $whole ms"; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0; continue }
-      $wait = [int]($whole * 1000 * $i / 14); $r = [Probe]::Cut($v, $to, $shrink, "$Files\$k.vhdx", $wait); Start-Sleep 1; if ($r -notmatch 'reponse (commit )?0 en') { $during++ }; Disk $k attach | Out-Host; Start-Sleep 3; $l = Letter $k
-      $size = (New-Object IO.DriveInfo $l).TotalSize / 1MB; if ([Math]::Abs($size - 436) -lt 1) { $old++ } else { $new++ }
-      "  $([int]($wait / 1000)) ms : $r ; rebranche : $(Total $l)"; Check '  fichiers' (Files $l) '128 bons sur 128'; Check '  etat' (State $l) sain; Check '  verification' (Check-Volume $l) '*ChkdskEx 1 etat 0 *'; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 }
-    "  BILAN $(if ($shrink) { 'reduire' } else { 'agrandir' }) : $during retraits pendant l'operation ; ensuite $old volumes a l'ancienne taille, $new a la nouvelle" }
-}
+$pass = 'essai-xfs-essai-xfs-essai'; $secret = ConvertTo-SecureString $pass -AsPlainText -Force; $v = '\\.\V:'; $b = New-Object byte[] 2MB
+function Fill-V { $g = New-Object Random 3; $script:sums = foreach ($i in 0..99) { $g.NextBytes($b); [IO.File]::WriteAllBytes("V:\$i", $b); (Get-FileHash "V:\$i").Hash } }
+function Wrong-V { $n = 0; foreach ($i in 0..99) { if ((Get-FileHash "V:\$i" -EA 0).Hash -ne $script:sums[$i]) { $n++ } }; $n }
+function Format-V { "  formatage : $(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' BIT 4096 1 2>&1)"; Start-Sleep 2 }
 if ($Part -eq 'chiffre') {
-  Install; $pass = 'essai-xfs-essai-xfs-essai'; $secret = ConvertTo-SecureString $pass -AsPlainText -Force
-  $b = New-Object byte[] 2MB
-  function Fill-V { $g = New-Object Random 3; $script:sums = foreach ($i in 0..99) { $g.NextBytes($b); [IO.File]::WriteAllBytes("V:\$i", $b); (Get-FileHash "V:\$i").Hash } }
-  function Wrong-V { $n = 0; foreach ($i in 0..99) { if ((Get-FileHash "V:\$i" -EA 0).Hash -ne $script:sums[$i]) { $n++ } }; $n }
-  function Format-V { "  formatage : $(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' BIT 4096 1 2>&1)"; Start-Sleep 2 }
-  foreach ($how in 'XFS agrandir', 'XFS bitmap agrandir') {
-    Title "BitLocker, $how"; $k = "B$($how -replace ' ')"; "  mode : $([Probe]::Mode($(if ($how -like '*nom*') { 22 } elseif ($how -like '*bitmap*') { 20 } else { 16 })))"; New-Ntfs $k V
+  Install
+  function Status { $s = Get-BitLockerVolume V: -EA 0; "$($s.VolumeStatus) $($s.ProtectionStatus) $($s.EncryptionPercentage) %" }
+  function Zones { [Raw]::Places("\\.\PhysicalDrive$(Number $k)", (Part-Of V).Offset) }
+  function Wait-Full { foreach ($i in 1..60) { $s = Status; if ($s -like 'FullyEncrypted*') { break }; if ($s -like '*Suspended*' -or $s -like '*Paused*') { Start-Sleep 3; $s = Status; if ($i -gt 5) { break } }; Start-Sleep 1 }; $s }
+  function In-Clear($what) { $p = Part-Of V; [Probe]::Mark("V:\$what", [Math]::Min(150MB, [Math]::Max(1MB, (New-Object IO.DriveInfo V).TotalFreeSpace - 20MB)), "CLAIR-$what"); Write-VolumeCache V; $d = "\\.\PhysicalDrive$(Number $k)"
+    Check "$what, sur le disque physique" ([Probe]::Clear($d, $p.Offset, $p.Offset + $p.Size, "CLAIR-$what")) '0 pages en clair'; Check "$what, dans le volume" ([Probe]::Clear($v, 0, $p.Size, "CLAIR-$what")) '[1-9]*'; Remove-Item "V:\$what" }
+  function Unlocks { Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2; Check 'mot de passe' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
+    Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
+    Drop $k; Disk $k attach | Out-Host; Start-Sleep 3; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'rebranche, cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'; "  $(Status), $(Fs V), $(Total V)"; Check 'verification' (Check-Volume V) $sound }
+  foreach ($how in 'refus', 'agrandir', 'agrandir masque', 'reduire') {
+    Title "BitLocker, $how"; $k = "B$($how -replace ' ')"; "  mode : $([Probe]::Mode(0))"; New-Ntfs $k V
     Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -WarningAction SilentlyContinue | Out-Null
-    foreach ($i in 1..60) { $s = "$((Get-BitLockerVolume V:).VolumeStatus)"; if ($s -like 'FullyEncrypted*') { break }; Start-Sleep 2 }; "  $s"; if ($s -notlike 'Fully*') { Drop $k; continue }
-    if ($how -like 'XFS*') { Format-V }; Fill-V; $v = '\\.\V:'; $p = Part-Of V; $disk = Number $k; "  avant : partition $($p.Size / 1MB) Mio, volume $([Probe]::Length($v)), $(Total V)"; [Probe]::Log() | Out-Null
-    switch ($how -replace 'bitmap ') {
-      'NTFS shrink' { "  diskpart : $(Ask-Diskpart V 'shrink desired=100')" }
-      'XFS agrandir' { "  partition : $([Probe]::Grow($disk, $p.PartitionNumber, 300MB)), volume $([Probe]::Length($v))"; $to = (Part-Of V).Size; $len = [double](([Probe]::Length($v)) -replace ' Mio').Replace(',', '.') * 1MB; Check 'agrandir XFS' ([Probe]::Extend($v, [long]$len)) 0 }
-      'XFS reduire' { $to = [Probe]::Least($v) + 8MB; Check "reduire a $($to / 1MB) Mio" ([Probe]::Shrink($v, $to)) 0; "  partition : $([Probe]::Grow($disk, $p.PartitionNumber, $to - $p.Size))" }
-      default { "  diskpart : $(Ask-Diskpart V 'extend size=200')" } }
-    Trace; "  apres : partition $((Part-Of V).Size / 1MB) Mio, volume $([Probe]::Length($v)), $(Fs V), $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0
-    Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2
-    "  verrouille puis deverrouille : $($u.LockStatus), $($u.VolumeStatus), $(Fs V), $(Total V), $(fsutil fsinfo volumeinfo V: | Select-String 'Read')"; Check 'fichiers abimes' (Wrong-V) 0; if ("$($u.VolumeStatus)" -match 'Suspended') { "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; foreach ($i in 1..60) { $s = Get-BitLockerVolume V:; if ("$($s.VolumeStatus)" -like 'Fully*') { break }; Start-Sleep 2 }; "  ensuite : $($s.VolumeStatus), $($s.EncryptionPercentage) %"; Trace; Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $begin } -EA 0 | ? ProviderName -match 'BitLocker|FVE' | select -First 5 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }; Check 'fichiers abimes' (Wrong-V) 0 }; if ($how -like 'XFS*') { Check 'verification' (Check-Volume V) '*ChkdskEx 1 etat 0 *' }; Drop $k; Remove-Item "$Files\$k.vhdx" -EA 0 }
-  Title 'VeraCrypt'; "  mode : $([Probe]::Mode(16))"
-  $p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; $vc = "$env:ProgramFiles\VeraCrypt"; "  installe : $($p.ExitCode)"
+    $script:key = (Add-BitLockerKeyProtector V: -RecoveryPasswordProtector -WarningAction SilentlyContinue).KeyProtector | ? RecoveryPassword | select -First 1 -Expand RecoveryPassword
+    Check 'chiffre' (Wait-Full) 'FullyEncrypted On*'; Format-V; Fill-V; "  avant : $(Size $k), $(Total V), zones $(Zones)"; In-Clear AVANT; $zones = Zones; [Probe]::Log() | Out-Null
+    if ($how -eq 'refus') {
+      "  possible : $(Least V) sur $((Part-Of V).Size)"; "  diskpart shrink : $(Ask-Diskpart V 'shrink desired=100 minimum=50')"; Check 'taille' (Size $k) '500 Mio'; Check 'driver seul, reduire' ([Probe]::Shrink($v, 400MB)) 'preparation 50'
+      "  diskpart extend : $(Ask-Diskpart V 'extend size=200')"; Trace; "  ensuite : $(Size $k), $(Total V), $(Status)"; Check 'zones' (Zones) $zones; Check 'protection' (Status) 'FullyEncrypted On*'; In-Clear REFUS; Unlocks; Drop $k; continue }
+    "  mode : $([Probe]::Mode(1))"
+    if ($how -eq 'reduire') { "  possible : $(Least V)"; "  diskpart : $(Ask-Diskpart V 'shrink desired=150 minimum=50')" }
+    elseif ($how -eq 'agrandir masque') { "  masque : $([Probe]::Hide($v))"; "  diskpart : $(Ask-Diskpart V 'extend size=300')"; Start-Sleep 3; "  $(Status)"; "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; Start-Sleep 10; "  $(Status)"; [Probe]::Show() }
+    else { "  diskpart : $(Ask-Diskpart V 'extend size=300')" }
+    Trace $true; "  apres : $(Size $k), volume $([Probe]::Length($v)), $(Fs V), $(Total V), $(Status)"; $s = Wait-Full; "  $s"
+    if ($s -notlike 'Fully*') { "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; $s = Wait-Full; "  $s"; Trace $true
+      Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Microsoft-Windows-BitLocker/BitLocker Management'; StartTime = $begin } -EA 0 | ? ProviderName -match 'BitLocker|FVE' | select -First 5 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" } }
+    Check 'protection' $s 'FullyEncrypted On*'; Check 'fichiers abimes' (Wrong-V) 0; "  zones $(Zones)"; if ($how -eq 'reduire') { Check 'zones' (Zones) $zones }; In-Clear APRES; Unlocks; Check 'protection' (Status) 'FullyEncrypted On*'; In-Clear ENSUITE; Drop $k }
+}
+if ($Part -eq 'veracrypt') {
+  Install; $p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; $vc = "$env:ProgramFiles\VeraCrypt"; "  installe : $($p.ExitCode)"
   function Vc { $p = Start-Process $args[0] $args[1] -PassThru; if (!$p.WaitForExit(90000)) { $p.Kill(); 'sans fin' } else { $p.ExitCode } }
   $open = "/volume `"$Files\coffre.hc`" /letter V /password $pass /hash sha512 /pim 1 /quit /silent"; $close = '/unmount V /quit /silent'
   "  creation : $(Vc "$vc\VeraCrypt Format.exe" "/create $Files\coffre.hc /size 400M /password $pass /encryption AES /hash sha512 /filesystem None /pim 1 /silent")"
-  Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Format-V; Fill-V; $v = '\\.\V:'; "  avant : volume $([Probe]::Length($v)), $(Total V)"; Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0
-  $e = Start-Process "$vc\VeraCryptExpander.exe" -PassThru; "  VeraCryptExpander : $([Expander]::Run($e.Id, "$Files\coffre.hc", $pass, '600'))"; if (!$e.HasExited) { Picture expander; $e.Kill() }; "  fichier : $((Get-Item $Files\coffre.hc).Length / 1MB) Mio"
-  Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Start-Sleep 1; "  volume $([Probe]::Length($v)), $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0
-  $len = [long]([double](([Probe]::Length($v)) -replace ' Mio').Replace(',', '.') * 1MB); Check 'agrandir XFS' ([Probe]::Extend($v, $len)) 0; "  apres : $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0
-  Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0; Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Start-Sleep 1; "  $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0; Check 'verification' (Check-Volume V) '*ChkdskEx 1 etat 0 *'
-  Check 'reduire XFS seul' ([Probe]::Shrink($v, [Probe]::Least($v) + 8MB)) 0; "  $(Total V)"; Check 'fichiers abimes' (Wrong-V) 0; Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0
+  Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Format-V; Fill-V; "  avant : volume $([Probe]::Length($v)), $(Total V)"; Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0
+  [Probe]::Log() | Out-Null; $e = Start-Process "$vc\VeraCryptExpander.exe" -PassThru; $r = [Expander]::Run($e.Id, "$Files\coffre.hc", $pass, '600'); Check 'VeraCryptExpander' $r '*fin :*'; if (!$e.HasExited) { Picture expander; $e.Kill() }; Trace $true; "  fichier : $((Get-Item $Files\coffre.hc).Length / 1MB) Mio"
+  Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Start-Sleep 1; "  volume $([Probe]::Length($v)), $(Total V)"; Check 'XFS agrandi par VeraCrypt' ((New-Object IO.DriveInfo V).TotalSize -gt 500MB) True; Check 'fichiers abimes' (Wrong-V) 0
+  Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0; Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Start-Sleep 1; Check 'fichiers abimes' (Wrong-V) 0; Check 'verification' (Check-Volume V) $sound; Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0
 }
 Title 'fin'
-"arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"; exit 0
+"arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"; "echecs : $script:bad"; exit $script:bad

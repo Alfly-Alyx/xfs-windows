@@ -1,6 +1,5 @@
-name: Encrypted and damaged volumes
-# XFS inside volumes unlocked by VeraCrypt, and damaged disks, on the machines of GitHub.
-# Study of the resizing: volume_resize.ps1 only.
+name: Size of the volumes
+# XFS volumes made larger and smaller by Windows, on the machines of GitHub (branch of the resizing only).
 on:
   workflow_dispatch:
   push: { branches: [ 'alyx/project-thread-jiftr3' ] }
@@ -15,13 +14,14 @@ jobs:
       - run: |
           sudo apt-get update >/dev/null
           sudo apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk qemu-utils xfsprogs cryptsetup-bin >/dev/null
+          git apply tests/vm/probe.patch
           make -j"$(nproc)" driver files build/uxfs_test.exe build/volfmt_test.exe >build.log 2>&1 || { tail -30 build.log; exit 1; }
           mkdir files; cp -r "build/XFS for Windows" build/uxfs_test.exe build/volfmt_test.exe files; sudo bash tests/vm/resize_disk.sh files; ls -l files
       - uses: actions/cache/save@v4
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
-    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ reduire22, reduire214 ] } }
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ outils, chiffre, veracrypt ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -32,3 +32,29 @@ jobs:
         run: |
           curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
           & ./tests/vm/volume_resize.ps1 -Files $pwd\files -Part ${{ matrix.part }} -VeraCrypt $pwd\vc.msi
+      - if: always() && matrix.part == 'outils'
+        uses: actions/cache/save@v4
+        with: { path: files/relire, key: "relire-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
+  # what the tools of Windows made, read by Linux
+  linux:
+    needs: volumes
+    if: always()
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/cache/restore@v4
+        with: { path: files/relire, key: "relire-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - run: |
+          sudo apt-get update >/dev/null; sudo apt-get install -y qemu-utils xfsprogs >/dev/null; bad=0; sudo mkdir /mnt/x
+          for f in files/relire/*.vhdx; do qemu-img convert -O raw "$f" d.raw; L=$(sudo losetup -fP --show d.raw)
+            for p in "$L"p*; do [ "$(sudo blkid -o value -s TYPE "$p")" = xfs ] || continue
+              sudo mount "$p" /mnt/x; (cd /mnt/x; sha256sum -c sums.txt 2>&1 | grep -c ': OK$'); wrong=$(cd /mnt/x; sha256sum -c sums.txt 2>/dev/null | grep -vc ': OK$'); df -m /mnt/x; sudo umount /mnt/x
+              sudo xfs_repair -n "$p" >r 2>&1 && [ "$wrong" = 0 ] && echo "OK     $f" || { echo "ECHEC  $f"; tail -20 r; bad=1; }; done; sudo losetup -d "$L"; done; exit $bad
+  coupure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+      - run: sudo -E env COUPE=taille bash tests/vm/sleep.sh
