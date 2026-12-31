@@ -26,6 +26,14 @@ function Pause-Windows($what, $command) {
 $d = Get-Disk | ? { "$($_.SerialNumber)" -like '*CHIFFRE*' }; Set-Disk $d.Number -IsOffline $false; Start-Sleep 3
 $q = Get-Partition -DiskNumber $d.Number | select -First 1; if (!($q.DriveLetter -match '[A-Z]')) { Add-PartitionAccessPath -InputObject $q -AssignDriveLetter; $q = Get-Partition -DiskNumber $d.Number | select -First 1 }; $l = $q.DriveLetter
 Note "lettre $l"; Note "powercfg : $((powercfg /h on 2>&1) -join ' ') ; $((powercfg /a) -join ' ' -replace '\s+', ' ')"
+# the boot manager looks for the memory file where this entry says; the disk was made without Windows
+Note "powercfg : $((powercfg /h /type full 2>&1) -join ' ')"
+$resume = [regex]::Match("$(bcdedit /enum '{current}' /v)", 'resumeobject\s+(\{[^}]+\})').Groups[1].Value
+Note "avant : $resume $((bcdedit /enum all /v | Out-String) -replace '\s+', ' ')"
+$efi = "$((bcdedit /enum '{current}') -match '^path')" -like '*.efi*'
+if (!$resume) { $resume = [regex]::Match("$(bcdedit /create /d 'Windows Resume' /application resume)", '\{[^}]+\}').Value; Note "cree : $resume $(bcdedit /set '{current}' resumeobject $resume)" }
+foreach ($v in 'device partition=C:', "path \Windows\system32\winresume$(if ($efi) { '.efi' } else { '.exe' })", 'filedevice partition=C:', 'filepath \hiberfil.sys') { $k, $w = $v -split ' '; Note "$k : $(bcdedit /set $resume $k $w)" }
+Note "winresume : $((Get-Item C:\Windows\System32\winresume.*).Name -join ', ') ; hiberfil : $((Get-Item C:\hiberfil.sys -Force).Length)"
 Memory avant
 foreach ($how in 'hibernation', 'veille') {
   if ($how -eq 'veille' -and "$((powercfg /a) -join ' ')" -notmatch 'Standby \(S3\).*(not available|following)') { Note 'veille S3 : pas proposee par Windows' }
