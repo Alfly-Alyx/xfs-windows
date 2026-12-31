@@ -30,6 +30,11 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
   débranché sans être éjecté, le montage suivant, sous Windows ou sous Linux, rejoue le
   journal : le système de fichiers reste cohérent. Comme avec NTFS, ce qu'un programme
   n'avait pas encore enregistré est perdu.
+- La règle de suppression du Gestionnaire de périphériques est suivie. Avec « Suppression rapide »,
+  choix par défaut des disques USB, une grande écriture va aussitôt sur le disque et une petite en
+  une seconde environ, comme avec FAT, et tout est écrit à la fermeture du fichier. Avec
+  « Meilleures performances », les fichiers qui restent ouverts peuvent attendre en mémoire, mais
+  XFS écrit toujours tout à la fermeture : c'est plus sûr qu'avec NTFS et FAT, et plus lent.
 - Les liens symboliques, jonctions, liens physiques et raccourcis fonctionnent. Une
   jonction, ou un lien vers un autre lecteur, est gardée comme lien symbolique, avec un
   attribut étendu (`user.xfsfsd.reparse`) qui conserve sa forme exacte pour Windows.
