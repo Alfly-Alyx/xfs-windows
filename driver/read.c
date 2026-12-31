@@ -74,6 +74,15 @@ read_direct(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, ULONG_PTR *done
 	return status;
 }
 
+/* Windows reads ahead by pieces of 64 KiB, as for its own filesystems. fcb->resource exclusive */
+void
+start_cache(struct fcb *fcb, PFILE_OBJECT file)
+{
+	CcInitializeCacheMap(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize, FALSE,
+			     &global.cache, fcb);
+	CcSetReadAheadGranularity(file, 65536);
+}
+
 static NTSTATUS
 read_cached(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, ULONG len,
 	    UCHAR minor)
@@ -86,9 +95,7 @@ read_cached(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, ULO
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 		__try {
 			if (!file->PrivateCacheMap)
-				CcInitializeCacheMap(file,
-					(PCC_FILE_SIZES)&fcb->header.AllocationSize,
-					FALSE, &global.cache, fcb);
+				start_cache(fcb, file);
 		} __finally {
 			ExReleaseResourceLite(&fcb->resource);
 		}

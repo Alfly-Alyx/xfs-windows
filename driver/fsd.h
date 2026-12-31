@@ -285,6 +285,9 @@ NTSTATUS map_load(struct fcb *fcb, struct xc_inode *ip, ULONGLONG off, ULONGLONG
 /* Forget everything after off, aligned to blocks. */
 void	map_cut(struct fcb *fcb, ULONGLONG off);
 
+/* read.c */
+void	start_cache(struct fcb *fcb, PFILE_OBJECT file);	/* fcb->resource exclusive */
+
 /* write.c */
 NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 void	set_sizes(struct fcb *fcb, ULONGLONG size);

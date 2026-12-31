@@ -82,7 +82,7 @@ foreach ($used in 'oui', 'non') { Make "COUP$used"; Disk $name detach; Copy-Item
     Again; $got = "$(Fs) $(First)"; $spoiled = Spoiled; $chk = Uxfs $uxfs V:
     if ($got -notlike 'XFS [XB]*' -or $spoiled -notlike $none -or $chk -notlike '*ChkdskEx 1 etat 0 *') { Check "debranche apres $wait ms ($f, $s, $was puis $(Device))" "$got ; $spoiled ; $(Status) ; $chk" 'XFS'; Get-Volume V -EA 0 | Out-String }
     else { "OK     $wait ms : $f, $s ; ensuite $got, $(Status) ; $was puis $(Device)" }
-    if (!$p.WaitForExit(20000)) { $p.Kill() }; Get-Process xfsbitlocker, powershell -EA 0 | ? { $_.Id -ne $PID } | Stop-Process -Force -EA 0; Disk $name detach } }
+    if (!$p.WaitForExit(20000)) { $p.Kill() }; Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID or Name='xfsbitlocker.exe'" | ? Name -match '^(xfsbitlocker|powershell)' | % { Stop-Process -Id $_.ProcessId -Force -EA 0 }; Disk $name detach } }
 "  $n essais ; premier secteur au moment du retrait : $(@($count.Keys | % { "$_ $($count[$_])" }) -join ', ')"
 
 Title 'assistant de Windows'

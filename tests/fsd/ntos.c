@@ -851,6 +851,12 @@ VOID NTAPI my_CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES sizes, BOOLEAN
 	f->PrivateCacheMap = f;
 }
 
+VOID NTAPI my_CcSetReadAheadGranularity(PFILE_OBJECT f, ULONG size)
+{
+	if (!f->PrivateCacheMap || size < PAGE || (size & (size - 1)))
+		fatal("CcSetReadAheadGranularity");
+}
+
 BOOLEAN NTAPI my_CcUninitializeCacheMap(PFILE_OBJECT f, PLARGE_INTEGER s, PCACHE_UNINITIALIZE_EVENT e)
 {
 	struct cache	*c = f->SectionObjectPointer ? cache_of(f->SectionObjectPointer) : NULL;
@@ -1300,7 +1306,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(IoBuildDeviceIoControlRequest), S(IoCreateDevice), S(IoDeleteDevice), S(IoRegisterFileSystem),
 	S(IoRegisterPlugPlayNotification), S(IoAllocateWorkItem), S(IoFreeWorkItem), S(IoQueueWorkItem),
 	S(IoGetDeviceObjectPointer), S(IoGetAttachedDeviceReference), S(ObfReferenceObject), S(ObfDereferenceObject), S(IoVerifyVolume),
-	S(CcInitializeCacheMap), S(CcUninitializeCacheMap), S(CcPurgeCacheSection), S(MmFlushImageSection),
+	S(CcInitializeCacheMap), S(CcSetReadAheadGranularity), S(CcUninitializeCacheMap), S(CcPurgeCacheSection), S(MmFlushImageSection),
 	S(CcCopyRead), S(CcMdlRead), S(CcMdlReadComplete), { "FsRtlCopyRead", unused },
 	{ "FsRtlMdlReadDev", unused }, { "FsRtlMdlReadCompleteDev", unused }, S(FsRtlAllocateFileLock),
 	S(FsRtlFreeFileLock), S(FsRtlCheckLockForReadAccess), S(FsRtlFastCheckLockForRead),

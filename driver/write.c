@@ -516,9 +516,7 @@ extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	status = STATUS_SUCCESS;
 	__try {
 		if (e && !file->PrivateCacheMap)
-			CcInitializeCacheMap(file,
-				(PCC_FILE_SIZES)&fcb->header.AllocationSize,
-				FALSE, &global.cache, fcb);
+			start_cache(fcb, file);
 		if (CcIsFileCached(file))
 			CcSetFileSizes(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize);
 		if (e)
@@ -585,8 +583,7 @@ write_cached(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	PVOID	from;
 
 	if (!file->PrivateCacheMap)
-		CcInitializeCacheMap(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize,
-				     FALSE, &global.cache, fcb);
+		start_cache(fcb, file);
 	if (minor & IRP_MN_MDL) {
 		CcPrepareMdlWrite(file, &off, len, &irp->MdlAddress, &irp->IoStatus);
 		return irp->IoStatus.Status;
