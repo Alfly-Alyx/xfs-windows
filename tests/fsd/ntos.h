@@ -49,6 +49,7 @@ extern ULONG		reports;		/* reported changes */
 extern WCHAR		last_report[600];
 /* What the cache still holds: write it (one page out of n), give the files back. */
 void	lazy_writer(ULONG n);
+ULONG	dirty_pages(void);
 /* TRUE: the cache keeps this closed file, it will send IRP_MJ_CLOSE itself. */
 BOOLEAN	cache_keeps(PFILE_OBJECT file, PVPB vpb);
 void	drop_vpb(PVPB vpb);

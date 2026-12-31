@@ -537,6 +537,23 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			s = fsctl(&o, FSCTL_MARK_HANDLE, &mark, sizeof(mark), NULL);
 			close(&o);
 		}
+	} else if (!strcmp(op, "kept")) {		/* written, and the file stays open */
+		static UCHAR	data[8192];
+		ULONG		writes;
+
+		s = open_as(&o, a, access, FILE_OPEN_IF, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		check(NT_SUCCESS(write_at(&o, data, 8192, 0, FALSE)), "fichier garde ouvert");
+		check(!dirty_pages() == !!disk.hotplug, "grande ecriture, fichier garde ouvert");
+		check(NT_SUCCESS(write_at(&o, data, 100, 8192, FALSE)), "fichier garde ouvert");
+		check(dirty_pages(), "petite ecriture gardee par le cache");
+		host_thread_run();
+		check(!dirty_pages() == !!disk.hotplug, "petite ecriture, fichier garde ouvert");
+		writes = disk.writes;
+		host_thread_run();
+		check(disk.writes == writes, "rien de plus a ecrire");
+		close(&o);
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */

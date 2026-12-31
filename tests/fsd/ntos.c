@@ -963,6 +963,16 @@ VOID NTAPI my_CcFlushCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER o, ULONG l
 			o && l ? (o->QuadPart + l + PAGE - 1) / PAGE : MAXLONGLONG, 1) : STATUS_SUCCESS;
 }
 
+ULONG dirty_pages(void)
+{
+	struct cache	*c;
+	ULONG		n = 0;
+
+	for (c = caches; c; c = c->next)
+		n += c->dirty;
+	return n;
+}
+
 void lazy_writer(ULONG one_in)
 {
 	struct cache	*c, *next;

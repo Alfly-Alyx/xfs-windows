@@ -657,6 +657,8 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	BOOLEAN		cached = !(irp->Flags & IRP_NOCACHE);
 	BOOLEAN		through = (file->Flags & FO_WRITE_THROUGH) ||
 				  (sp->Flags & SL_WRITE_THROUGH);
+	BOOLEAN		hotplug = (vcb->flags & VCB_HOTPLUG) &&
+				  !(sp->MinorFunction & IRP_MN_MDL);
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
 
@@ -669,6 +671,8 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
 		CcMdlWriteComplete(file, &off, irp->MdlAddress);
 		irp->MdlAddress = NULL;
+		if (vcb->flags & VCB_HOTPLUG)
+			fcb->waiting = vcb->waiting = TRUE;
 		return STATUS_SUCCESS;
 	}
 	status = check_volume(vcb);
@@ -703,9 +707,17 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 					      sp->MinorFunction);
 		if (NT_SUCCESS(status)) {
 			touch(fcb, CCB(file));
-			if (through && cached) {
+			/*
+			 * A disk that can be unplugged: as FAT does, large writes go to it at
+			 * once and small ones within a second, even if the file stays open. The
+			 * journal follows, in background().
+			 */
+			if (cached && (through || (hotplug && len >= PAGE_SIZE &&
+						   !(off.QuadPart & (PAGE_SIZE - 1))))) {
 				CcFlushCache(&fcb->section, &off, len, &ios);
 				status = ios.Status;
+			} else if (cached && hotplug) {
+				fcb->waiting = vcb->waiting = TRUE;
 			}
 		}
 	} __finally {
@@ -943,6 +955,38 @@ finish_closes(void)
 	}
 }
 
+/* What write_file() left for later. The volume is not locked during the transfers. */
+static void
+flush_waiting(struct vcb *vcb)
+{
+	PLIST_ENTRY	e;
+	struct fcb	*fcb;
+
+	vcb->waiting = FALSE;
+	do {
+		fcb = NULL;
+		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		if (!(vcb->flags & (VCB_LOST | VCB_DISMOUNTED))) {
+			for (e = vcb->fcbs.Flink; e != &vcb->fcbs && !fcb; e = e->Flink)
+				if (CONTAINING_RECORD(e, struct fcb, link)->waiting)
+					fcb = CONTAINING_RECORD(e, struct fcb, link);
+		}
+		if (fcb)
+			fcb->opens++;
+		ExReleaseResourceLite(&vcb->lock);
+		if (!fcb)
+			break;
+		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+		fcb->waiting = FALSE;
+		if (!fcb->deleted)
+			flush_file(fcb);
+		ExReleaseResourceLite(&fcb->resource);
+		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		put_fcb(fcb);
+		ExReleaseResourceLite(&vcb->lock);
+	} while (TRUE);
+}
+
 static void
 commit_all(void)
 {
@@ -952,6 +996,8 @@ commit_all(void)
 	ExAcquireResourceSharedLite(&global.lock, TRUE);
 	for (e = global.vcbs.Flink; e != &global.vcbs; e = e->Flink) {
 		vcb = CONTAINING_RECORD(e, struct vcb, link);
+		if (vcb->waiting)
+			flush_waiting(vcb);
 		if (vcb->dirty)
 			commit(vcb, !!(vcb->flags & VCB_HOTPLUG));
 	}

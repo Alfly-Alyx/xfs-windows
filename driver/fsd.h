@@ -94,6 +94,7 @@ struct fcb {
 	BOOLEAN			trimmed;	/* no block after the end */
 	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
+	BOOLEAN			waiting;	/* data for flush_waiting() */
 	BOOLEAN			pinned;		/* BitLocker keeps something there: don't move it */
 };
 
@@ -137,6 +138,7 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		writable;
 	BOOLEAN		has_trim, trim_on_delete;
 	BOOLEAN		dirty;			/* changes to be journaled */
+	BOOLEAN		waiting;		/* some file is */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
 	LONG		announced;		/* Windows knows that it is mounted */
