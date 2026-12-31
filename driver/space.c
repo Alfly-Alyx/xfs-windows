@@ -306,9 +306,10 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	VOLUME_BITMAP_BUFFER	*out;
 	struct bitmap_job	job = { .vcb = vcb };
 	BOOLEAN			shrink = resizer_of(irp) != RESIZER_NONE;
-	ULONGLONG		least = 0;
+	ULONGLONG		least = total;
 	NTSTATUS		status;
 
+	total = max(total, vcb->grow_to / vcb->info.block_size);	/* BitLocker asks: all free */
 	/*
 	 * Windows computes how much a volume can shrink from its last block in use, and only moves the
 	 * files of NTFS. It gets a volume where everything is already at the start, up to the smallest
@@ -340,8 +341,10 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	out->BitmapSize.QuadPart = left;
 	RtlFillMemory(out->Buffer, size, 0xff);
 	job.bits = out->Buffer;
-	if (shrink) {
-		status = STATUS_SUCCESS;
+	status = shrink ? STATUS_SUCCESS : core_run(do_bitmap, &job);
+	if (NT_SUCCESS(status))
+		status = core_status(job.error);
+	if (NT_SUCCESS(status)) {
 		for (b = max(least, job.first) - job.first; b < job.count; b++) {
 			if (!(b & 7) && job.count - b >= 8) {
 				job.bits[b / 8] = 0;
@@ -350,13 +353,8 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 				job.bits[b / 8] &= ~(1 << (b & 7));
 			}
 		}
-	} else {
-		status = core_run(do_bitmap, &job);
-	}
-	if (NT_SUCCESS(status))
-		status = core_status(job.error);
-	if (NT_SUCCESS(status))
 		status = write_output(irp, out, head + size);
+	}
 	fsd_free(out);
 	return NT_SUCCESS(status) && job.count < left ? STATUS_BUFFER_OVERFLOW : status;
 }

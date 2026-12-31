@@ -167,6 +167,9 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		shrinking;		/* resize.c: no TRIM; under the core lock */
 	ULONGLONG	resizer_seen;		/* time of the last request of a program of resizer_of() */
 	ULONGLONG	shrink_to;		/* ready for this size, in bytes; vcb->lock */
+	ULONGLONG	proven;			/* BitLocker, if any, encrypts up to there; see grow_later() */
+	ULONGLONG	grow_to, grow_since;	/* waiting for that */
+	ULONG		grow_turn;
 };
 
 struct global {
@@ -385,6 +388,7 @@ NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 enum resizer { RESIZER_NONE, RESIZER_DISKS, RESIZER_DEFRAG, RESIZER_VERACRYPT };
 enum resizer program_of(PIRP irp);	/* a program that resizes volumes, */
 enum resizer resizer_of(PIRP irp);	/* and that is doing it now: it only knows NTFS */
+void	grow_later(struct vcb *vcb);		/* without locks */
 NTSTATUS smallest_size(struct vcb *vcb, ULONGLONG *bytes);
 NTSTATUS resize_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 

@@ -329,13 +329,88 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
 	return STATUS_SUCCESS;
 }
 
+/*
+ * BitLocker only encrypts what was added to the partition some time after FSCTL_EXTEND_VOLUME: it
+ * asks for the pointers and the bitmap of the volume, then this room changes at once from what the
+ * disk holds to its decryption, noise. The new groups of XFS, written before that, would be lost, and
+ * the volume with them. So a known text is put at both ends of the new room, and XFS only grows once
+ * neither can be read any more. Without that, the volume keeps its size: nothing is lost.
+ */
+#define PROOF_SIZE	4096
+#define PROOF_TIME	(120 * 10000000ULL)
+
+/* To read, no lock is held: BitLocker could wait for it, as in trim_step(). */
+static NTSTATUS
+proof(struct vcb *vcb, ULONGLONG from, ULONGLONG to, BOOLEAN write, BOOLEAN *changed)
+{
+	static const char	text[16] = "XFS waits here.";
+	ULONGLONG		at[2] = { ROUND_UP(from, PROOF_SIZE), to / PROOF_SIZE * PROOF_SIZE - PROOF_SIZE };
+	NTSTATUS		status = STATUS_SUCCESS;
+	PUCHAR			buf;
+	ULONG			i, j;
+
+	if (to < from + 3 * PROOF_SIZE)
+		return STATUS_NOT_SUPPORTED;
+	buf = ExAllocatePoolWithTag(NonPagedPoolNx, PROOF_SIZE, TAG_FSD);
+	if (!buf)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	*changed = TRUE;
+	for (i = 0; i < 2 && NT_SUCCESS(status); i++) {
+		if (write) {
+			for (j = 0; j < PROOF_SIZE; j += sizeof(text))
+				RtlCopyMemory(buf + j, text, sizeof(text));
+			status = vol_write(vcb, buf, PROOF_SIZE, at[i]);
+			continue;
+		}
+		status = vol_read(vcb, vcb->sector, buf, PROOF_SIZE, at[i]);
+		for (j = 0; j < PROOF_SIZE; j += sizeof(text))
+			if (RtlCompareMemory(buf + j, text, sizeof(text)) == sizeof(text))
+				*changed = FALSE;
+	}
+	ExFreePoolWithTag(buf, TAG_FSD);
+	return status;
+}
+
+/* In the background, every second. The caller keeps vcb, without locks. */
+void
+grow_later(struct vcb *vcb)
+{
+	ULONGLONG		to = vcb->grow_to;
+	struct resize_job	job = { .vcb = vcb, .bytes = to, .disk = to };
+	BOOLEAN			changed = FALSE, late;
+	NTSTATUS		status;
+
+	if (!to)
+		return;
+	late = KeQueryInterruptTime() - vcb->grow_since > PROOF_TIME;
+	status = proof(vcb, vcb->proven, to, FALSE, &changed);
+	if (NT_SUCCESS(status) && changed)
+		status = commit(vcb, TRUE);
+	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+	if (vcb->grow_to == to && NT_SUCCESS(status) && changed && !(vcb->flags & VCB_LOCKED)) {
+		vcb->proven = to;
+		vcb->grow_to = 0;
+		status = can_resize(vcb);
+		if (NT_SUCCESS(status))
+			status = run(do_grow, &job);
+		trace("larger under BitLocker", status);
+	} else if (vcb->grow_to == to && (late || !NT_SUCCESS(status))) {
+		vcb->grow_to = 0;
+		trace("not larger under BitLocker", status);
+	}
+	ExReleaseResourceLite(&vcb->lock);
+}
+
 static NTSTATUS
 grow(struct vcb *vcb, ULONGLONG bytes)
 {
 	GET_LENGTH_INFORMATION	length;
+	BOOLEAN			later, changed;
 	struct resize_job	job = { .vcb = vcb, .bytes = bytes };
-	NTSTATUS		status = commit(vcb, TRUE);
+	NTSTATUS		status;
 
+	grow_later(vcb);
+	status = commit(vcb, TRUE);
 	if (!NT_SUCCESS(status))
 		return status;
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
@@ -350,10 +425,20 @@ grow(struct vcb *vcb, ULONGLONG bytes)
 		if (bytes > job.disk || bytes < vcb->info.total_blocks * vcb->info.block_size)
 			status = STATUS_INVALID_PARAMETER;
 	}
-	if (NT_SUCCESS(status)) {
-		if (vcb->shrinking)
-			core_run(do_end, vcb);
+	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb);
+	if (NT_SUCCESS(status) && vcb->shrinking)
+		core_run(do_end, vcb);
+	if (later) {
+		vcb->grow_to = 0;
+		status = proof(vcb, vcb->proven, job.disk, TRUE, &changed);
+		if (NT_SUCCESS(status)) {
+			vcb->grow_since = KeQueryInterruptTime();
+			vcb->grow_to = job.disk;
+		}
+	} else if (NT_SUCCESS(status)) {
 		status = run(do_grow, &job);
+		if (NT_SUCCESS(status))
+			vcb->proven = job.disk;
 	}
 	if (NT_SUCCESS(status))
 		new_size(vcb, job.disk);
@@ -405,6 +490,8 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		job.busy = FALSE;
 		status = can_resize(vcb);
+		if (NT_SUCCESS(status) && vcb->grow_to)
+			status = STATUS_DEVICE_BUSY;
 		if (NT_SUCCESS(status) && bytes >= vcb->size)
 			status = STATUS_INVALID_PARAMETER;
 		if (NT_SUCCESS(status))
@@ -452,6 +539,7 @@ cut(struct vcb *vcb)
 		if (NT_SUCCESS(status))
 			status = commit(vcb, TRUE);
 		if (NT_SUCCESS(status))
+			vcb->proven = job.bytes;
 			new_size(vcb, job.bytes);
 	}
 	ExReleaseResourceLite(&vcb->lock);

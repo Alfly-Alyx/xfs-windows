@@ -477,7 +477,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->masked = masked;
 	vcb->vpb = vpb;
 	vcb->sector = geometry.BytesPerSector;
-	vcb->size = length.Length.QuadPart;
+	vcb->size = vcb->proven = length.Length.QuadPart;
 	vcb->super = super;
 	ExInitializeResourceLite(&vcb->lock);
 	ExInitializeRundownProtection(&vcb->disk_use);

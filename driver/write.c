@@ -1209,6 +1209,35 @@ trim_all(void)
 	} while (found);
 }
 
+static void
+grow_all(void)
+{
+	static ULONG	turn;
+	PLIST_ENTRY	e;
+	struct vcb	*vcb, *found;
+
+	turn++;
+	do {
+		found = NULL;
+		ExAcquireResourceSharedLite(&global.lock, TRUE);
+		for (e = global.vcbs.Flink; e != &global.vcbs && !found; e = e->Flink) {
+			vcb = CONTAINING_RECORD(e, struct vcb, link);
+			if (!vcb->grow_to || vcb->grow_turn == turn)
+				continue;
+			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+			vcb->grow_turn = turn;
+			vcb->opens++;
+			found = vcb;
+			ExReleaseResourceLite(&vcb->lock);
+		}
+		ExReleaseResourceLite(&global.lock);
+		if (found) {
+			grow_later(found);
+			release_vcb(found);
+		}
+	} while (found);
+}
+
 static VOID NTAPI
 background(PVOID arg)
 {
@@ -1221,6 +1250,7 @@ background(PVOID arg)
 		finish_closes();
 		commit_all();
 		trim_all();
+		grow_all();
 		delete_unused_vcbs();
 		FsRtlExitFileSystem();
 		trace(NULL, 0);
