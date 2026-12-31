@@ -151,6 +151,30 @@ printf 'mv un passage/a\nlink deux passage/b\nmv deux vrai/bas/c\nmv vrai/a pass
 fsd ecrire ops trace 512; mount -o loop v.img mnt
 [ $code = 0 ] && [ "$(cat mnt/vrai/d mnt/vrai/b mnt/vrai/sous/c 2>/dev/null | tr '\n' ' ')" = "un deux deux " ] && [ ! -e mnt/un ] && [ ! -e mnt/deux ] && ok "renommer et lier a travers un lien" || { ko "renommer et lier a travers un lien (code $code)"; ls -R mnt/vrai | head; grep -av '^[HF] ' win.log | head -5; }
 umount mnt
+# a file that changes while it is defragmented: nothing is damaged, and its content is right
+i=0
+for what in "rm d o" "truncate d 0" "truncate d 5000000" "truncate d 100" "mv d renomme" "refuse mv autre d" "link d second" "replace d 7000 9" "write d 3000000 6000000 9 c" "write d 3002368 6291456 9 d" "append d 12582912 3000000 1"; do
+	set -- $what; i=$((i + 1))
+	printf '%s\n' "write autre 0 50000 3 c" "write d 0 12582912 1 c" commit "during d $what" commit "hash d" >ops
+	[ "$what" = "rm d o" ] || [ "$what" = "mv d renomme" ] && sed -i '/^hash/d' ops
+	cp sain.img v.img; fsd ecrire ops trace 512; c1=$code; mount -o loop v.img mnt
+	python3 - "$what" mnt <<-'E2' >contenu 2>&1; c2=$?
+		import os, sys
+		w, root = sys.argv[1].split(), sys.argv[2]
+		pat = lambda seed, a, n: bytes((seed + o // 509) & 255 for o in range(a, a + n))
+		f, name = bytearray(pat(1, 0, 12582912)), "d"
+		n = [int(x) for x in w[2:] if x.isdigit()]
+		if w[0] == "rm": f = None
+		elif w[0] == "truncate": del f[n[0]:]
+		elif w[:2] == ["mv", "d"]: name = "renomme"
+		elif w[0] == "replace": f = pat(9, 0, 7000)
+		elif w[0] in ("write", "append"): f[n[0]:n[0] + n[1]] = pat(n[2], n[0], n[1])
+		p = os.path.join(root, name)
+		sys.exit(os.path.exists(p) if f is None else open(p, "rb").read() != f)
+	E2
+	umount mnt; xfs_repair -n v.img >repair.log 2>&1; c3=$?
+	[ $c1$c2$c3 = 000 ] && ok "pendant la defragmentation, $what" || { ko "pendant la defragmentation, $what ($c1 $c2 $c3)"; grep -a "ERREUR\|pendant la" win.log | head -5; head -3 contenu; }
+done
 # a disk that can be unplugged gets the data of a file that stays open; another one can wait
 echo "broken perdu" >ops; cp sain.img v.img; fsd ecrire ops trace 512 externe; [ $code = 0 ] && ok "ecriture refusee par le disque : Windows previent" || { ko "ecriture refusee par le disque (code $code)"; grep -av '^[HF] ' win.log | head -5; }
 for what in "" media; do
