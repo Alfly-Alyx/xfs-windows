@@ -3,7 +3,7 @@
 param($Files, $VeraCrypt)
 . $PSScriptRoot\volume_tools.ps1
 $dir = "$env:ProgramFiles\XFS for Windows"
-function Diskpart { $args | Set-Content dp.txt; diskpart /s dp.txt | Out-Null }
+function Diskpart { $args | Set-Content dp.txt; diskpart.exe /s dp.txt | Out-Null }
 Add-Type -TypeDefinition @'
 using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
 public static class Refused {

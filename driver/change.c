@@ -272,8 +272,7 @@ delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file)
 	InitializeListHead(&name->link);
 	if (job.gone) {
 		fcb->deleted = TRUE;
-		RemoveEntryList(&fcb->link);	/* the inode number too */
-		InitializeListHead(&fcb->link);
+		unlist_fcb(fcb);		/* the inode number too */
 		if (fcb->kind == FCB_FILE && file)
 			CcUninitializeCacheMap(file, &zero, NULL);
 	}
@@ -676,8 +675,7 @@ change:
 		status = core_status(job->r.error);
 	if (target_fcb && target_fcb != fcb && !target_fcb->ip) {
 		target_fcb->deleted = TRUE;
-		RemoveEntryList(&target_fcb->link);
-		InitializeListHead(&target_fcb->link);
+		unlist_fcb(target_fcb);
 	}
 	if (!NT_SUCCESS(status))
 		goto out;

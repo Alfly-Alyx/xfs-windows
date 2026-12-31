@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "fsd.h"
 
+#define CORE_STACK	(16 * 1024)
+
 struct call {
 	void	(*fn)(void *);
 	void	*arg;
@@ -26,8 +28,16 @@ core_run(void (*fn)(void *), void *arg)
 	ExAcquireResourceExclusiveLite(&global.core, TRUE);
 	STAT_END(STAT_CORE_WAIT, asked);
 	STAT_BEGIN(begun);
-	/* libxfs is made for larger stacks than the one of Windows */
-	status = KeExpandKernelStackAndCallout(on_big_stack, &c, MAXIMUM_EXPANSION_SIZE);
+	/*
+	 * libxfs is made for larger stacks than the one of Windows (24 Kio), but uses 9 Kio at most
+	 * in the tests. Changing the stack at each call has a cost: only when little is left.
+	 */
+	if (IoGetRemainingStackSize() >= CORE_STACK) {
+		fn(arg);
+		status = STATUS_SUCCESS;
+	} else {
+		status = KeExpandKernelStackAndCallout(on_big_stack, &c, MAXIMUM_EXPANSION_SIZE);
+	}
 	STAT_END(STAT_CORE, begun);
 	ExReleaseResourceLite(&global.core);
 	KeLeaveCriticalRegion();

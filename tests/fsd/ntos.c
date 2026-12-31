@@ -189,6 +189,15 @@ NTSTATUS NTAPI my_KeExpandKernelStackAndCallout(PEXPAND_STACK_CALLOUT fn, PVOID 
 	return STATUS_SUCCESS;
 }
 
+/* Sometimes little is left: the driver must then change of stack. */
+VOID NTAPI my_IoGetStackLimits(PULONG_PTR low, PULONG_PTR high)
+{
+	static ULONG	calls;
+
+	*low = ((ULONG_PTR)&low & ~(ULONG_PTR)4095) - (calls++ % 3 ? 20 * 1024 : 4 * 1024);
+	*high = *low + 24 * 1024;
+}
+
 /* --- MDL and IRP --- */
 
 PMDL NTAPI my_IoAllocateMdl(PVOID va, ULONG len, BOOLEAN sec, BOOLEAN quota, PIRP irp)
@@ -1426,7 +1435,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExDeleteResourceLite), S(ExAcquireResourceExclusiveLite), S(ExAcquireResourceSharedLite),
 	S(ExReleaseResourceLite), S(KeEnterCriticalRegion), S(KeLeaveCriticalRegion), S(KeInitializeEvent),
 	S(KeSetEvent), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
-	S(KeExpandKernelStackAndCallout), S(IoAllocateMdl), S(IoFreeMdl),
+	S(KeExpandKernelStackAndCallout), S(IoGetStackLimits), S(IoAllocateMdl), S(IoFreeMdl),
 	S(MmBuildMdlForNonPagedPool), S(MmProbeAndLockPages), S(MmMapLockedPagesSpecifyCache),
 	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IofCallDriver), S(IofCompleteRequest),
 	S(IoBuildDeviceIoControlRequest), S(IoCreateDevice), S(IoDeleteDevice), S(IoRegisterFileSystem),

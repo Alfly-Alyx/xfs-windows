@@ -81,6 +81,7 @@ struct fcb {
 	ULONG			attributes;
 	struct vcb		*vcb;
 	LIST_ENTRY		link;		/* vcb->fcbs */
+	LIST_ENTRY		same;		/* vcb->by_ino[]: same hash */
 	LONG			opens;		/* file objects */
 	LONG			handles;	/* without IRP_MJ_CLEANUP */
 	LIST_ENTRY		names;
@@ -129,6 +130,7 @@ struct vcb {				/* extension of the volume device */
 	PFILE_OBJECT	locker;
 	LIST_ENTRY	link;			/* global.vcbs */
 	LIST_ENTRY	fcbs;
+	PLIST_ENTRY	by_ino;			/* the same ones, by inode number */
 	LIST_ENTRY	notify;
 	PNOTIFY_SYNC	notify_sync;
 	ULONG		sector;			/* bytes per sector of the disk */
@@ -345,6 +347,8 @@ BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, in core_run */
 NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
 void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
+void	list_fcb(struct fcb *fcb);
+void	unlist_fcb(struct fcb *fcb);
 NTSTATUS check_volume(struct vcb *vcb);
 void	dismount(struct vcb *vcb);		/* vcb->lock exclusive */
 void	try_delete_vcb(struct vcb *vcb, LONG busy);

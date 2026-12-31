@@ -252,6 +252,8 @@ on_free(
 	if (!j || !j->on)
 		return;
 	j->freed = true;
+	libxfs_bcache_forget(mp->m_ddev_targp, bno, len,
+			     1U << mp->m_blkbb_log);
 	remember_free(j, BBTOB(bno), BBTOB(len));
 	first = (uint64_t)bno >> HASH_SHIFT;
 	last = (uint64_t)(bno + len - 1) >> HASH_SHIFT;
@@ -649,8 +651,10 @@ journal_start(
 	if (!j->table)
 		return -ENOMEM;
 	j->log = *log;
-	j->log.l_iclog_size = max(XLOG_BIG_RECORD_BSIZE,
-				  (int)log->l_iclog_roundoff);
+	/* large records, as Linux with logbsize=256k: fewer flushes; not in a small journal */
+	j->log.l_iclog_size = log->l_logBBsize >= BTOBB(64 * XLOG_MAX_RECORD_BSIZE) ?
+			XLOG_MAX_RECORD_BSIZE :
+			max(XLOG_BIG_RECORD_BSIZE, (int)log->l_iclog_roundoff);
 	j->mp = log->l_mp;
 	j->old_tail = old_tail;
 	j->fd = fd;

@@ -2,6 +2,34 @@
 /* Disk access: always waited for, with an IRP of our own. */
 #include "fsd.h"
 
+#define DISK_STACK	(10 * 1024)	/* for the drivers of the disk, filters included */
+
+struct call {
+	PDEVICE_OBJECT	dev;
+	PIRP		irp;
+	NTSTATUS	status;
+};
+
+static VOID NTAPI
+send_deep(PVOID arg)
+{
+	struct call	*c = arg;
+
+	c->status = IoCallDriver(c->dev, c->irp);
+}
+
+/* The core may have used a good part of the stack: see core_run(). */
+static NTSTATUS
+send(PDEVICE_OBJECT dev, PIRP irp)
+{
+	struct call	c = { dev, irp, STATUS_SUCCESS };
+
+	if (IoGetRemainingStackSize() < DISK_STACK &&
+	    NT_SUCCESS(KeExpandKernelStackAndCallout(send_deep, &c, MAXIMUM_EXPANSION_SIZE)))
+		return c.status;
+	return IoCallDriver(dev, irp);
+}
+
 static NTSTATUS NTAPI
 io_done(PDEVICE_OBJECT dev, PIRP irp, PVOID event)
 {
@@ -49,7 +77,7 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
 
 	/* io_done keeps the IRP: the event is always signalled */
-	(void)IoCallDriver(dev, irp);
+	(void)send(dev, irp);
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
 	if (done)
@@ -120,7 +148,7 @@ disk_flush(PDEVICE_OBJECT dev)
 	irp->Tail.Overlay.Thread = PsGetCurrentThread();
 	IoGetNextIrpStackLocation(irp)->MajorFunction = IRP_MJ_FLUSH_BUFFERS;
 	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
-	(void)IoCallDriver(dev, irp);
+	(void)send(dev, irp);
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
 	IoFreeIrp(irp);
@@ -143,7 +171,7 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 	if (!irp)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	IoGetNextIrpStackLocation(irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
-	status = IoCallDriver(dev, irp);
+	status = send(dev, irp);
 	if (status == STATUS_PENDING) {
 		KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 		status = ios.Status;

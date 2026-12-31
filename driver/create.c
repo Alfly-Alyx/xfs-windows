@@ -383,7 +383,7 @@ new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
 	fcb->tag = job->tag;
 	if (fcb->kind == FCB_FILE)
 		set_sizes(fcb, fcb->st.size);
-	InsertTailList(&vcb->fcbs, &fcb->link);
+	list_fcb(fcb);
 	*out = fcb;
 	return STATUS_SUCCESS;
 }

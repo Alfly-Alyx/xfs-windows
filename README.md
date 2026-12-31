@@ -90,7 +90,8 @@ optimized (0 with `/S`: the task will come back). The mutex
 the last non-zero code is returned.
 
 Setup also registers `xfsdefrag.exe` with VolFormat (`Optimize...` values of the `Checkers\XFS`
-key), for the `defrag` command that a future version of VolFormat may provide.
+key). The version of VolFormat that comes after 1.1 is to install a `defrag` command: with it, `defrag X:`
+also works on an XFS disk. VolFormat 1.1 does not have it: use `xfsdefrag.exe`.
 
 ## Check and repair
 

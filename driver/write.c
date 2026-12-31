@@ -1033,34 +1033,38 @@ finish_closes(void)
 static void
 flush_waiting(struct vcb *vcb)
 {
+	struct fcb	*some[32], *fcb;	/* the list can be long: several at a time */
 	PLIST_ENTRY	e;
-	struct fcb	*fcb;
 	NTSTATUS	status;
+	ULONG		i, n;
 
 	vcb->waiting = FALSE;
 	do {
-		fcb = NULL;
+		n = 0;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		if (!(vcb->flags & (VCB_LOST | VCB_DISMOUNTED))) {
-			for (e = vcb->fcbs.Flink; e != &vcb->fcbs && !fcb; e = e->Flink)
-				if (CONTAINING_RECORD(e, struct fcb, link)->waiting)
-					fcb = CONTAINING_RECORD(e, struct fcb, link);
+			for (e = vcb->fcbs.Flink; e != &vcb->fcbs && n < RTL_NUMBER_OF(some); e = e->Flink) {
+				fcb = CONTAINING_RECORD(e, struct fcb, link);
+				if (fcb->waiting) {
+					fcb->opens++;
+					some[n++] = fcb;
+				}
+			}
 		}
-		if (fcb)
-			fcb->opens++;
 		ExReleaseResourceLite(&vcb->lock);
-		if (!fcb)
-			break;
-		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-		fcb->waiting = FALSE;
-		status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
-		ExReleaseResourceLite(&fcb->resource);
-		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		if (!NT_SUCCESS(status) && !IsListEmpty(&fcb->names))
-			tell_lost(vcb, &NAME_OF(fcb)->path);
-		put_fcb(fcb);
-		ExReleaseResourceLite(&vcb->lock);
-	} while (TRUE);
+		for (i = 0; i < n; i++) {
+			fcb = some[i];
+			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+			fcb->waiting = FALSE;
+			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
+			ExReleaseResourceLite(&fcb->resource);
+			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+			if (!NT_SUCCESS(status) && !IsListEmpty(&fcb->names))
+				tell_lost(vcb, &NAME_OF(fcb)->path);
+			put_fcb(fcb);
+			ExReleaseResourceLite(&vcb->lock);
+		}
+	} while (n);
 }
 
 static void

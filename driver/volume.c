@@ -25,6 +25,7 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	fcb->kind = kind;
 	ExInitializeResourceLite(&fcb->map_lock);
 	InitializeListHead(&fcb->link);
+	InitializeListHead(&fcb->same);
 	InitializeListHead(&fcb->names);
 	return STATUS_SUCCESS;
 }
@@ -50,7 +51,7 @@ put_fcb(struct fcb *fcb)
 {
 	if (--fcb->opens || fcb->kind == FCB_VOLUME)
 		return;
-	RemoveEntryList(&fcb->link);
+	unlist_fcb(fcb);
 	map_cut(fcb, 0);		/* gives back the promised space */
 	if (fcb->ip)
 		core_run(do_iput, fcb->ip);
@@ -59,14 +60,41 @@ put_fcb(struct fcb *fcb)
 	ExFreePoolWithTag(fcb, TAG_FSD);
 }
 
+/* Windows keeps many files open for its cache, long after their close. */
+#define INO_BUCKETS	4096
+
+static PLIST_ENTRY
+bucket(struct vcb *vcb, uint64_t ino)
+{
+	return &vcb->by_ino[(ino * 0x9e3779b97f4a7c15ULL) >> 52];
+}
+
+/* fcb->st.ino is known. vcb->lock exclusive. */
+void
+list_fcb(struct fcb *fcb)
+{
+	InsertTailList(&fcb->vcb->fcbs, &fcb->link);
+	InsertHeadList(bucket(fcb->vcb, fcb->st.ino), &fcb->same);
+}
+
+/* Its inode number is free, or it goes away. */
+void
+unlist_fcb(struct fcb *fcb)
+{
+	RemoveEntryList(&fcb->link);
+	InitializeListHead(&fcb->link);
+	RemoveEntryList(&fcb->same);
+	InitializeListHead(&fcb->same);
+}
+
 struct fcb *
 find_fcb(struct vcb *vcb, uint64_t ino)
 {
-	PLIST_ENTRY	e;
+	PLIST_ENTRY	head = bucket(vcb, ino), e;
 	struct fcb	*fcb;
 
-	for (e = vcb->fcbs.Flink; e != &vcb->fcbs; e = e->Flink) {
-		fcb = CONTAINING_RECORD(e, struct fcb, link);
+	for (e = head->Flink; e != head; e = e->Flink) {
+		fcb = CONTAINING_RECORD(e, struct fcb, same);
 		if (fcb->st.ino == ino)
 			return fcb;
 	}
@@ -202,6 +230,8 @@ free_vcb(struct vcb *vcb)
 		FsRtlNotifyUninitializeSync(&vcb->notify_sync);
 	if (vcb->volume.lock)
 		uninit_fcb(&vcb->volume);
+	if (vcb->by_ino)
+		ExFreePoolWithTag(vcb->by_ino, TAG_FSD);
 	if (vcb->super)
 		ExFreePoolWithTag(vcb->super, TAG_FSD);
 	if (vcb->spare_vpb)
@@ -368,6 +398,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	struct vcb		*vcb;
 	PUCHAR			super;
 	BOOLEAN			masked = FALSE;
+	ULONG			i;
 	NTSTATUS		status;
 	KIRQL			irql;
 
@@ -436,7 +467,10 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
 	status = init_fcb(&vcb->volume, vcb, FCB_VOLUME);
-	if (NT_SUCCESS(status) && !vcb->spare_vpb)
+	vcb->by_ino = ExAllocatePoolWithTag(NonPagedPoolNx, INO_BUCKETS * sizeof(*vcb->by_ino), TAG_FSD);
+	for (i = 0; vcb->by_ino && i < INO_BUCKETS; i++)
+		InitializeListHead(&vcb->by_ino[i]);
+	if (NT_SUCCESS(status) && (!vcb->spare_vpb || !vcb->by_ino))
 		status = STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status)) {
 		__try {			/* raises an exception when out of memory */

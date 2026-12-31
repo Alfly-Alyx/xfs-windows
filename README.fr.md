@@ -97,7 +97,9 @@ incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec ou
 si Windows ne donne pas de disque pour un volume chiffré. Avec `/C`, c'est le dernier code non nul.
 
 L'installation déclare aussi `xfsdefrag.exe` à VolFormat (valeurs `Optimize...` de la clé
-`Checkers\XFS`), pour la commande `defrag` qu'une prochaine version de VolFormat pourra fournir.
+`Checkers\XFS`). La version de VolFormat qui suivra la 1.1 doit installer une commande `defrag` : avec
+elle, `defrag X:` fonctionne aussi sur un disque XFS. VolFormat 1.1 ne l'a pas : utilisez
+`xfsdefrag.exe`.
 
 ## Vérification et réparation
 

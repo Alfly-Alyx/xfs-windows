@@ -1020,6 +1020,51 @@ libxfs_bcache_flush(void)
 	cache_flush(libxfs_bcache);
 }
 
+/*
+ * XFS for Windows: freed blocks. A buffer that is still dirty there, such as the attributes
+ * of a deleted file, must not be written any more: the block may already hold file data.
+ * Those of a transaction are left to it.
+ */
+static void
+forget_buf(
+	struct cache_node	*node,
+	struct xfs_buftarg	*btp,
+	xfs_daddr_t		bno,
+	int64_t			bblen)
+{
+	struct xfs_buf		*bp = container_of(node, struct xfs_buf, b_node);
+
+	if (bp->b_target->bt_bdev != btp->bt_bdev || bp->b_transp ||
+	    bp->b_cache_key < bno || bp->b_cache_key >= bno + bblen)
+		return;
+	bp->b_flags |= LIBXFS_B_STALE;
+	bp->b_flags &= ~(LIBXFS_B_DIRTY | LIBXFS_B_UPTODATE);
+}
+
+/* step: sectors of a block; a buffer never starts elsewhere. */
+void
+libxfs_bcache_forget(
+	struct xfs_buftarg	*btp,
+	xfs_daddr_t		bno,
+	int64_t			bblen,
+	unsigned int		step)
+{
+	struct cache		*c = libxfs_bcache;
+	struct xfs_bufkey	key = { .buftarg = btp };
+	struct list_head	*head, *pos;
+	int64_t			i, n = bblen / step;
+	bool			all = n >= c->c_hashsize;
+
+	for (i = 0; i < (all ? c->c_hashsize : n); i++) {
+		key.blkno = bno + i * step;
+		head = &c->c_hash[all ? i : c->hash(&key, c->c_hashsize,
+						    c->c_hashshift)].ch_list;
+		for (pos = head->next; pos != head; pos = pos->next)
+			forget_buf(list_entry(pos, struct cache_node, cn_hash),
+				   btp, bno, bblen);
+	}
+}
+
 int
 libxfs_bcache_overflowed(void)
 {
