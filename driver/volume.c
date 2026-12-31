@@ -1003,6 +1003,7 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_EXTEND_VOLUME:
 	case FSCTL_SHRINK_VOLUME:
 	case FSCTL_GET_NTFS_VOLUME_DATA:
+	case FSCTL_GET_COMPRESSION:
 		return resize_fsctl(vcb, irp, sp);
 	case FSCTL_SET_SPARSE:
 		/* an XFS file can always have holes */

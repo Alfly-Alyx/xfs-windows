@@ -482,6 +482,16 @@ resize_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	ULONGLONG			sectors;
 	NTSTATUS			status;
 
+	if (code == FSCTL_GET_COMPRESSION) {
+		/* without this answer, Disk Management warns that the content will be erased */
+		if (resizer_of(irp) == RESIZER_NONE)
+			return STATUS_INVALID_DEVICE_REQUEST;
+		if (!in || sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(USHORT))
+			return STATUS_INVALID_PARAMETER;
+		*(PUSHORT)in = COMPRESSION_FORMAT_NONE;
+		irp->IoStatus.Information = sizeof(USHORT);
+		return STATUS_SUCCESS;
+	}
 	if (code == FSCTL_GET_NTFS_VOLUME_DATA)
 		return resizer_of(irp) == RESIZER_NONE ? STATUS_INVALID_DEVICE_REQUEST :
 			ntfs_numbers(vcb, irp, sp->Parameters.FileSystemControl.OutputBufferLength);

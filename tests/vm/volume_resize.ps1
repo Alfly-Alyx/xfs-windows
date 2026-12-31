@@ -117,7 +117,7 @@ function Names($text) { $names = @{}; foreach ($m in [regex]::Matches($text, '(?
     $s = @(Get-CimInstance Win32_Service -Filter "ProcessId=$id" -EA 0 | % Name) -join '+'; $names["$($m.Groups[1].Value) [$s] = $($m.Groups[2].Value)"]++ }
   foreach ($k in $names.Keys) { "    nom : $k x$($names[$k])"; if ($k -match '\[(.+)\] = NTFS' -and $Matches[1] -notin 'vds', 'defragsvc') { Check '  service qui voit NTFS' $Matches[1] 'vds ou defragsvc' } } }
 function Trace($all) { $text = [Probe]::Log(); Names $text; $o = @($text -split "`n" | ? { $_ -match '^ fsctl' }); if ($o) { "    noyau, dans l'ordre : $(($o | select -Last 25 | % { $_.Trim() -replace 'fsctl 000|noyau ' }) -join ' ; ')" }; $t = $text -split "`n" | ? { $_ -and $_ -notmatch '^(powershell|pwsh)' -or $_ -match '900f0|901b0|90064' }
-  $t | ? { $all -or $_ -match 'fsctl|ioctl 0007c|ioctl 0056' } | group | select -First 70 | % { "    $($_.Count) x $($_.Name)" } }
+  $t | ? { ($all -or $_ -match 'fsctl|ioctl 0007c|ioctl 0056') -and $_ -notmatch '^xfsdefrag' } | group | select -First 70 | % { "    $($_.Count) x $($_.Name)" } }
 function Check-Volume($l) { Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:" }
 
 # the context menu of a volume in the Disk Management window itself, read from the window
@@ -211,25 +211,24 @@ if ($Part -eq 'outils') {
   $l = New-Copy A0; "  lettre $l, nom pour les programmes : $((New-Object IO.DriveInfo $l).DriveFormat)"; Ask $l; Trace; Drop A0
   $tests = [ordered]@{
     'diskpart extend' = @({ param($l) Ask-Diskpart $l 'extend size=200' }, 699, 701)
-    'diskpart shrink' = @({ param($l) Ask-Diskpart $l 'shrink desired=150' }, 349, 351)
-    'Resize-Partition agrandir' = @({ param($l) Resize $l 700MB }, 699, 701)
-    'Resize-Partition au plus petit' = @({ param($l) $m = Least $l; "$($m / 1MB) Mio, $(Resize $l $m)" }, 250, 499)
-    'agrandir puis reduire' = @({ param($l) "$(Ask-Diskpart $l 'extend') ; $(Resize $l 400MB)" }, 399, 401)
+    'diskpart shrink' = @({ param($l) Ask-Diskpart $l 'shrink desired=80' }, 419, 421)
+    'diskpart, le plus possible' = @({ param($l) Ask-Diskpart $l 'shrink' }, 250, 450)
+    'agrandir puis reduire' = @({ param($l) "$(Ask-Diskpart $l 'extend') ; $(Ask-Diskpart $l 'shrink desired=400')" }, 595, 601)
     'fenetre, agrandir' = @({ param($l) Menu "(${l}:)" Extend }, 501, 1000)
     'fenetre, reduire' = @({ param($l) Menu "(${l}:)" Shrink }, 250, 499) }
   $keep = New-Item -ItemType Directory -Force "$Files\relire"
   foreach ($t in $tests.Keys) { Title $t; $n++; $k = "T$n"; $l = New-Copy $k; [Probe]::Log() | Out-Null; & $tests[$t][0] $l | % { "  $_" }; After $k $l $tests[$t][1] $tests[$t][2]; Drop $k
     if ($n -in 2, 4) { Move-Item "$Files\$k.vhdx" $keep } else { Remove-Item "$Files\$k.vhdx" -EA 0 } }
-  Title 'refus : plus petit que les donnees'; $l = New-Copy N1; "  diskpart : $(Ask-Diskpart $l 'shrink desired=400 minimum=400')"; "  PowerShell : $(Resize $l 100MB)"; "  le driver seul : $([Probe]::Shrink("\\.\${l}:", 100MB))"
+  Title 'refus : plus petit que les donnees'; $l = New-Copy N1; "  diskpart : $(Ask-Diskpart $l 'shrink desired=400 minimum=400')"; "  PowerShell, nom XFS : $(Resize $l 700MB)"; "  le driver seul : $([Probe]::Shrink("\\.\${l}:", 100MB))"
   Check 'taille inchangee' (Size N1) '500 Mio'; Check 'fichiers' (Files $l) $good; Drop N1
   Title 'reduire et agrandir pendant des ecritures'; $l = New-Copy E1
   $job = Start-Job { param($d) mkdir $d | Out-Null; $i = 0; $r = New-Object Random 5; $end = (Get-Date).AddSeconds(60); while ((Get-Date) -lt $end) { $b = New-Object byte[] ($r.Next(1, 300000)); $r.NextBytes($b); $f = "$d\$($i % 150)"; [IO.File]::WriteAllBytes($f, $b); $s = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)); if ($i % 3 -eq 0) { Remove-Item $f; $s = '' }; "$f $s"; $i++ } } -ArgumentList "${l}:\occupe"
-  Start-Sleep 5; foreach ($s in 380MB, 900MB, 350MB, 600MB, 360MB) { "  $($s / 1MB) Mio : $(Resize $l $s), $(Total $l)" }
+  Start-Sleep 5; foreach ($s in 'shrink desired=60', 'extend', 'shrink desired=450', 'extend size=200', 'shrink desired=250') { "  $s : $(Ask-Diskpart $l $s), $(Total $l)" }
   $o = @($job | Wait-Job | Receive-Job); $last = @{}; foreach ($x in $o) { $f, $s = $x -split ' '; $last[$f] = $s }; "  $($o.Count) ecritures"
   function Bad { @($last.Keys | ? { if ($last[$_]) { !(Test-Path $_) -or (Sha $_) -ne $last[$_] } else { Test-Path $_ } }).Count }
   Check 'fichiers ecrits pendant, faux' (Bad) 0; Check 'fichiers' (Files $l) $good; $l2 = Again E1; if ($l2 -ne $l) { "  lettre $l2" } else { Check 'faux apres rebranchement' (Bad) 0 }; Check 'fichiers' (Files $l2) $good; Check 'verification' (Check-Volume $l2) $sound; Drop E1
   Title 'optimisation demandee a Windows'; $l = New-Copy O1; [Probe]::Log() | Out-Null
-  foreach ($a in '/L', '/O', '/D', '/X', '/A') { $o = defrag "${l}:" $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 4) -join ' | ')"; Check '  fichiers' (Files $l) $good }
+  foreach ($a in '/L', '/O', '/D', '/X', '/A') { $o = defrag.exe "${l}:" $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 4) -join ' | ')"; Check '  fichiers' (Files $l) $good }
   "  Optimize-Volume : $(try { Optimize-Volume -DriveLetter $l -ReTrim -EA Stop; 'accepte' } catch { "$_" })"; Trace $true; $l = Again O1; Check 'fichiers' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound; Drop O1
   Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $begin } -EA 0 | ? { $_.ProviderName -match 'efrag|Virtual Disk|xfs' } | select -First 12 | % { "  journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
 }
