@@ -54,7 +54,7 @@ $ours = 'XFSd', 'XFSc', 'XLuk'
 function Ours($t) { $n = 0; $b = 0; foreach ($k in $ours) { if ($t.ContainsKey($k)) { $n += $t[$k][0]; $b += $t[$k][1] } }; $n, $b }
 # Windows gives some things back a little later: the smallest count of ours in a few seconds
 function Snapshot($least) { foreach ($i in 1..40) { $t = [Pool]::Tags(); $n = (Ours $t)[0]; if (!$best -or $n -lt (Ours $best)[0]) { $best = $t }; if ($null -ne $least -and $n -le $least) { break }; if ($null -eq $least -and $i -ge 12) { break }; Start-Sleep -Milliseconds 500 }; $best }
-function Seen($name) { Disk $name attach; foreach ($i in 1..30) { if (Test-Path V:\) { return }; Start-Sleep -Milliseconds 300 } }
+function Seen($name) { Disk $name attach; foreach ($i in 1..30) { if (Test-Path V:\garde) { return }; Start-Sleep -Milliseconds 300 }; if ($script:gone++ -gt 3) { "ECHEC  $name ne revient pas sur V:"; exit 1 } }
 $grown = @{}
 # $do once per round, ending without any disk of the test; the first rounds are not counted
 function Rounds($what, $fs, $count, $do) {
@@ -69,14 +69,13 @@ function Rounds($what, $fs, $count, $do) {
   $o = $grown["$what|NTFS"]; if ($fs -ne 'NTFS' -and $o) { "  A REGARDER, seulement avec $fs : $(@($more.Keys | ? { !$o.ContainsKey($_) } | sort | % { $more[$_] }) -join ' ; ')" } }
 
 Title 'preparation'; $t = Snapshot $null; "  au depart, sans disque XFS : $((Ours $t)[0]) blocs, $((Ours $t)[1]) octets"
+# one after the other: the letter goes to the last disk that asked for it
 foreach ($fs in 'NTFS', 'XFS') {
   "create vdisk file=$Files\M$fs.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
   if ($fs -eq 'XFS') { Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' MEMOIRE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
-  [IO.File]::WriteAllBytes('V:\garde', (New-Object byte[] 3MB)); Check 'monte' (New-Object IO.DriveInfo V).DriveFormat $fs; Disk "M$fs" detach }
-
-foreach ($fs in 'NTFS', 'XFS') {
+  [IO.File]::WriteAllBytes('V:\garde', (New-Object byte[] 3MB)); Check 'monte' (New-Object IO.DriveInfo V).DriveFormat $fs; Disk "M$fs" detach
   Title "brancher, lire, retirer : $fs"
-  Rounds 'brancher' $fs 25 { Seen "M$fs"; "lu $([IO.File]::ReadAllBytes('V:\garde').Length)"; Disk "M$fs" detach }
+  Rounds 'brancher' $fs 25 { Seen "M$fs"; "lu $(try { [IO.File]::ReadAllBytes('V:\garde').Length } catch { 'rien' })"; Disk "M$fs" detach }
   Title "travail sur les fichiers : $fs"
   Rounds 'fichiers' $fs 12 { Seen "M$fs"; "fautes $([Job]::Files('V:', 400))"
     if ($fs -eq 'XFS') { "defrag $((Defrag V: /O) -replace ',.*')"; "chkdsk $((Uxfs $uxfs V:) -replace '.*(ChkdskEx \d etat \d).*', '$1')" }
@@ -99,6 +98,11 @@ Title 'LUKS : deverrouiller et verrouiller'
 function Luks($a) { $p = Start-Process "$dir\xfsunlock.exe" $a -RedirectStandardInput "$pwd\cle" -RedirectStandardOutput out.txt -PassThru; $h = $p.Handle; if (!$p.WaitForExit(60000)) { $p.Kill(); 'sans fin' } else { $p.ExitCode } }
 Rounds 'LUKS' XFS 12 { Disk LUKS attach; $l = "$(Letter LUKS)"; "deverrouille $(Luks "/stdin ${l}:")"; "lu $((New-Object IO.DriveInfo $l).DriveFormat)"; "verrouille $(Luks "/stdin /lock ${l}:")"; "encore $(Luks "/stdin ${l}:")"; Disk LUKS detach }
 
+Title 'menus du clic droit, dans ce programme'
+$me = Get-Process -Id $pid; function Mine { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); $me.Refresh(); $me.HandleCount, [Pool]::GetGuiResources($me.Handle, 0), [int]($me.PrivateMemorySize64 / 1KB) }
+Seen MXFS; foreach ($l in 'C', 'V') { foreach ($i in 1..50) { $u = Verbs $l }; $a = Mine; foreach ($i in 1..300) { $u = Verbs $l }; $z = Mine
+  "  ${l}: 300 menus [$u] : $($z[0] - $a[0]) poignees, $($z[1] - $a[1]) objets graphiques, $($z[2] - $a[2]) Kio de plus" }
+Disk MXFS detach
 Title 'BitLocker : verrouiller et deverrouiller'
 Enable-Feature; $secret = ConvertTo-SecureString $pass -AsPlainText -Force; $bitlocker = $true
 "create vdisk file=$Files\MB.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
@@ -108,9 +112,4 @@ Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' MEMOIRE
 Rounds 'BitLocker' XFS 10 { "deverrouille $(Unlock bitlocker V)"; "$((New-Object IO.DriveInfo V).DriveFormat), fautes $([Job]::Files('V:', 100))"; "verrouille $(Lock V)" }
 Disk MB detach
 
-Title 'menus du clic droit, dans ce programme'
-$me = Get-Process -Id $pid; function Mine { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); $me.Refresh(); $me.HandleCount, [Pool]::GetGuiResources($me.Handle, 0), [int]($me.PrivateMemorySize64 / 1KB) }
-Seen MXFS; foreach ($l in 'C', 'V') { foreach ($i in 1..50) { $u = Verbs $l }; $a = Mine; foreach ($i in 1..300) { $u = Verbs $l }; $z = Mine
-  "  ${l}: 300 menus [$u] : $($z[0] - $a[0]) poignees, $($z[1] - $a[1]) objets graphiques, $($z[2] - $a[2]) Kio de plus" }
-Disk MXFS detach
 $t = Snapshot $null; ''; "a la fin, sans disque XFS : $((Ours $t)[0]) blocs, $((Ours $t)[1]) octets ; echecs : $script:bad"; exit $script:bad
