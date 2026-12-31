@@ -19,10 +19,10 @@ index 0b3a262..89d55d6 100644
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
  			disk_write(vcb->target, buf, len, off)));
 diff --git a/driver/main.c b/driver/main.c
-index e37de1d..5a31ac1 100644
+index e37de1d..9ab94c1 100644
 --- a/driver/main.c
 +++ b/driver/main.c
-@@ -231,10 +231,134 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -231,10 +231,146 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -31,7 +31,7 @@ index e37de1d..5a31ac1 100644
 +static char		*probe_text;
 +static ULONG		probe_len;
 +static FAST_MUTEX	probe_lock;
-+ULONG			probe_mode;		/* 1: allow BitLocker; the rest / 256: ms before each write */
++ULONG			probe_mode;		/* 1: allow BitLocker; 2: tell it about the size; the rest / 256: ms before each write */
 +#define PROBE_MAX	(256 << 10)
 +#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
 +#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -119,6 +119,18 @@ index e37de1d..5a31ac1 100644
 +	ExReleaseFastMutex(&probe_lock);
 +}
 +
++void
++probe_note(const char *what, NTSTATUS status, ULONGLONG value)
++{
++	struct probe	p = { .n = 0 };
++
++	probe_text_add(&p, "fsctl driver ");
++	probe_text_add(&p, what);
++	probe_text_add(&p, " ");
++	probe_hex(&p, value, 12);
++	probe_end(&p, status, FALSE);
++}
++
 +/* on \Xfs. TRUE: it was for the tests */
 +static BOOLEAN
 +probe_control(PDEVICE_OBJECT dev, PIRP irp, NTSTATUS *status)
@@ -158,7 +170,7 @@ index e37de1d..5a31ac1 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -242,13 +366,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -242,13 +378,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -177,7 +189,7 @@ index e37de1d..5a31ac1 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -329,6 +457,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -329,6 +469,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -208,18 +220,39 @@ index 0c544fc..4bc2c01 100644
  		status = set_mask(vcb, TRUE);
  		if (NT_SUCCESS(status))
 diff --git a/driver/resize.c b/driver/resize.c
-index 1333900..46aa5cf 100644
+index 1333900..1baa4a5 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,28 @@
   * nobody else, get the name NTFS, and the few numbers of NTFS that they compute with.
   */
  #include "fsd.h"
 +extern ULONG probe_mode;
++void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
++
++/* 2: the requests of ntddvol.h, that nobody documents; does BitLocker answer? */
++static void
++probe_size(struct vcb *vcb, ULONGLONG size)
++{
++	ULONGLONG	least = 0;
++	NTSTATUS	status;
++
++	if (!(probe_mode & 2))
++		return;
++	if (!size) {
++		status = disk_ioctl(vcb->target, 0x560054, NULL, 0, NULL, 0);
++		probe_note("UPDATE_PROPERTIES", status, vcb->size);
++		return;
++	}
++	status = disk_ioctl(vcb->target, 0x564058, NULL, 0, &least, sizeof(least));
++	probe_note("QUERY_MINIMUM_SHRINK_SIZE", status, least);
++	status = disk_ioctl(vcb->target, 0x56C05C, &size, sizeof(size), NULL, 0);
++	probe_note("PREPARE_FOR_SHRINK", status, size);
++}
  
  /* --- Who asks --- */
  
-@@ -293,9 +294,8 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
+@@ -293,9 +315,8 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
  
  	if (!has_bitlocker(vcb))
  		return STATUS_SUCCESS;
@@ -231,7 +264,24 @@ index 1333900..46aa5cf 100644
  	/* they can have changed since the mount */
  	if (!find_areas(vcb) || !vcb->nr_areas)
  		return STATUS_NOT_SUPPORTED;
-@@ -444,10 +444,8 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
+@@ -334,6 +355,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+ 	if (NT_SUCCESS(status))
+ 		new_size(vcb, job.disk);
+ 	ExReleaseResourceLite(&vcb->lock);
++	if (NT_SUCCESS(status))
++		probe_size(vcb, 0);
+ 	return status;
+ }
+ 
+@@ -377,6 +400,7 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
+ 	BOOLEAN			more = TRUE;
+ 	NTSTATUS		status;
+ 
++	probe_size(vcb, bytes);
+ 	do {
+ 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+ 		job.busy = FALSE;
+@@ -444,10 +468,8 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
  	*bytes = max(job.least, (vcb->info.total_blocks / 100) * vcb->info.block_size);
  	for (i = 0; i < vcb->nr_areas; i++)
  		*bytes = max(*bytes, vcb->areas[i].off + vcb->areas[i].len);
