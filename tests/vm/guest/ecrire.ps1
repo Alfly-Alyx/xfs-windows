@@ -47,6 +47,7 @@ Essai 'jonction vers C:' { Test-Path "$l\jc\load.exe" }
 Essai 'lien casse et boucle : erreur, pas de blocage' { $e = 0; foreach ($n in 'casse', 'boucle') { try { [IO.File]::ReadAllText("$l\$n") } catch { $e++ } }; $e -eq 2 }
 Note "dir : $((cmd /c "dir /A $l" | Select-String '<') -join ' ; ')"
 Essai 'types vus par PowerShell' { "$((Get-Item "$l\jonc").LinkType) $((Get-Item "$l\drel").LinkType) $((Get-Item "$l\rel").LinkType)" -eq 'Junction SymbolicLink SymbolicLink' }
+Essai 'dossier : pas un lien physique' { cmd /c "mklink /H $v\cible\g $v\cible\f" | Out-Null; $r = "[$((Get-Item "$v\cible").LinkType)] $((Get-Item "$v\cible\g").LinkType)"; Remove-Item "$v\cible\g"; $r -eq '[] HardLink' }
 Essai 'fsutil reparsepoint' { (fsutil reparsepoint query "$l\jonc") -join ' ' -match '0xa0000003' }
 Essai 'ecrire a travers un lien' { Add-Content "$l\rel" 'deux'; (Get-Content "$v\cible\f").Count -eq 2 -and (Get-Item "$l\rel").LinkType -eq 'SymbolicLink' }
 Essai 'supprimer un lien laisse la cible' { cmd /c "rmdir $l\drel & rmdir $l\jonc & del $l\abs" | Out-Null; !(Test-Path "$l\drel") -and !(Test-Path "$l\jonc") -and (Test-Path "$v\cible\f") }

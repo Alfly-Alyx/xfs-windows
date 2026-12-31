@@ -71,7 +71,8 @@ fill_standard(const struct fcb *fcb, const struct ccb *ccb, FILE_STANDARD_INFORM
 	RtlZeroMemory(s, sizeof(*s));
 	s->AllocationSize.QuadPart = file_allocated(&fcb->st);
 	s->EndOfFile.QuadPart = file_size(&fcb->st);
-	s->NumberOfLinks = fcb->deleted ? 0 : fcb->st.nlink;
+	/* a directory: "." and ".." are not links for Windows, NTFS says 1 */
+	s->NumberOfLinks = fcb->deleted ? 0 : fcb->kind == FCB_DIR ? 1 : fcb->st.nlink;
 	s->DeletePending = fcb->deleted || (ccb && ccb->name && ccb->name->deleting);
 	s->Directory = is_directory(fcb);
 }
