@@ -43,6 +43,54 @@ xc_write_supers(
 }
 
 /*
+ * The copies of the superblock follow it, as when Linux grows a volume: after a power cut, some
+ * can be late. The one of the second group is written last, on its own: if it is right, all are.
+ */
+int
+xc_write_copies(
+	struct xc_vol		*vol,
+	uint32_t		end)
+{
+	int			fd = vol->xi.data.fd, error;
+
+	error = xc_write_supers(vol, 2, end);
+	if (!error)
+		error = xc_disk_sync(fd);
+	if (!error)
+		error = xc_disk_flush(fd);
+	return error ? error : xc_write_supers(vol, 1, 2);
+}
+
+/* At the mount: a resize was cut. xfs_repair believes the copies when most of them agree. */
+int
+xc_check_copies(
+	struct xc_vol		*vol)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct xfs_sb		*sb = &mp->m_sb;
+	struct xfs_dsb		*copy;
+	bool			late;
+	int			error = 0;
+
+	if (sb->sb_agcount < 2)
+		return 0;
+	copy = malloc(sb->sb_sectsize);
+	if (!copy)
+		return -ENOMEM;
+	if (pread(vol->xi.data.fd, copy, sb->sb_sectsize,
+		  BBTOB(XFS_AG_DADDR(mp, 1, XFS_SB_DADDR))) != sb->sb_sectsize)
+		error = -EIO;
+	/* anything else that is wrong there is for xfs_repair */
+	late = !error && copy->sb_magicnum == cpu_to_be32(XFS_SB_MAGIC) &&
+		!memcmp(&copy->sb_uuid, &sb->sb_uuid, sizeof(sb->sb_uuid)) &&
+		(be64_to_cpu(copy->sb_dblocks) != sb->sb_dblocks ||
+		 be32_to_cpu(copy->sb_agcount) != sb->sb_agcount ||
+		 be64_to_cpu(copy->sb_logstart) != sb->sb_logstart);
+	free(copy);
+	return late ? xc_write_copies(vol, sb->sb_agcount) : error;
+}
+
+/*
  * The new groups are out of the volume until its superblock changes: written in their place, not
  * in the journal. A replay by Linux refuses blocks past the end of the volume.
  */
@@ -159,9 +207,9 @@ do_resize(
 	if (!error)
 		error = xc_log_counters(vol);
 	if (!error)
-		error = xc_write_supers(vol, 1, old);
-	if (!error)
 		error = journal_commit(&vol->journal);
+	if (!error)
+		error = xc_write_copies(vol, old);
 	if (error)
 		return xc_op_done(vol, true, error);
 
@@ -231,9 +279,8 @@ xc_drop_groups(
 		error = xc_disk_sync(fd);
 	if (!error)
 		error = xc_disk_flush(fd);
-	/* the copies: as when Linux grows a volume, xfs_repair can find them late after a cut */
 	if (!error)
-		error = xc_write_supers(vol, 1, count);
+		error = xc_write_copies(vol, count);
 	if (!error)
 		error = xc_disk_sync(fd);
 	j->on = true;

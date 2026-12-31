@@ -2387,7 +2387,7 @@ step_shrink(
 		}
 		error = switch_log(s);
 		if (!error)
-			error = xc_op_done(vol, true, xc_write_supers(vol, 1, mp->m_sb.sb_agcount));
+			error = xc_op_done(vol, true, xc_write_copies(vol, mp->m_sb.sb_agcount));
 		if (error)
 			return error;
 		allow_inodes(s, false);

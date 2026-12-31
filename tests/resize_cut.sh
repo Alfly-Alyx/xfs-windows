@@ -13,7 +13,7 @@ cat >"$W/nous" <<FIN
 exec env -i PATH="$PATH" HOME="$W" WINEDEBUG=-all WINEPREFIX=${WINEPREFIX:-/tmp/wine} \
   WINELOADER=/usr/lib/wine/wine64 /usr/lib/wine/wine64 $EXE "\$@" 2>/dev/null
 FIN
-chmod +x "$W/nous"
+chmod +x "$W/nous"; export NOUS="[\"$W/nous\"]"
 CASES=(
   "0 4096 300m 300m 700m -m rmapbt=1"
   "0 1024 300m 300m 700m -b size=1024"

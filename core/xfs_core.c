@@ -393,7 +393,9 @@ replay_in_memory(
 	if (error)
 		return error;
 	error = replay_finish(mp, &intents, &nr, &nr_unlinked, &what);
-	return error ? error : journal_commit(&vol->journal);
+	if (!error)
+		error = journal_commit(&vol->journal);
+	return error || !vol->writable ? error : xc_check_copies(vol);
 }
 
 /* Journal already empty: continue after its end. */
@@ -417,7 +419,9 @@ start_clean(
 		error = xc_disk_flush(fd);
 	if (!error)
 		error = journal_start(&vol->journal, log, fd, 0);
-	return error ? error : reserve_blocks(vol);
+	if (!error)
+		error = reserve_blocks(vol);
+	return error ? error : xc_check_copies(vol);
 }
 
 struct journal *

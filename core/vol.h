@@ -45,6 +45,8 @@ int xc_op_done(struct xc_vol *vol, bool dirty, int error);
 int xc_op_cancel(struct xc_vol *vol, struct xfs_trans *tp, int error);
 /* Copies of the superblock at the start of the groups first to end - 1 (resize.c). */
 int xc_write_supers(struct xc_vol *vol, uint32_t first, uint32_t end);
+int xc_write_copies(struct xc_vol *vol, uint32_t end);
+int xc_check_copies(struct xc_vol *vol);
 int xc_drop_groups(struct xc_vol *vol, uint32_t count);
 int xc_set_size(struct xc_vol *vol, uint64_t bytes, uint64_t disk);
 void xc_shrink_forget(struct xc_vol *vol);

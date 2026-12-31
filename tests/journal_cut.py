@@ -12,6 +12,7 @@ than the last finished batch, and xfs_repair must find nothing. --nous: replay
 first with core/, itself cut every other time.
 """
 import hashlib
+import json
 import os
 import random
 import stat
@@ -209,6 +210,10 @@ def run(*cmd):
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
 
+def geometry(img, group):
+    return run("xfs_db", "-r", "-c", f"sb {group}", "-c", "p dblocks agcount logstart", img).stdout
+
+
 def cut(base, trace, opsfile, work, seed, tries, ours):
     r = random.Random(seed)
     trace = read_trace(trace)
@@ -224,7 +229,7 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
         marks = {e[1]: i for i, e in enumerate(trace) if e[0] in b"CO"}
         places = [i for i in places if any(marks[n - 1] < i <= marks[n] + 40 for n in lines)]
         print(len(places), "places")
-    bad = replays = 0
+    bad = replays = late = 0
     # cumulative: go through the trace only once
     cuts = sorted(r.choice(places) + 1 for _ in range(tries))
     subprocess.check_call(["cp", "--sparse=always", base, work + "/cumul.img"])
@@ -291,6 +296,11 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
             m.apply(ops[at])
             at += 1
         x = run("xfs_repair", "-n", img)
+        if x.returncode and not ours and "NOUS" in os.environ and geometry(img, 0) != geometry(img, 1):
+            # copies of the superblock not written yet, as with xfs_growfs; core/ does it when it mounts
+            run(*json.loads(os.environ["NOUS"]), img)
+            late += 1
+            x = run("xfs_repair", "-n", img)
         if found is None or x.returncode:
             bad += 1
             os.rename(img, f"{work}/echec{c}.img")
@@ -302,7 +312,8 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
                 print("   " + "\n   ".join([l for l in x.stdout.splitlines() if "Phase" not in l and " - " not in l][:8]))
             if bad > 5:
                 break
-    print(f"{tries} coupures, {bad} echecs" + (f", {replays} rejeux par core" if ours else ""))
+    print(f"{tries} coupures, {bad} echecs" + (f", {replays} rejeux par core" if ours else "") +
+          (f", {late} avec des copies en retard" if late else ""))
     return bad
 
 
