@@ -265,6 +265,15 @@ if ($Part -eq 'nom') {
     "  $a : $(if ($a -eq 'diskpart') { Ask-Diskpart $l 'shrink desired=30 minimum=20' } elseif ($a -eq 'diskpart extend') { Ask-Diskpart $l 'extend size=200' } else { try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" } })"; After $k $l }
   Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin } -EA 0 | ? ProviderName -match 'efrag' | select -First 8 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
 }
+# shrinking only, on a machine where the services of Windows have not seen the name XFS yet
+if ($Part -eq 'reduire22' -or $Part -eq 'reduire214') {
+  $mode = [int]($Part -replace '\D'); $script:pictures = 0; Install; "  mode : $([Probe]::Mode($mode))"
+  foreach ($a in 'querymax', 'diskpart', 'Resize-Partition', 'fenetre') { Title "$a, mode $mode"; $k = "R$a"; $l = New-Copy $k; [Probe]::Log() | Out-Null; "  possible : $([Probe]::Least("\\.\${l}:") / 1MB) Mio, nom $((New-Object IO.DriveInfo $l).DriveFormat)"
+    switch ($a) { 'querymax' { "  $(Ask-Diskpart $l 'shrink querymax')" } 'diskpart' { "  $(Ask-Diskpart $l 'shrink desired=30 minimum=20')" } 'fenetre' { Menu "(${l}:)" Shrink }
+      default { "  $(try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" })" } }
+    Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"; $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin } -EA 0 | ? ProviderName -match 'efrag' | select -First 8 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
+}
 if ($Part -eq 'coupures') {
   Install; "  mode : $([Probe]::Mode(16))"
   foreach ($t in 1..2) { Title "agrandir un volume plein, puis rebrancher ($t)"; $k = "PL$t"; $b = New-Object byte[] 1MB; (New-Object Random $t).NextBytes($b)

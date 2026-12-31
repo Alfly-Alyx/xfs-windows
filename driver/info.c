@@ -291,7 +291,8 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 			return STATUS_INFO_LENGTH_MISMATCH;
 		/* 64: the other name is only for the service of Disk Management */
 		fs_name = is_program(irp, L"\\cmd.exe") ? L"NTFS" :
-			  (probe_mode & 64) && !is_program(irp, L"\\vds.exe") ? L"XFS" :
+			  (probe_mode & 64) && !is_program(irp, L"\\vds.exe") &&
+			  !((probe_mode & 128) && is_program(irp, L"\\svchost.exe")) ? L"XFS" :
 			  probe_mode & 2 ? L"NTFS" : probe_mode & 8 ? L"ReFS" : L"XFS";
 		len = (ULONG)(wcslen(fs_name) * sizeof(WCHAR));
 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
