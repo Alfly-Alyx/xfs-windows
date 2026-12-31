@@ -1725,21 +1725,19 @@ restart:
 				continue;
 
 			/*
-			 * Our only valid extents must have been busy. Flush and
-			 * retry the allocation again. If we get an -EAGAIN
-			 * error, we're being told that a deadlock was avoided
-			 * and the current transaction needs committing before
-			 * the allocation can be retried.
+			 * XFS for Windows: the only large enough extents are
+			 * held (libxfs_held_hook), and nobody waits for them.
+			 * Back to the last record, then as if there was no
+			 * large extent: the best one on its left.
 			 */
-			trace_xfs_alloc_size_busy(args);
-			error = xfs_extent_busy_flush(args->tp, args->pag,
-					busy_gen, alloc_flags);
+			error = xfs_btree_decrement(cnt_cur, 0, &i);
 			if (error)
 				goto error0;
-
-			alloc_flags &= ~XFS_ALLOC_FLAG_TRYFLUSH;
-			xfs_btree_del_cursor(cnt_cur, XFS_BTREE_NOERROR);
-			goto restart;
+			if (XFS_IS_CORRUPT(args->mp, i != 1)) {
+				error = -EFSCORRUPTED;
+				goto error0;
+			}
+			break;
 		}
 	}
 
@@ -2322,6 +2320,9 @@ xfs_alloc_space_available(
 	agflcount = min_t(xfs_extlen_t, pag->pagf_flcount, min_free);
 	available = (int)(pag->pagf_freeblks + agflcount -
 			  reservation - min_free - args->minleft);
+	/* XFS for Windows: free, but not now */
+	if (libxfs_held_count_hook)
+		available -= (int)libxfs_held_count_hook(args->mp, pag->pag_agno);
 	if (available < (int)max(args->total, alloc_len))
 		return false;
 

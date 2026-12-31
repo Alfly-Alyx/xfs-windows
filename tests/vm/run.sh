@@ -166,6 +166,9 @@ for n in ECRIRE USB; do
 	mount "$dev" "$W/mnt" || { echo "ECHEC  $n : Linux ne le monte pas"; fail=1; }
 	if [ $n = ECRIRE ]; then
 		python3 "$top/tests/fsd_tree.py" "$W/mnt" "$n" | LC_ALL=C sort >"$W/$n.lin"
+		n1=0 n2=0; for l in "$W"/mnt/longs/*; do
+			n1=$((n1 + 1)); t=$(readlink "$l"); [ "${#t}" = "$(basename "$l")" ] && [ -z "$(echo "$t" | sed 's|^\(d/\)*xy\{0,1\}$||')" ] && n2=$((n2 + 1))
+		done; [ $n1 -gt 100 ] && [ $n1 = $n2 ] && echo "OK     $n : $n2 liens longs relus par Linux" || { echo "ECHEC  $n : liens longs, $n2 sur $n1"; fail=1; }
 		(cd "$W/mnt" && ls -la liens; getfattr -d -m user -R liens 2>/dev/null)
 	else
 		(cd "$W/mnt" && [ -f garde.sha ] && sha256sum -c garde.sha | sort | uniq -c) || { echo "ECHEC  $n : fichiers enregistres"; fail=1; }
@@ -187,7 +190,7 @@ for n in ARBRE DEBRANCHE SECTEUR4K USB ECRIRE; do
 	if [ ! -f "$f" ]; then echo "ECHEC  $n : pas de resultat"; fail=1; continue; fi
 	LC_ALL=C sort "$f" >"$f.trie"
 	# absolute links and junctions do not have the same text on both sides
-	[ $n = ECRIRE ] && sed -i /liens/d "$f.trie" "$W/$n.lin"
+	[ $n = ECRIRE ] && sed -i '/liens\|longs/d' "$f.trie" "$W/$n.lin"
 	if cmp -s "$W/$n.lin" "$f.trie"; then echo "OK     $n : $(wc -l <"$f") noms identiques a Linux"
 	else echo "ECHEC  $n"; diff "$W/$n.lin" "$f.trie" | cut -c1-200 | head -20; fail=1; fi
 	rm "$f.trie"

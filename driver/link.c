@@ -8,10 +8,10 @@
  * the display name, in UTF-8, each one ended by a zero.
  */
 #define LINK_XATTR	"xfsfsd.reparse"
-#define EXTRA_MAX	1536
+#define EXTRA_MAX	2048
 
 struct extra {
-	UCHAR	version;		/* 1 */
+	UCHAR	version;		/* 1; 2: usual_print() is the display name; 3: no name, XFS has it */
 	UCHAR	is_dir;
 	USHORT	flags;			/* SYMLINK_FLAG_RELATIVE */
 	ULONG	tag;
@@ -27,7 +27,7 @@ read_extra(struct xc_inode *ip)
 	if (!x)
 		return NULL;
 	if (xc_getxattr(ip, LINK_XATTR, x, &len) || len <= sizeof(*x) ||
-	    len > EXTRA_MAX || x->version != 1) {
+	    len > EXTRA_MAX || !x->version || x->version > 3) {
 		fsd_free(x);
 		return NULL;
 	}
@@ -56,6 +56,15 @@ set_names(REPARSE_DATA_BUFFER *r, WCHAR *out, ULONG first, ULONG second)
 	return first;
 }
 
+/* The usual display name: the same one, without "\??\". */
+static const char *
+usual_print(const char *name)
+{
+	return strncmp(name, "\\??\\", 4) ? name : name + 4;
+}
+
+#define NAME_ROOM	(2 * XC_LINK_MAX + 16)	/* two of them fit in REPARSE_MAX */
+
 static ULONG
 fill_extra(const struct extra *x, REPARSE_DATA_BUFFER *r)
 {
@@ -63,13 +72,13 @@ fill_extra(const struct extra *x, REPARSE_DATA_BUFFER *r)
 	WCHAR		*out = junction ? r->MountPointReparseBuffer.PathBuffer :
 					r->SymbolicLinkReparseBuffer.PathBuffer;
 	ULONG		first = 0, second = 0, len = (ULONG)strlen(x->names);
-	const char	*print = x->names + len + 1;
+	const char	*print = x->version == 2 ? usual_print(x->names) : x->names + len + 1;
 
 	r->ReparseTag = x->tag;
 	if (!junction)
 		r->SymbolicLinkReparseBuffer.Flags = x->flags;
-	RtlUTF8ToUnicodeN(out, 2 * EXTRA_MAX, &first, x->names, len);
-	RtlUTF8ToUnicodeN((PWCH)((PUCHAR)out + first + (junction ? 2 : 0)), 2 * EXTRA_MAX,
+	RtlUTF8ToUnicodeN(out, NAME_ROOM, &first, x->names, len);
+	RtlUTF8ToUnicodeN((PWCH)((PUCHAR)out + first + (junction ? 2 : 0)), NAME_ROOM,
 			  &second, print, (ULONG)strlen(print));
 	return set_names(r, out, first, second);
 }
@@ -113,11 +122,12 @@ read_reparse(struct xc_inode *ip, REPARSE_DATA_BUFFER *r, ULONG *size)
 	char		*link;
 	int		error;
 
-	if (x) {
+	if (x && x->version != 3) {
 		*size = fill_extra(x, r);
 		fsd_free(x);
 		return 0;
 	}
+	fsd_free(x);
 	link = fsd_alloc(XC_LINK_MAX + 1);
 	if (!link)
 		return -ENOMEM;
@@ -286,7 +296,7 @@ do_swap(void *arg)
 		size = fill_reparse(job->make.target, r);
 		need = x->tag != IO_REPARSE_TAG_SYMLINK || !x->flags ||
 		       x->is_dir != leads_to_dir(vcb, fcb->ip, job->name->parent);
-		if (!need) {
+		if (!need && x->version != 3) {
 			REPARSE_DATA_BUFFER	*full = (PVOID)((PUCHAR)r + REPARSE_MAX);
 
 			need = fill_extra(x, full) != size ||
@@ -459,11 +469,27 @@ set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r, UL
 						   (PCWCH)(paths + second), second_len);
 			job.extra_len = FIELD_OFFSET(struct extra, names) + n + used + 1;
 		}
-		if (status != STATUS_SUCCESS)
+		if (status == STATUS_SUCCESS) {
+			if (!strcmp(job.extra->names + n, usual_print(job.extra->names))) {
+				job.extra->version = 2;
+				job.extra_len = FIELD_OFFSET(struct extra, names) + n;
+			}
+			/*
+			 * The attribute must fit in a block with others. Small blocks: XFS alone keeps
+			 * the text of a relative link.
+			 */
+			if (job.extra_len > vcb->info.block_size / 2) {
+				if (job.extra->version == 2 && job.extra->flags) {
+					job.extra->version = 3;
+					job.extra->names[0] = '\0';
+					job.extra_len = FIELD_OFFSET(struct extra, names) + 1;
+				} else {
+					status = STATUS_NAME_TOO_LONG;
+				}
+			}
+		} else {
 			status = STATUS_NAME_TOO_LONG;
-		/* the attribute must fit in a block with others */
-		else if (job.extra_len > vcb->info.block_size / 2)
-			status = STATUS_NAME_TOO_LONG;
+		}
 	}
 	if (NT_SUCCESS(status)) {
 		job.make.target = mem->target;

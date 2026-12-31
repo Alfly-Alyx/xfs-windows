@@ -1,6 +1,6 @@
 # The disk refuses some writes: is the program or the user told? The virtual disk grows in a volume
 # that is full. NTFS is the reference. Nothing may be lost in silence, also after an ordinary copy: told
-# at the latest when the volume is flushed, locked or dismounted, once for each file.
+# at the latest when the volume is flushed, locked or dismounted. Windows can tell it too, as for NTFS.
 param($Files, $VeraCrypt)
 . $PSScriptRoot\volume_tools.ps1
 $dir = "$env:ProgramFiles\XFS for Windows"
@@ -35,6 +35,6 @@ foreach ($what in 'fichier', 'vidage', 'verrouillage', 'demontage') { foreach ($
   $wrong = @(1..13 | ? { $said[$_ - 1] -eq 'ok' -and ![Refused]::Good("V:\f$_", $_) }); $told = @($log | ? Id -in 26, 50, 57, 140, 141).Count
   $kept = $what -ne 'fichier' -or $flush -ne 'ok' -or [Refused]::Good('V:\force', 14)      # an error, or the file is really there
   "REFUS $fs, $what : $($wrong.Count) fichiers abimes sans erreur a la copie ; $told messages ou evenements ; $what $flush"
-  if ($fs -eq 'XFS') { Check 'aucune perte silencieuse' (!$wrong.Count -or $told -gt 0) True; Check 'FlushFileBuffers dit vrai' $kept True; Check 'une fois par fichier' @($named | ? { $_ -notlike '* x1' }).Count 0 }
+  if ($fs -eq 'XFS') { Check 'aucune perte silencieuse' (!$wrong.Count -or $told -gt 0) True; Check 'FlushFileBuffers dit vrai' $kept True; Check 'au plus deux fois par fichier, comme NTFS' @($named | ? { $_ -notmatch ' x[12]$' }).Count 0 }
   Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Diskpart "select vdisk file=$Files\PLEIN.vhdx" 'detach vdisk'; Remove-Item $Files\PLEIN.vhdx } }
 "echecs : $script:bad"; exit $script:bad

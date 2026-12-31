@@ -144,6 +144,9 @@ struct vcb {				/* extension of the volume device */
 	NTSTATUS	bad;			/* unreadable XFS volume */
 	BOOLEAN		writable;
 	BOOLEAN		has_trim, trim_on_delete;
+	BOOLEAN		freed;			/* blocks to tell the disk about */
+	BOOLEAN		trimming;		/* it is being told; under the core lock */
+	KEVENT		trim_idle;		/* it is not */
 	BOOLEAN		dirty;			/* changes to be journaled */
 	BOOLEAN		waiting;		/* some file is */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
@@ -284,7 +287,7 @@ void	fill_basic(const struct xc_stat *st, ULONG attributes, FILE_BASIC_INFORMATI
 
 /* link.c */
 #define REPARSE_MAX	(FIELD_OFFSET(REPARSE_DATA_BUFFER, \
-			SymbolicLinkReparseBuffer.PathBuffer) + 4 * XC_LINK_MAX)
+			SymbolicLinkReparseBuffer.PathBuffer) + 4 * XC_LINK_MAX + 64)
 /* In core_run. r: REPARSE_MAX zeroed bytes. */
 int	read_reparse(struct xc_inode *ip, REPARSE_DATA_BUFFER *r, ULONG *size);
 NTSTATUS set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r,
@@ -366,7 +369,7 @@ NTSTATUS load_map(struct fcb *fcb);		/* create.c */
 
 /* space.c */
 BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
-void	trim_freed(struct vcb *vcb);		/* in core_run */
+void	trim_freed(struct vcb *vcb);		/* without locks */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
 /*

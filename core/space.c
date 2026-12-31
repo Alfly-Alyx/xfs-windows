@@ -201,6 +201,46 @@ xc_freed(
 	return nr;
 }
 
+int
+xc_has_freed(
+	const struct xc_vol	*vol)
+{
+	return vol->journal.nr_ranges != 0;
+}
+
+#define KEPT_BLOCKS	1024U	/* and at least half */
+
+uint64_t
+xc_hold(
+	struct xc_vol		*vol,
+	uint64_t		off,
+	uint64_t		len)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct journal		*j = &vol->journal;
+	xfs_agnumber_t		agno = xfs_daddr_to_agno(mp, BTOBB(off));
+	struct xfs_perag	*pag;
+	uint64_t		free, taken;
+
+	if (j->nr_held == XC_MAX_HELD)
+		return 0;
+	pag = libxfs_perag_get(mp, agno);
+	free = pag->pagf_freeblks;
+	libxfs_perag_put(pag);
+	taken = journal_held(mp, agno) + max(free / 2, (uint64_t)KEPT_BLOCKS);
+	len = taken < free ? min(len, (uint64_t)XFS_FSB_TO_B(mp, free - taken)) : 0;
+	if (len)
+		j->held[j->nr_held++] = (struct xc_range){ off, len };
+	return len;
+}
+
+void
+xc_release(
+	struct xc_vol		*vol)
+{
+	vol->journal.nr_held = 0;
+}
+
 /* This part of the volume belongs to the file. */
 static int
 holds(

@@ -177,16 +177,38 @@ do_mount(void *arg)
 	job->vcb->writable = job->vcb->writable && xc_writable(job->vcb->vol);
 }
 
+struct umount_job {
+	struct vcb	*vcb;
+	BOOLEAN		busy;
+};
+
 static void
 do_umount(void *arg)
 {
-	struct vcb	*vcb = arg;
+	struct umount_job	*job = arg;
+	struct vcb		*vcb = job->vcb;
 
+	job->busy = vcb->trimming;
+	if (job->busy)
+		return;
 	free_indexes(vcb);
 	if (vcb->vol)
 		xc_umount(vcb->vol);		/* writes the journal, then leaves it empty */
 	vcb->vol = NULL;
 	vcb->dirty = FALSE;
+}
+
+/* The disk can receive another content as soon as this returns: no TRIM may still be on its way. */
+static void
+umount_core(struct vcb *vcb)
+{
+	struct umount_job	job = { vcb, FALSE };
+
+	for (;;) {
+		if (!NT_SUCCESS(core_run(do_umount, &job)) || !job.busy)
+			return;
+		KeWaitForSingleObject(&vcb->trim_idle, Executive, KernelMode, FALSE, NULL);
+	}
 }
 
 /*
@@ -209,7 +231,7 @@ close_core(struct vcb *vcb)
 		fcb->ip = NULL;
 		ExReleaseResourceLite(&fcb->map_lock);
 	}
-	core_run(do_umount, vcb);
+	umount_core(vcb);
 }
 
 static PVPB
@@ -226,7 +248,7 @@ alloc_vpb(void)
 static void
 free_vcb(struct vcb *vcb)
 {
-	core_run(do_umount, vcb);
+	umount_core(vcb);
 	if (vcb->notify_sync)
 		FsRtlNotifyUninitializeSync(&vcb->notify_sync);
 	if (vcb->volume.lock)
@@ -457,6 +479,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->super = super;
 	ExInitializeResourceLite(&vcb->lock);
 	ExInitializeRundownProtection(&vcb->disk_use);
+	KeInitializeEvent(&vcb->trim_idle, NotificationEvent, TRUE);
 	InitializeListHead(&vcb->fcbs);
 	InitializeListHead(&vcb->notify);
 	InitializeListHead(&vcb->link);

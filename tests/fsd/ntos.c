@@ -169,14 +169,32 @@ VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
 VOID NTAPI my_KeLeaveCriticalRegion(VOID) { critical--; }
 VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; e->Header.SignalState = s; }
 LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; return 0; }
+VOID NTAPI my_KeClearEvent(PRKEVENT e) { e->Header.SignalState = 0; }
 NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {
 	(void)r; (void)m; (void)a;
 	if (t && host_thread_wait())
 		return STATUS_TIMEOUT;
+	/* the background task may be the one that will signal it */
+	for (int i = 0; i < 100 && !((PRKEVENT)o)->Header.SignalState && host_can_run(); i++)
+		run_background();
 	if (!((PRKEVENT)o)->Header.SignalState)
 		fatal("attente sans fin");
 	return 0;
+}
+/* Each thread has its own locks and critical regions. */
+void run_background(void)
+{
+	static LONG	its_held, its_critical;
+	LONG		h = held, c = critical;
+
+	held = its_held;
+	critical = its_critical;
+	host_thread_run();
+	its_held = held;
+	its_critical = critical;
+	held = h;
+	critical = c;
 }
 static KIRQL irql;
 VOID NTAPI my_IoAcquireVpbSpinLock(PKIRQL i) { if (irql) fatal("VpbSpinLock deja pris"); *i = 0; irql = 2; }
@@ -473,6 +491,8 @@ static NTSTATUS finish(PIRP irp, NTSTATUS s, ULONG_PTR info)
 	return s;
 }
 
+ULONG	slow_trims;
+BOOLEAN	trim_lasts;
 /* The content becomes arbitrary: an error of the driver shows when reading it back. */
 static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 {
@@ -484,6 +504,12 @@ static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 	check(d->Size == sizeof(*d) && d->Action == DeviceDsmAction_Trim &&
 	      (d->Flags & DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED) && n, "TRIM mal forme");
 	memset(junk, 0xDB, sizeof(junk));
+	/* BitLocker can keep the request until its own files, on this volume, are changed */
+	check(!held, "TRIM avec un verrou");
+	trim_lasts = TRUE;
+	if (rnd(3) && host_thread_wait())
+		slow_trims++;
+	trim_lasts = FALSE;
 	for (; n; n--, r++) {
 		end = r->StartingOffset + r->LengthInBytes;
 		check(!(r->StartingOffset % disk.sector) && !(end % disk.sector) && end <= disk.size, "TRIM hors du disque");
@@ -1437,7 +1463,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExAllocatePoolWithTag), S(ExFreePoolWithTag), S(ExFreePool), S(ExInitializeResourceLite),
 	S(ExDeleteResourceLite), S(ExAcquireResourceExclusiveLite), S(ExAcquireResourceSharedLite),
 	S(ExReleaseResourceLite), S(KeEnterCriticalRegion), S(KeLeaveCriticalRegion), S(KeInitializeEvent),
-	S(KeSetEvent), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
+	S(KeSetEvent), S(KeClearEvent), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
 	S(KeExpandKernelStackAndCallout), S(IoGetStackLimits), S(IoAllocateMdl), S(IoFreeMdl),
 	S(MmBuildMdlForNonPagedPool), S(MmProbeAndLockPages), S(MmMapLockedPagesSpecifyCache),
 	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IofCallDriver), S(IofCompleteRequest),

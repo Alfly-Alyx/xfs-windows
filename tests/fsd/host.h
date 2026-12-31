@@ -20,6 +20,7 @@ char	*host_line(const char *path);				/* next line, or NULL */
 void	host_thread(void (*fn)(void *), void *arg);
 void	host_thread_run(void);
 int	host_thread_wait(void);					/* 0: not in this thread */
+int	host_can_run(void);
 void	*host_load_driver(const char *path);			/* entry point */
 void	host_on_kernel_stack(void (*fn)(void *), void *arg);
 long long host_time(void);				/* 100 ns since 1601 */

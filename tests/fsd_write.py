@@ -209,7 +209,7 @@ def make_ops(seed, count, sector):
             out("link", r.choice(files), path())
         elif k < .85:
             kind = r.choice("fdj")
-            target = "X:/a/b" if kind == "j" else r.choice(("a", "../b/c", "/d/e", "x:/Program/f", "e/" * r.randrange(1, 60) + "z"))
+            target = "X:/a/b" if kind == "j" else r.choice(("a", "../b/c", "/d/e", "x:/Program/f", "e/" * r.randrange(1, r.choice((60, 500))) + "z"))
             if kind == "j" and r.random() < .3:
                 target = "D:/ailleurs"
             out("symlink", target, path(), kind)
