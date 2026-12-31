@@ -148,7 +148,7 @@ public static class Move {
 function Moves($top) {
   New-Item -ItemType Directory "$top\Haut\sous\bas", "$top\vide" | Out-Null; foreach ($d in 'Haut', 'Haut\sous', 'Haut\sous\bas') { [IO.File]::WriteAllText("$top\$d\f", $d) }
   cmd /c "mklink /J $top\jonction $top\Haut\sous & mklink /D $top\lien Haut\sous & mklink /D $top\Haut\ici ." | Out-Null
-  foreach ($to in 'Haut\n', 'Haut\sous\n', 'Haut\sous\bas\n', 'HAUT\SOUS\n', 'jonction\n', 'jonction\bas\n', 'lien\n', 'Haut\ici\n') { "Haut vers $to = $([Move]::Try("$top\Haut", "$top\$to"))" }
+  foreach ($to in 'Haut\n', 'Haut\sous\n', 'Haut\sous\bas\n', 'HAUT\SOUS\n', 'jonction\n', 'jonction\bas\n', 'lien\n', 'Haut\ici\n', 'Haut\sous\a|b', 'Haut\a?b', 'a|b') { "Haut vers $to = $([Move]::Try("$top\Haut", "$top\$to"))" }
   "haut vers Haut\sous\n = $([Move]::Try("$top\haut", "$top\Haut\sous\n"))"
   "fichiers = $(@('Haut\f', 'Haut\sous\f', 'Haut\sous\bas\f' | ? { Test-Path "$top\$_" }).Count)"
   "permis, bas vers Haut = $([Move]::Try("$top\Haut\sous\bas", "$top\Haut\bas"))"; "permis, Haut vers vide = $([Move]::Try("$top\Haut", "$top\vide\Haut"))"

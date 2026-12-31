@@ -701,18 +701,19 @@ do_create(struct vcb *vcb, PIRP irp)
 		chars--;
 		must_be_dir = TRUE;
 	}
-	status = check_path(name, chars, from != NULL);
-	if (!NT_SUCCESS(status))
-		return status;
-	if (target) {			/* open what comes before the last name */
-		if (!chars || must_be_dir)
-			return STATUS_OBJECT_NAME_INVALID;
+	if (target) {
+		/* open what comes before the last name; rename_or_link() checks this name */
 		for (last = chars; last && name[last - 1] != L'\\'; last--)
 			;
+		if (!chars || must_be_dir || (last > 1 && name[last - 2] == L'\\'))
+			return STATUS_OBJECT_NAME_INVALID;
 		cut = chars;
 		chars = last > 1 ? last - 1 : last;
 		cut -= chars;
 	}
+	status = check_path(name, chars, from != NULL);
+	if (!NT_SUCCESS(status))
+		return status;
 
 	job = fsd_alloc(sizeof(*job));
 	if (!job)
