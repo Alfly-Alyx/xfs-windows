@@ -129,6 +129,19 @@ sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
 # a disk that can be unplugged gets the data of a file that stays open; another one can wait
 printf '%s\n' "kept ouvert" commit >ops
 for u in "" externe cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "fichier garde ouvert, disque ${u:-interne}" || { ko "fichier garde ouvert, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -5; }; done
+# many reads and writes without the cache, in place, some of them without waiting
+python3 - >sommes <<-'E2'
+	import hashlib, random
+	r = random.Random(5); size = 3 << 20; f = bytearray((1 + o // 509) & 255 for o in range(size)); ops = ["write d 0 %d 1 d" % size, "commit"]
+	for i in range(400):
+	    n = r.choice((1, 1, 2, 8, 64)) * 4096; off = r.randrange((size - n) // 4096 + 1) * 4096; seed = r.randrange(256)
+	    ops.append("write d %d %d %d %s" % (off, n, seed, r.choice("dddn")))
+	    f[off:off + n] = bytes((seed + o // 509) & 255 for o in range(off, off + n))
+	    if i % 7 == 0: ops.append("hash d")
+	open("ops", "w").write("\n".join(ops + ["commit", ""])); print(hashlib.sha256(f).hexdigest())
+E2
+cp sain.img v.img; fsd ecrire ops trace 512; n=$(sed -n 's/.*deplacements, \([0-9]*\) sans attente.*/\1/p' win.log); mount -o loop v.img mnt; s=$(sha256sum <mnt/d); umount mnt
+[ $code = 0 ] && [ "${s%% *}" = "$(cat sommes)" ] && [ "$n" -gt 50 ] && ok "sans cache : $n demandes sans attente, contenu identique" || ko "sans cache (code $code, $n demandes)"
 # the partition is smaller than XFS, by little or by much, with a journal to replay or not: nothing is
 # written. Larger: XFS keeps its size, and nothing is written after it
 cp sain.img sale.img; mount -o loop sale.img mnt; mkdir mnt/n; touch mnt/n/{1..300}; xfs_io -x -c "shutdown -f" mnt; umount mnt

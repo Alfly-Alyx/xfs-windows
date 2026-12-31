@@ -727,12 +727,12 @@ NTSTATUS send(PDEVICE_OBJECT dev, PIRP irp)
 	LONG		h = held, c = critical;
 	NTSTATUS	s = my_IofCallDriver(dev, irp);
 
+	if (s == STATUS_PENDING && !(irp->AllocationFlags & DONE))
+		run_work_items();
 	if (held != h || critical != c)
 		fatal("verrou garde apres un IRP");
 	if (irql)
 		fatal("spinlock garde apres un IRP");
-	if (s == STATUS_PENDING && !(irp->AllocationFlags & DONE))
-		run_work_items();
 	if (s == STATUS_PENDING && (irp->AllocationFlags & DONE))
 		return irp->IoStatus.Status;
 	if (s == STATUS_PENDING)
