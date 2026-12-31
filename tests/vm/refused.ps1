@@ -1,6 +1,6 @@
 # The disk refuses some writes: is the program or the user told? The virtual disk grows in a volume
 # that is full. NTFS is the reference. Nothing may be lost in silence, also after an ordinary copy: told
-# at the latest when the volume is flushed, locked or dismounted, once for each file.
+# at the latest when the volume is flushed, locked or dismounted. Windows can tell it too, as for NTFS.
 param($Files, $VeraCrypt)
 . $PSScriptRoot\volume_tools.ps1
 $dir = "$env:ProgramFiles\XFS for Windows"
@@ -26,15 +26,15 @@ foreach ($what in 'fichier', 'vidage', 'verrouillage', 'demontage') { foreach ($
   Write-VolumeCache V; $free = (Get-PSDrive W).Free - 70MB; fsutil file createnew W:\plein $free | Out-Null; "  reste $([int]((Get-PSDrive W).Free / 1MB)) Mio pour le disque virtuel"
   $begin2 = Get-Date; $said = foreach ($i in 1..13) { [Refused]::Copy("V:\f$i", $i, $false) }; $t = Get-Date; Start-Sleep -Milliseconds 100
   $flush = $(if ($what -eq 'fichier') { [Refused]::Copy('V:\force', 14, $true) } else { [Refused]::Moment($what) }); Start-Sleep 12
-  $log = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $begin2.AddSeconds(-1) } -EA 0 | ? { $_.Id -in 26, 50, 55, 57, 98, 137, 140, 153 })
-  $files = @($log | ? { $_.Id -eq 50 -and $_.Message -match '\\(f\d+|force)\b' } | % { $Matches[1] } | group | % { "$($_.Name) x$($_.Count)" })
-  "  copies : $($said -join ', ')"; "  $what : $flush ; messages avant $(@($log | ? TimeCreated -lt $t).Count), apres $(@($log | ? TimeCreated -ge $t).Count) ; fichiers nommes : $($files -join ' ')"
+  $log = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $begin2.AddSeconds(-1) } -EA 0 | ? { $_.Id -in 26, 50, 55, 57, 98, 137, 140, 141, 153 })
+  $named = @($log | ? { $_.Id -in 50, 141 -and $_.Message -match '\\(f\d+|force)\b' } | % { $Matches[1] } | group | % { "$($_.Name) x$($_.Count)" })
+  "  copies : $($said -join ', ')"; "  $what : $flush ; messages avant $(@($log | ? TimeCreated -lt $t).Count), apres $(@($log | ? TimeCreated -ge $t).Count) ; fichiers nommes : $($named -join ' ')"
   $log | select -First 14 | % { "  evenement $($_.Id) $($_.ProviderName) : $((($_.Message -split "`n")[0..2] -join ' ').Trim())" }
   # room again, and what is really on the disk
   Remove-Item W:\plein; Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Start-Sleep 2; Diskpart 'select vdisk file=W:\petit.vhdx' 'attach vdisk'; Start-Sleep 5
-  $wrong = @(1..13 | ? { $said[$_ - 1] -eq 'ok' -and ![Refused]::Good("V:\f$_", $_) }); $told = @($log | ? Id -in 26, 50, 57, 140).Count
+  $wrong = @(1..13 | ? { $said[$_ - 1] -eq 'ok' -and ![Refused]::Good("V:\f$_", $_) }); $told = @($log | ? Id -in 26, 50, 57, 140, 141).Count
   $kept = $what -ne 'fichier' -or $flush -ne 'ok' -or [Refused]::Good('V:\force', 14)      # an error, or the file is really there
   "REFUS $fs, $what : $($wrong.Count) fichiers abimes sans erreur a la copie ; $told messages ou evenements ; $what $flush"
-  if ($fs -eq 'XFS') { Check 'aucune perte silencieuse' (!$wrong.Count -or $told -gt 0) True; Check 'FlushFileBuffers dit vrai' $kept True; Check 'une fois par fichier' @($files | ? { $_ -notlike '* x1' }).Count 0 }
+  if ($fs -eq 'XFS') { Check 'aucune perte silencieuse' (!$wrong.Count -or $told -gt 0) True; Check 'FlushFileBuffers dit vrai' $kept True; Check 'au plus deux fois par fichier, comme NTFS' @($named | ? { $_ -notmatch ' x[12]$' }).Count 0 }
   Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Diskpart "select vdisk file=$Files\PLEIN.vhdx" 'detach vdisk'; Remove-Item $Files\PLEIN.vhdx } }
 "echecs : $script:bad"; exit $script:bad

@@ -47,8 +47,17 @@ Essai 'jonction vers C:' { Test-Path "$l\jc\load.exe" }
 Essai 'lien casse et boucle : erreur, pas de blocage' { $e = 0; foreach ($n in 'casse', 'boucle') { try { [IO.File]::ReadAllText("$l\$n") } catch { $e++ } }; $e -eq 2 }
 Note "dir : $((cmd /c "dir /A $l" | Select-String '<') -join ' ; ')"
 Essai 'types vus par PowerShell' { "$((Get-Item "$l\jonc").LinkType) $((Get-Item "$l\drel").LinkType) $((Get-Item "$l\rel").LinkType)" -eq 'Junction SymbolicLink SymbolicLink' }
+Essai 'dossier : pas un lien physique' { cmd /c "mklink /H $v\cible\g $v\cible\f" | Out-Null; $r = "[$((Get-Item "$v\cible").LinkType)] $((Get-Item "$v\cible\g").LinkType)"; Remove-Item "$v\cible\g"; $r -eq '[] HardLink' }
 Essai 'fsutil reparsepoint' { (fsutil reparsepoint query "$l\jonc") -join ' ' -match '0xa0000003' }
 Essai 'ecrire a travers un lien' { Add-Content "$l\rel" 'deux'; (Get-Content "$v\cible\f").Count -eq 2 -and (Get-Item "$l\rel").LinkType -eq 'SymbolicLink' }
+# short targets are kept in the inode, long ones in a block of their own: the name of each link is the length of its target
+Add-Type -Namespace Liens -Name W -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern byte CreateSymbolicLinkW(string l, string t, uint f);'
+New-Item -ItemType Directory "$v\longs" | Out-Null; $lengths = @(50..70) + @(120..135) + @(250..345) + 400, 511, 512, 513, 700, 1000
+function Cible($n) { ('d\' * [Math]::Floor(($n - 1) / 2)) + $(if ($n % 2) { 'x' } else { 'xy' }) }
+function Faux { @($lengths | ? { (Get-Item -LiteralPath "$v\longs\$_" -Force).Target -ne (Cible $_) }) }
+Essai "liens de 50 a 1000 caracteres : $($lengths.Count) crees" { $e = @($lengths | ? { ![Liens.W]::CreateSymbolicLinkW("$v\longs\$_", (Cible $_), 0) }); if ($e) { Note "  refuses : $e" }; !$e }
+Essai 'liens longs relus' { $e = Faux; if ($e) { Note "  faux : $e" }; !$e }
+Essai 'liens longs relus apres demontage' { fsutil volume dismount $v | Out-Null; Start-Sleep 2; $e = Faux; if ($e) { Note "  faux : $e" }; !$e }
 Essai 'supprimer un lien laisse la cible' { cmd /c "rmdir $l\drel & rmdir $l\jonc & del $l\abs" | Out-Null; !(Test-Path "$l\drel") -and !(Test-Path "$l\jonc") -and (Test-Path "$v\cible\f") }
 Essai 'suppression recursive : la cible des jonctions reste' { New-Item -ItemType Directory "$v\sup" | Out-Null; Mk "/J $v\sup\j $v\cible"; cmd /c "rd /s /q $v\sup"; !(Test-Path "$v\sup") -and (Test-Path "$v\cible\f") }
 Essai 'renommer un lien' { Rename-Item "$l\dabs" 'dabs2'; (Get-Content "$l\dabs2\f").Count -eq 2 }

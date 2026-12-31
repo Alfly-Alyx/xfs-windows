@@ -30,6 +30,8 @@ struct journal {
 	/* freed since the last xc_freed(), best effort; for TRIM */
 	struct xc_range	ranges[XC_MAX_FREED];
 	unsigned int	nr_ranges;
+	struct xc_range	held[XC_MAX_HELD];	/* see xc_hold() */
+	unsigned int	nr_held;
 	uint32_t	nr_dirty;	/* to be journaled in this batch */
 	uint64_t	dirty_bytes;
 	uint64_t	cached_bytes;	/* at most, changed and still only in the cache of libxfs */
@@ -54,6 +56,8 @@ int journal_empty(struct journal *j);
 /* Clean end: the next mount will have nothing to replay. */
 int journal_stop(struct journal *j);
 void journal_free(struct journal *j);
+/* Blocks of this group that xc_hold() keeps. */
+xfs_extlen_t journal_held(struct xfs_mount *mp, xfs_agnumber_t agno);
 
 /* Provided by xfs_core.c: journal of the volume, or NULL. */
 struct journal *journal_of(struct xfs_mount *mp);

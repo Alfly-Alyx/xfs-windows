@@ -271,7 +271,7 @@ for ((i = ${DEBUT:-0}; i < ${DEBUT:-0} + ${ABIMES:-60}; i++)); do
 	fsd limite
 	case $code in 0|1|10) ;; *) ko "volume abime, graine $i (code $code)"; [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/abime$i.img";; esac
 	if grep -aq "GRAVE\|ERREUR fin" win.log; then ko "volume abime, graine $i"; fi
-	! abime || signales=$((${signales:-0} + 1))
+	! abime "[01]" || signales=$((${signales:-0} + 1))
 	[ $code = 0 ] || abimes=$((${abimes:-0} + 1))
 done
 ok "volumes abimes, graines ${DEBUT:-0} a $((i - 1)) : dont ${abimes:-0} avec des erreurs signalees, ${signales:-0} avec une reparation proposee"

@@ -53,6 +53,8 @@ L=$(losetup -fP --show "$W/win.raw"); partprobe "$L"; sleep 1
 P=$(lsblk -bnro NAME,SIZE "$L"p* | sort -k2 -n | tail -1 | cut -d' ' -f1)
 ntfs-3g -o remove_hiberfile "/dev/$P" "$W/m" || exit 1
 cp -r "$W/t" "$W/m/t"; mkdir -p "$W/m/Windows/Panther"; cp "$here/guest/unattend.xml" "$W/m/Windows/Panther/unattend.xml"
+# to read what each thread waits for, if Windows hangs
+[ -z "${COUPE:-}" ] || python3 -I "$here/symbols.py" "$W/m/symboles" "$W/m/Windows/System32/ntoskrnl.exe" "$W/m/Windows/System32/drivers/fvevol.sys"
 GPT=$(blkid -p -s PTTYPE -o value "$L")
 sync; umount "$W/m"; losetup -d "$L"; sleep 2; kill "$(cat "$W/qsd.pid")"; while [ -e "$W/qsd.pid" ] && kill -0 "$(cat "$W/qsd.pid")" 2>/dev/null; do sleep 1; done
 fw=()
@@ -133,6 +135,10 @@ if kill -0 $Q 2>/dev/null; then
 	picture fin; mon "screendump $W/s.ppm" >/dev/null; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit >/dev/null; sleep 3; kill -9 $Q 2>/dev/null
 fi
 kill $T
+# the lines of the driver in the stacks
+grep -ao 'xfsfsd+0x[0-9a-f]*' "$out/serie.log" | sort -u | while read -r a; do
+	echo "$a : $(llvm-symbolizer --obj=build/xfsfsd-debug.sys --functions=linkage --basenames $((0x140000000 + ${a#*+} - 1)) | grep . | paste -sd' ')"
+done
 for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tr -d '\r' <"$out/trace$i.log" | grep -av '^LUKS on\|^LUKS volume, no key 0* *$' | sed 's/^LUKS volume, no key 0* *//' | tail -c 14000; echo; done
 echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }

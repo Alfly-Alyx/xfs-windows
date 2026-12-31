@@ -13,6 +13,9 @@ extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
 extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
+extern void	(*libxfs_held_hook)(struct xfs_mount *mp, xfs_agnumber_t agno,
+				    xfs_agblock_t *bno, xfs_extlen_t *len);
+extern xfs_extlen_t (*libxfs_held_count_hook)(struct xfs_mount *mp, xfs_agnumber_t agno);
 
 #define BUCKETS		1024U
 #define HASH_SHIFT	7		/* a buffer has at most 128 sectors */
@@ -279,6 +282,54 @@ on_binval(
 		for (i = 0; i < bp->b_nmaps; i++)
 			on_free(bp->b_mount, bp->b_maps[i].bm_bn,
 				bp->b_maps[i].bm_len);
+}
+
+/* --- Held blocks: see xc_hold() --- */
+
+xfs_extlen_t
+journal_held(
+	struct xfs_mount	*mp,
+	xfs_agnumber_t		agno)
+{
+	struct journal		*j = journal_of(mp);
+	xfs_extlen_t		count = 0;
+	unsigned int		i;
+
+	for (i = 0; j && i < j->nr_held; i++)
+		if (xfs_daddr_to_agno(mp, BTOBB(j->held[i].off)) == agno)
+			count += XFS_B_TO_FSBT(mp, j->held[i].len);
+	return count;
+}
+
+/* Of a free extent, keep the larger of the two sides of each held part. */
+static void
+avoid_held(
+	struct xfs_mount	*mp,
+	xfs_agnumber_t		agno,
+	xfs_agblock_t		*bno,
+	xfs_extlen_t		*len)
+{
+	struct journal		*j = journal_of(mp);
+	xfs_agblock_t		start, end, last;
+	unsigned int		i;
+
+	for (i = 0; j && *len && i < j->nr_held; i++) {
+		if (xfs_daddr_to_agno(mp, BTOBB(j->held[i].off)) != agno)
+			continue;
+		start = xfs_daddr_to_agbno(mp, BTOBB(j->held[i].off));
+		end = start + XFS_B_TO_FSBT(mp, j->held[i].len);
+		last = *bno + *len;
+		if (start >= last || end <= *bno)
+			continue;
+		if (start > *bno && (end >= last || start - *bno >= last - end)) {
+			*len = start - *bno;
+		} else if (end < last) {
+			*bno = end;
+			*len = last - end;
+		} else {
+			*len = 0;
+		}
+	}
 }
 
 /* --- Records --- */
@@ -677,6 +728,8 @@ journal_start(
 	libxfs_dirtied_hook = on_dirtied;
 	libxfs_free_hook = on_free;
 	libxfs_binval_hook = on_binval;
+	libxfs_held_hook = avoid_held;
+	libxfs_held_count_hook = journal_held;
 	return 0;
 }
 

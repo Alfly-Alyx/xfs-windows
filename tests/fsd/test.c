@@ -307,19 +307,22 @@ static void hash_file(struct open *o, LONGLONG size)
 	ULONG		got, len;
 	BOOLEAN		direct = file_no++ & 1;
 	NTSTATUS	s = STATUS_SUCCESS;
+	int		before;
 
 	host_sha1(0, NULL, 0, NULL);
 	while (off < size) {
 		/* without cache: multiples of sectors; with it: any sizes */
 		len = direct ? sizeof(data) >> (off & 1) : 777777;
 		memset(data, 0xAA, sizeof(data));
+		before = asynchronous;
 		s = read_at(o, data, len, off, direct, &got);
 		if (!NT_SUCCESS(s) || got != min((LONGLONG)len, size - off)) {
 			host_printf("ERREUR lecture %x a %lld, %u octets\n", s, off, got);
 			errors++;
 			break;
 		}
-		check(o->file.CurrentByteOffset.QuadPart == off + got, "position courante");
+		/* the program keeps the position of a request that nobody waits for */
+		check(asynchronous != before || o->file.CurrentByteOffset.QuadPart == off + got, "position courante");
 		host_sha1(1, data, got, NULL);
 		off += got;
 		if (skip_middle && size - off > 4 << 20)

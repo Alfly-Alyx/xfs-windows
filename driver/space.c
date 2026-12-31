@@ -56,107 +56,149 @@ send_trim(struct vcb *vcb, struct trim_batch *b)
 	b->bytes = 0;
 }
 
-static void
-add_trim(struct vcb *vcb, struct trim_batch *b, ULONGLONG off, ULONGLONG len)
-{
-	ULONGLONG	part;
-
-	for (; len && NT_SUCCESS(b->status); off += part, len -= part) {
-		part = min(len, TRIM_MAX);
-		b->in.ranges[b->nr].StartingOffset = off;
-		b->in.ranges[b->nr++].LengthInBytes = part;
-		b->bytes += part;
-		if (b->nr == TRIM_RANGES || b->bytes >= TRIM_MAX)
-			send_trim(vcb, b);
-	}
-}
-
 /*
- * After xc_commit() succeeded: tell the disk what was just freed and still is. In core_run:
- * nobody can take these blocks in the meantime.
+ * The request leaves without the core lock: BitLocker can hold it until its own files, on this same
+ * volume, are changed, and that needs the lock. In the meantime the core gives these blocks to
+ * nobody, and the volume can't be closed (umount_core).
  */
-void
-trim_freed(struct vcb *vcb)
-{
-	struct xc_range		*list;
-	struct trim_batch	*b;
-	uint64_t		off, len, end;
-	unsigned int		i, nr;
-
-	list = fsd_alloc(XC_MAX_FREED * sizeof(*list) + sizeof(*b));
-	if (!list)
-		return;
-	b = (struct trim_batch *)(list + XC_MAX_FREED);
-	nr = xc_freed(vcb->vol, list);
-	/* on a damaged volume, a block in use can be listed as free */
-	if (vcb->trim_on_delete && !vcb->damaged && !(vcb->flags & VCB_LOST)) {
-		for (i = 0; i < nr; i++) {
-			end = list[i].off + list[i].len;
-			for (off = list[i].off; off < end; off += len) {
-				if (xc_next_free(vcb->vol, &off, &len) || !len || off >= end)
-					break;
-				len = min(len, end - off);
-				add_trim(vcb, b, off, len);
-			}
-		}
-		send_trim(vcb, b);
-		/* a disk that refuses will always refuse */
-		if (!NT_SUCCESS(b->status))
-			vcb->trim_on_delete = FALSE;
-	}
-	fsd_free(list);
-}
-
 struct trim_job {
 	struct vcb		*vcb;
-	XFSWIN_TRIM		*arg;
-	struct trim_batch	batch;
+	uint64_t		off, end, min;	/* what remains to be done */
+	BOOLEAN			busy;		/* another one is in progress */
 	int			error;
+	struct trim_batch	batch;
+	ULONG			i, nr;
+	struct xc_range		list[XC_MAX_FREED];
 };
 
+/* In core_run: the next request, or an empty one at the end. */
 static void
-do_trim_free(void *p)
+do_trim_begin(void *arg)
 {
-	struct trim_job	*job = p;
-	struct vcb	*vcb = job->vcb;
-	uint64_t	off = job->arg->Offset, len;
-	uint64_t	end = job->arg->Length > ~0ULL - off ? ~0ULL : off + job->arg->Length;
-	ULONG		n;
+	struct trim_job		*job = arg;
+	struct vcb		*vcb = job->vcb;
+	struct trim_batch	*b = &job->batch;
+	uint64_t		len, held;
 
+	job->busy = vcb->trimming;
+	if (job->busy)
+		return;
 	job->error = -EIO;
 	if (!vcb->vol || !vcb->writable)
 		return;
 	/* what the journal on the disk still believes in use must not be erased */
-	vcb->dirty = FALSE;
 	job->error = xc_commit(vcb->vol);
-	/* a limited number of parts: do not block the volume for too long */
-	for (n = 0; !job->error && NT_SUCCESS(job->batch.status) && off < end; n++) {
-		if (n == TRIM_RANGES || job->batch.total + job->batch.bytes >= TRIM_MAX)
-			break;
-		job->error = xc_next_free(vcb->vol, &off, &len);
-		if (job->error || !len || off >= end) {
-			off = end;
+	if (!job->error)
+		vcb->dirty = FALSE;	/* otherwise, commit() will tell */
+	while (!job->error && job->off < job->end && b->nr < TRIM_RANGES && b->bytes < TRIM_MAX) {
+		job->error = xc_next_free(vcb->vol, &job->off, &len);
+		if (job->error || !len || job->off >= job->end) {
+			job->off = job->end;
 			break;
 		}
-		len = min(len, min(end - off, TRIM_MAX));
-		if (len >= job->arg->Minimum)
-			add_trim(vcb, &job->batch, off, len);
-		off += len;
+		len = min(len, min(job->end - job->off, TRIM_MAX));
+		if (len >= job->min) {
+			held = xc_hold(vcb->vol, job->off, len);
+			if (held) {
+				b->in.ranges[b->nr].StartingOffset = job->off;
+				b->in.ranges[b->nr++].LengthInBytes = held;
+				b->bytes += held;
+			}
+			/* enough for now in this group; if nothing is held, it is too full */
+			if (held < len && b->nr) {
+				job->off += held;
+				break;
+			}
+		}
+		job->off += len;
 	}
-	send_trim(vcb, &job->batch);
-	job->arg->Offset = off;
-	job->arg->Length = end - off;
-	job->arg->Trimmed = job->batch.total;
+	if (b->nr) {
+		vcb->trimming = TRUE;
+		KeClearEvent(&vcb->trim_idle);
+	}
+}
+
+static void
+do_trim_end(void *arg)
+{
+	struct vcb	*vcb = arg;
+
+	xc_release(vcb->vol);
+	vcb->trimming = FALSE;
+	KeSetEvent(&vcb->trim_idle, IO_NO_INCREMENT, FALSE);
+}
+
+/* One request. Without any lock that BitLocker could need. */
+static NTSTATUS
+trim_step(struct trim_job *job)
+{
+	struct vcb	*vcb = job->vcb;
+	NTSTATUS	status;
+
+	for (;;) {
+		job->busy = FALSE;
+		status = core_run(do_trim_begin, job);
+		if (!NT_SUCCESS(status) || !job->busy)
+			break;
+		KeWaitForSingleObject(&vcb->trim_idle, Executive, KernelMode, FALSE, NULL);
+	}
+	if (NT_SUCCESS(status) && job->batch.nr) {
+		send_trim(vcb, &job->batch);
+		/* without the lock being given back, nobody could use these blocks again */
+		while (!NT_SUCCESS(core_run(do_trim_end, vcb)))
+			;
+	}
+	if (NT_SUCCESS(status))
+		status = job->error ? core_status(job->error) : job->batch.status;
+	return status;
+}
+
+static void
+do_take_freed(void *arg)
+{
+	struct trim_job	*job = arg;
+	struct vcb	*vcb = job->vcb;
+
+	vcb->freed = FALSE;
+	if (vcb->vol)
+		job->nr = xc_freed(vcb->vol, job->list);
+}
+
+/* Tell the disk what was just freed and still is. Without locks; the caller keeps vcb. */
+void
+trim_freed(struct vcb *vcb)
+{
+	struct trim_job	*job;
+	NTSTATUS	status = STATUS_SUCCESS;
+
+	job = fsd_alloc(sizeof(*job));
+	if (!job)
+		return;
+	job->vcb = vcb;
+	core_run(do_take_freed, job);
+	/* on a damaged volume, a block in use can be listed as free */
+	for (; job->i < job->nr && NT_SUCCESS(status) && vcb->trim_on_delete && !vcb->damaged &&
+	       !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED)); job->i++) {
+		job->off = job->list[job->i].off;
+		job->end = job->off + job->list[job->i].len;
+		while (job->off < job->end && NT_SUCCESS(status))
+			status = trim_step(job);
+	}
+	/* a disk that refuses will always refuse */
+	if (!NT_SUCCESS(job->batch.status))
+		vcb->trim_on_delete = FALSE;
+	fsd_free(job);
 }
 
 static NTSTATUS
 trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
+	XFSWIN_TRIM	*arg = irp->AssociatedIrp.SystemBuffer;
 	struct trim_job	*job;
 	NTSTATUS	status;
 
-	if (sp->Parameters.FileSystemControl.InputBufferLength < sizeof(XFSWIN_TRIM) ||
-	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(XFSWIN_TRIM))
+	if (sp->Parameters.FileSystemControl.InputBufferLength < sizeof(*arg) ||
+	    sp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*arg))
 		return STATUS_BUFFER_TOO_SMALL;
 	if (!vcb->has_trim)
 		return STATUS_NOT_SUPPORTED;
@@ -164,13 +206,18 @@ trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (!job)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	job->vcb = vcb;
-	job->arg = irp->AssociatedIrp.SystemBuffer;
-	status = core_run(do_trim_free, job);
-	if (NT_SUCCESS(status))
-		status = job->error ? core_status(job->error) : job->batch.status;
+	job->off = arg->Offset;
+	job->end = arg->Length > ~0ULL - arg->Offset ? ~0ULL : arg->Offset + arg->Length;
+	job->min = arg->Minimum;
+	/* a single request, so that the program can stop */
+	status = trim_step(job);
+	if (NT_SUCCESS(status)) {
+		arg->Offset = job->off;
+		arg->Length = job->end - job->off;
+		arg->Trimmed = job->batch.total;
+		irp->IoStatus.Information = sizeof(*arg);
+	}
 	fsd_free(job);
-	if (NT_SUCCESS(status))
-		irp->IoStatus.Information = sizeof(XFSWIN_TRIM);
 	return status;
 }
 
@@ -506,16 +553,16 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_MEDIA_WRITE_PROTECTED;
 	if (code != FSCTL_GET_VOLUME_BITMAP && vcb->damaged)
 		return STATUS_DISK_CORRUPT_ERROR;
+	if (code == FSCTL_XFSWIN_TRIM)
+		return trim_free(vcb, irp, sp);		/* without locks: see trim_step() */
 	/* prevents a dismount during the work, nothing else */
 	ExAcquireResourceSharedLite(&vcb->lock, TRUE);
 	if (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED | VCB_LOST))
 		status = STATUS_VOLUME_DISMOUNTED;
 	else if (code == FSCTL_GET_VOLUME_BITMAP)
 		status = get_bitmap(vcb, irp, sp);
-	else if (code == FSCTL_MOVE_FILE)
-		status = move_file(vcb, irp, sp);
 	else
-		status = trim_free(vcb, irp, sp);
+		status = move_file(vcb, irp, sp);
 	ExReleaseResourceLite(&vcb->lock);
 	return status;
 }

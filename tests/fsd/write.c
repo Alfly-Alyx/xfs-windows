@@ -353,8 +353,9 @@ static NTSTATUS move_some(const char *path)
 			      TRUE, "");
 			i = vcn - a.p.StartingVcn.QuadPart;
 			check(i >= 0 && a.p.Extents[0].Lcn.QuadPart + i == best_at, "partie deplacee");
-		} else if (a.p.Extents[i].Lcn.QuadPart == -1 || s == STATUS_NOT_SUPPORTED) {
-			s = STATUS_SUCCESS;	/* hole, or shared blocks: refused */
+		} else if (a.p.Extents[i].Lcn.QuadPart == -1 || s == STATUS_NOT_SUPPORTED ||
+			   (trim_lasts && s == STATUS_ALREADY_COMMITTED)) {
+			s = STATUS_SUCCESS;	/* hole, shared blocks, or place of a TRIM: refused */
 		}
 	}
 	close(&o);
@@ -548,10 +549,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		check(!dirty_pages() == (disk.hotplug == 1), "grande ecriture, fichier garde ouvert");
 		check(NT_SUCCESS(write_at(&o, data, 100, 8192, FALSE)), "fichier garde ouvert");
 		check(dirty_pages(), "petite ecriture gardee par le cache");
-		host_thread_run();
+		run_background();
 		check(!dirty_pages() == (disk.hotplug == 1), "petite ecriture, fichier garde ouvert");
 		writes = disk.writes;
-		host_thread_run();
+		run_background();
 		check(disk.writes == writes, "rien de plus a ecrire");
 		close(&o);
 	} else if (!strcmp(op, "broken")) {		/* the disk refuses to write, with "externe" */
@@ -560,10 +561,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = open_as(&o, a, access, FILE_OPEN_IF, 0);
 		if (!NT_SUCCESS(s))
 			return s;
-		host_thread_run();
+		run_background();
 		check(NT_SUCCESS(write_at(&o, data, 100, 0, FALSE)), "ecriture dans le cache");
 		disk.broken = 1;
-		host_thread_run();
+		run_background();
 		check(lost_messages == 1 && lost_events == 1 && wcsstr(lost_name, L"Volume5\\"), "perte dite, fichier ouvert");
 		check(NT_SUCCESS(write_at(&o, data, 100, 0, FALSE)), "ecriture dans le cache");
 		disk.broken = 1;
@@ -574,7 +575,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		if (NT_SUCCESS(s))
 			close(&o);
 		check(lost_messages == 3 && lost_events == 3 && !wcscmp(lost_name, L"\\Device\\HarddiskVolume5"), "journal perdu");
-		host_thread_run();
+		run_background();
 		check(lost_messages == 3, "dit une fois");
 		disk.broken = 0;
 		s = STATUS_SUCCESS;
@@ -590,7 +591,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			s = open_as(&o, a, access, FILE_OPEN_IF, 0);
 			if (!NT_SUCCESS(s))
 				return s;
-			host_thread_run();
+			run_background();
 			said = lost_messages;
 			check(NT_SUCCESS(write_at(&o, data, sizeof(data), 0, FALSE)), "ecriture dans le cache");
 			close(&o);
@@ -608,7 +609,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			check(NT_SUCCESS(s), "volume ouvert");
 			got = 0;
 			if (i % 5 == 0)
-				host_thread_run();
+				run_background();
 			else if (i % 5 == 1)
 				check(!NT_SUCCESS(flush(&v)), "vidage : erreur rendue");
 			else if (i % 5 == 2)
@@ -623,14 +624,14 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			close(&v);
 			disk.broken = 0;
 			if (!(disk.dev.Vpb->Flags & VPB_MOUNTED)) {
-				host_thread_run();
+				run_background();
 				s = mount();
 			} else {
 				lazy_writer(1);
-				host_thread_run();
+				run_background();
 				check(!dirty_pages(), "ecrit ensuite");
 				s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
-				host_thread_run();
+				run_background();
 				if (NT_SUCCESS(s))
 					s = mount();
 			}
@@ -646,7 +647,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		disk.broken = 1;
 		lazy_writer(1);
 		disk.broken = 0;
-		host_thread_run();
+		run_background();
 		check(!dirty_pages() && lost_messages == said, "second essai reussi, rien a dire");
 		close(&o);
 	} else if (!strcmp(op, "trim")) {
@@ -660,7 +661,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 	} else if (!strcmp(op, "remount")) {
 		mask(2);
 		s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
-		host_thread_run();		/* closes put off for later */
+		run_background();		/* closes put off for later */
 		check_clean("ejection");
 		if (NT_SUCCESS(s))
 			s = mount();
@@ -676,11 +677,11 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			repair = !repair;
 			if (NT_SUCCESS(s) && repair) {
 				/* like xfs_repair: nothing of the driver may come over its work */
-				host_thread_run();
+				run_background();
 				check(NT_SUCCESS(fsctl(&o, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got)), "demontage sous verrou");
 				fsctl(&o, FSCTL_UNLOCK_VOLUME, NULL, 0, &got);
 				close(&o);
-				host_thread_run();
+				run_background();
 				check(disk.writes == writes, "le driver a ecrit pendant ou apres une reparation");
 				return mount();
 			}
@@ -689,7 +690,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			close(&o);
 			/* files still held by the cache: volume to be mounted again */
 			if (NT_SUCCESS(s) && !(disk.dev.Vpb->Flags & VPB_MOUNTED)) {
-				host_thread_run();
+				run_background();
 				s = mount();
 			}
 		}
@@ -726,7 +727,7 @@ void write_test(const char *ops)
 	NTSTATUS	s;
 	BOOLEAN		full = FALSE;		/* the disk has already been full */
 
-	host_thread_run();
+	run_background();
 	while ((text = host_line(ops))) {
 		line++;
 		*a = *b = 0;
@@ -750,14 +751,14 @@ void write_test(const char *ops)
 		if (!rnd(4))
 			lazy_writer(1 + rnd(4));
 		if (!rnd(4))
-			host_thread_run();
+			run_background();
 	}
 	mask(2);
 	s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
 	if (s)
 		check(FALSE, "ejection a la fin");
-	host_thread_run();
+	run_background();
 	check_clean("fin");
-	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %llu Mio en TRIM\n", line, reports, moves, asynchronous,
+	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %u TRIM pendant autre chose, %llu Mio en TRIM\n", line, reports, moves, asynchronous, slow_trims,
 		    disk.trimmed >> 20);
 }

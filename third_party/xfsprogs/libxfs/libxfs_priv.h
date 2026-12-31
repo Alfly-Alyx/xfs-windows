@@ -393,6 +393,13 @@ extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
 extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
+/*
+ * Free blocks that must not be allocated for now: removes them from this free extent. Nobody waits
+ * for them: the allocator looks elsewhere. And how many this group has.
+ */
+extern void	(*libxfs_held_hook)(struct xfs_mount *mp, xfs_agnumber_t agno,
+				    xfs_agblock_t *bno, xfs_extlen_t *len);
+extern xfs_extlen_t (*libxfs_held_count_hook)(struct xfs_mount *mp, xfs_agnumber_t agno);
 #define xfs_extent_busy_insert(tp,pag,bno,len,flags)({ 	\
 	unsigned __foo = (flags);			\
 	__foo = __foo; /* no set-but-unused warning */	\
@@ -404,6 +411,8 @@ extern void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
 #define xfs_extent_busy_trim(args,bno,len,busy_gen) 	({	\
 	unsigned __foo = *(busy_gen);				\
 	*(busy_gen) = __foo;					\
+	if (libxfs_held_hook)					\
+		libxfs_held_hook((args)->mp, (args)->pag->pag_agno, bno, len);	\
 	false;							\
 })
 #define xfs_extent_busy_flush(tp,pag,busy_gen,alloc_flags)	((int)(0))

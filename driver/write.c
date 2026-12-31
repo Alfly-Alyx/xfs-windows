@@ -958,8 +958,9 @@ do_commit(void *arg)
 	job->dirty = job->vcb->dirty;
 	job->vcb->dirty = FALSE;
 	job->error = xc_commit(job->vcb->vol);
-	if (!job->error)
-		trim_freed(job->vcb);
+	/* the background task tells the disk: here, the caller can hold locks */
+	if (!job->error && xc_has_freed(job->vcb->vol))
+		job->vcb->freed = TRUE;
 }
 
 /* Journal what the core changed; to_disk: and that the disk has kept it. */
@@ -1133,6 +1134,36 @@ commit_all(void)
 	ExReleaseResourceLite(&global.lock);
 }
 
+/* Nothing is locked during the request to the disk: see trim_step(). */
+static void
+trim_all(void)
+{
+	PLIST_ENTRY	e;
+	struct vcb	*vcb, *found;
+
+	do {
+		found = NULL;
+		ExAcquireResourceSharedLite(&global.lock, TRUE);
+		for (e = global.vcbs.Flink; e != &global.vcbs && !found; e = e->Flink) {
+			vcb = CONTAINING_RECORD(e, struct vcb, link);
+			if (!vcb->freed)
+				continue;
+			vcb->freed = FALSE;
+			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+			if (vcb->trim_on_delete && !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED))) {
+				vcb->opens++;
+				found = vcb;
+			}
+			ExReleaseResourceLite(&vcb->lock);
+		}
+		ExReleaseResourceLite(&global.lock);
+		if (found) {
+			trim_freed(found);
+			release_vcb(found);
+		}
+	} while (found);
+}
+
 static VOID NTAPI
 background(PVOID arg)
 {
@@ -1144,6 +1175,7 @@ background(PVOID arg)
 		FsRtlEnterFileSystem();
 		finish_closes();
 		commit_all();
+		trim_all();
 		delete_unused_vcbs();
 		FsRtlExitFileSystem();
 		trace(NULL, 0);

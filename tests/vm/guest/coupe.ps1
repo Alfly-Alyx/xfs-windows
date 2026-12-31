@@ -15,9 +15,9 @@ if (Test-Path C:\Windows\MEMORY.DMP) {
   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $kd = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe'; Start-Sleep 15
   Invoke-Expression (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1') *>&1 | Out-Null
   Note "$((& C:\ProgramData\chocolatey\bin\choco.exe install windows-sdk-10-version-2004-windbg -y --no-progress 2>&1 | select -Last 3) -join ' ')"; Note "kd : $(Test-Path $kd)"
-  $k = Start-Process $kd '-z C:\Windows\MEMORY.DMP -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c "lm m xfsfsd; !stacks 2 xfsfsd; !stacks 2 fvevol; !locks; !running -it; q"' -RedirectStandardOutput C:\t\pile.txt -NoNewWindow -PassThru
+  $k = Start-Process $kd '-z C:\Windows\MEMORY.DMP -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c "lm m xfsfsd; lm m nt; !stacks 2 xfsfsd; !stacks 2 fvevol; !locks; !running -it; q"' -RedirectStandardOutput C:\t\pile.txt -NoNewWindow -PassThru
   # the output as it comes: the host stops a machine that says nothing
-  $shown = 0; foreach ($i in 1..100) { $over = $k.WaitForExit(15000); $all = @(Get-Content C:\t\pile.txt | ? { $_.Trim() }); $new = @($all | select -Skip $shown); $shown = $all.Count
+  $shown = 0; foreach ($i in 1..100) { $over = $k.WaitForExit(15000); $all = @(Get-Content C:\t\pile.txt | ? { $_.Trim() -and $_ -notmatch '^\*\*\*' }); $new = @($all | select -Skip $shown); $shown = $all.Count
     if ($new.Count) { for ($n = 0; $n -lt $new.Count; $n += 40) { Note ("PILE`n" + ($new[$n..($n + 39)] -join "`n")) } } elseif ($i % 8 -eq 0) { Note "  kd travaille, $($i * 15) s, $((Get-ChildItem C:\symboles -Recurse -File -EA 0 | measure Length -Sum).Sum) octets de symboles" }
     if ($over) { break } }; if (!$over) { $k.Kill() }
   Rename-Item C:\Windows\MEMORY.DMP vu.dmp }

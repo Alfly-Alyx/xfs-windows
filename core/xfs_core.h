@@ -204,6 +204,16 @@ struct xc_range {
  * and are only free on the disk after xc_commit().
  */
 unsigned int xc_freed(struct xc_vol *vol, struct xc_range *list);
+int xc_has_freed(const struct xc_vol *vol);
+
+/*
+ * Nobody gets these free blocks until xc_release(), even if the volume changes in the meantime: the
+ * disk is going to forget them. Returns the length really held, from off: each allocation group
+ * keeps at least half of its free blocks for the files. Range given by xc_next_free().
+ */
+#define XC_MAX_HELD	64
+uint64_t xc_hold(struct xc_vol *vol, uint64_t off, uint64_t len);
+void xc_release(struct xc_vol *vol);
 
 /*
  * 1 if each of these parts of the volume belongs to the protected file made for them by the

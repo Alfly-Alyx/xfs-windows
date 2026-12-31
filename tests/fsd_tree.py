@@ -96,7 +96,7 @@ def walk(path, shown):
                 pass
         out.write(("%s %s %d %x %d %d %d%s\n" % (
             kind, w, s.st_ino, attr or 0x80, size,
-            s.st_mtime_ns // 100 + 116444736000000000, s.st_nlink, extra)).encode())
+            s.st_mtime_ns // 100 + 116444736000000000, 1 if kind == "D" else s.st_nlink, extra)).encode())
         if kind == "D":
             walk(p, w)
 

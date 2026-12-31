@@ -280,6 +280,11 @@ void host_thread_run(void)
 	SwitchToFiber(thread_fiber);
 }
 
+int host_can_run(void)
+{
+	return thread_fn && (!main_fiber || GetCurrentFiber() == main_fiber);
+}
+
 int host_thread_wait(void)
 {
 	if (!thread_fiber || GetCurrentFiber() != thread_fiber)
