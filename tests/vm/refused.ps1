@@ -30,7 +30,8 @@ foreach ($hot in $true, $false) { foreach ($fs in 'NTFS', 'exFAT', 'XFS') { Titl
   # room again, and what is really on the disk
   Remove-Item W:\plein; Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Start-Sleep 2; Diskpart 'select vdisk file=W:\petit.vhdx' 'attach vdisk'; Start-Sleep 5
   $wrong = @(1..13 | ? { $said[$_ - 1] -eq 'ok' -and ![Refused]::Good("V:\f$_", $_) }); $told = @($log | ? Id -in 26, 50, 57, 140).Count
-  "REFUS $fs, $(if ($hot) { 'suppression rapide' } else { 'disque interne' }) : $($wrong.Count) fichiers abimes sans erreur a la copie ; $told messages ou evenements ; FlushFileBuffers $flush"
-  if ($fs -eq 'XFS') { Check 'aucune perte silencieuse' (!$wrong.Count -or $told -gt 0) True; Check 'FlushFileBuffers dit l''erreur' $flush 'erreur *' }
+  $kept = $flush -ne 'ok' -or [Refused]::Good('V:\force', 14)      # an error, or the file is really there
+  "REFUS $fs, $(if ($hot) { 'suppression rapide' } else { 'disque interne' }) : $($wrong.Count) fichiers abimes sans erreur a la copie ; $told messages ou evenements ; FlushFileBuffers $flush, dit vrai : $kept"
+  if ($fs -eq 'XFS') { Check 'aucune perte silencieuse' (!$wrong.Count -or $told -gt 0) True; Check 'FlushFileBuffers dit vrai' $kept True }
   Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Diskpart "select vdisk file=$Files\PLEIN.vhdx" 'detach vdisk'; Remove-Item $Files\PLEIN.vhdx } }
 "echecs : $script:bad"; exit $script:bad
