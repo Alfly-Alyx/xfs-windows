@@ -82,6 +82,13 @@ typedef struct {
 #define XFSWIN_LUKS_UNLOCKED	2
 #define XFSWIN_CAN_ENCRYPT	3	/* XFS, writable, without BitLocker */
 
+/*
+ * When a user logs on: if this open volume is damaged, have Windows offer its repair. Windows only
+ * gives this access to the volume to administrators. Without data.
+ */
+#define FSCTL_XFSWIN_ALERT	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5E, METHOD_BUFFERED, \
+					 FILE_READ_DATA)
+
 /* Is this volume XFS inside LUKS, unlocked? Success: yes. Without data. */
 #define FSCTL_XFSWIN_IS_LUKS	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5B, METHOD_BUFFERED, \
 					 FILE_ANY_ACCESS)

@@ -9,16 +9,16 @@ rm -rf out; mkdir out; out=$PWD/out
 W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/x"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update >/dev/null
-apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk parted qemu-system-x86 qemu-utils \
+apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 attr >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
 df -h / /mnt; free -g | head -2; nproc
 
-# --- driver and installer, with a test signature
+# --- driver and tools, with a test signature
 # COURT=1: only what is written and the restart, with a trace of the driver
-make -j"$(nproc)" ${COURT:+TRACE=1} driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+make -j"$(nproc)" ${COURT:+TRACE=1} driver build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 rm -rf "$W/t"; mkdir "$W/t"
-cp build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"
+cp -r build/win_tree.exe build/load.exe build/xfsdefrag.exe build/xfs_check.exe build/uxfs.dll build/uxfs_test.exe "build/XFS for Windows" "$here"/guest/* "$W/t"
 [ -z "${COURT:-}" ] || touch "$W/t/court"
 
 # --- XFS disks, each one in an MBR partition

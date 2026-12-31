@@ -35,7 +35,7 @@ foreach ($round in 1..$rounds) { foreach ($fs in $(if ($round % 2) { 'NTFS', 'XF
   Cold; Time '10000 fichiers de 8 Kio, lecture (s)' $fs 0 { $n = [Work]::ReadSmall('V:\petits'); if ($n -ne 10000) { "ECHEC  $n fichiers" } }
   Time '10000 fichiers de 8 Kio, suppression (s)' $fs 0 { [IO.Directory]::Delete('V:\petits', $true); Write-VolumeCache V }
   # without the cache of Windows
-  & $spd -c2G -d1 -w100 -b1M -Su V:\banc.dat | Out-Null
+  & $spd -c2G -d1 -w100 -b1M -Su V:\banc.dat | Out-Null; Write-VolumeCache V; Start-Sleep 5
   Spd 'sans cache, suivi, 1 Mio x8, lecture (Mio/s)' $fs @('-b1M', '-o8', '-t1', '-s', '-w0') 'Mo/s'; Spd 'sans cache, suivi, 1 Mio x8, ecriture (Mio/s)' $fs @('-b1M', '-o8', '-t1', '-s', '-w100') 'Mo/s'
   Spd 'sans cache, au hasard, 4 Kio x32, lecture (op/s)' $fs @('-b4K', '-o32', '-t1', '-r', '-w0') 'op'; Spd 'sans cache, au hasard, 4 Kio x32, ecriture (op/s)' $fs @('-b4K', '-o32', '-t1', '-r', '-w100') 'op'
   Spd 'sans cache, au hasard, 4 Kio x1, lecture (op/s)' $fs @('-b4K', '-o1', '-t1', '-r', '-w0') 'op'; Spd 'sans cache, au hasard, 4 Kio x1, ecriture (op/s)' $fs @('-b4K', '-o1', '-t1', '-r', '-w100') 'op'

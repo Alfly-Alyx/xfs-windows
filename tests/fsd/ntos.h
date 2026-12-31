@@ -18,6 +18,7 @@ struct disk {
 	ULONG		sector;
 	BOOLEAN		gone;		/* disk unplugged */
 	BOOLEAN		writable, hotplug;
+	ULONG		broken;		/* the next writes that it refuses */
 	LONG		refs;
 	ULONG		reads, writes;
 	uint64_t	written, trimmed;
@@ -44,12 +45,17 @@ extern KPROCESSOR_MODE	requestor;
 extern BOOLEAN		no_privilege;
 extern PCALLBACK_FUNCTION power_changed;	/* \Callback\PowerState */
 extern LONG		chkdsk_events;		/* FSRTL_VOLUME_NEEDS_CHKDSK */
+extern LONG		lost_events, lost_messages;	/* event 50 and its message */
+extern WCHAR		lost_name[];
+extern LONG		alerts;			/* two for each alert.c */
 extern LONG		logged_events;		/* event 55 of the System log */
 extern ULONG		reports;		/* reported changes */
 extern WCHAR		last_report[600];
 /* What the cache still holds: write it (one page out of n), give the files back. */
 void	lazy_writer(ULONG n);
 ULONG	dirty_pages(void);
+extern BOOLEAN	cache_forgets;		/* a page that can't be written is not tried again */
+extern ULONG	asynchronous;		/* requests that nobody waits for */
 /* TRUE: the cache keeps this closed file, it will send IRP_MJ_CLOSE itself. */
 BOOLEAN	cache_keeps(PFILE_OBJECT file, PVPB vpb);
 void	drop_vpb(PVPB vpb);

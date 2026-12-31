@@ -22,7 +22,15 @@ public static class Policy {
     using (var f = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1)) { f.Position = offset; var t = Stopwatch.StartNew(); for (int i = 0; i < times; i++) f.Write(b, 0, size); long done = t.ElapsedMilliseconds, at = Written() - start;
       while (t.ElapsedMilliseconds < 15000) { now = Written() - start; if (half < 0 && now > 0) half = t.ElapsedMilliseconds; if (now >= want) { when = t.ElapsedMilliseconds + " ms"; break; } Thread.Sleep(20); }
       when = "ecrire prend " + done + " ms, deja " + at / 1024 + " Kio sur le disque ; premier octet a " + half + " ms, tout a " + when; Quiet(); now = Written(); }
-    Thread.Sleep(300); return when + " ; a la fermeture " + (Written() - now) / 1024 + " Kio"; } }
+    Thread.Sleep(300); return when + " ; a la fermeture " + (Written() - now) / 1024 + " Kio"; }
+  public static string Cache() { int n; var b = new byte[24]; return DeviceIoControl(disk, 0x740D4, null, 0, b, 24, out n, IntPtr.Zero) ? "cache d'ecriture du disque " + b[2] : "cache du disque inconnu, erreur " + Marshal.GetLastWin32Error(); }
+  // names: when does the disk know?
+  public static string Name(string what, string dir) {
+    string a = dir + "nom", b = dir + "nom2"; if (what == "renommer" || what == "supprimer") { if (File.Exists(b)) File.Delete(b); File.WriteAllBytes(a, new byte[5000]); } else { if (File.Exists(a)) File.Delete(a); if (Directory.Exists(a)) Directory.Delete(a); }
+    Quiet(); long start = Written(), all = 0; long first = -1, last = -1; var t = Stopwatch.StartNew();
+    if (what == "creer") File.Create(a).Close(); else if (what == "dossier") Directory.CreateDirectory(a); else if (what == "renommer") File.Move(a, b); else File.Delete(a);
+    long done = t.ElapsedMilliseconds, at = Written() - start; while (t.ElapsedMilliseconds < 12000) { long c = Written() - start; if (c != all) { all = c; last = t.ElapsedMilliseconds; if (first < 0) first = last; } Thread.Sleep(10); }
+    if (what == "dossier") Directory.Delete(a); return "operation " + done + " ms, deja " + at / 1024.0 + " Kio ; premiere ecriture a " + first + " ms, derniere a " + last + " ms, " + all / 1024.0 + " Kio"; } }
 '@
 "create vdisk file=$Files\$name.vhdx maximum=1500 type=fixed", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
 $c = (Get-PSDrive C).Name; Get-PhysicalDisk | % { $p = $_; try { $a = $_ | Get-StorageAdvancedProperty -EA Stop; "  $($p.FriendlyName) $($p.BusType) : cache du disque $($a.IsDeviceCacheEnabled), protege $($a.IsPowerProtected)" } catch { "  $($p.FriendlyName) $($p.BusType) : $_" } }
@@ -33,6 +41,8 @@ foreach ($fs in 'NTFS', 'exFAT', 'FAT32', 'XFS') { Title $fs
     # the rule is read at the mount: a format mounts again
     if ($fs -eq 'XFS') { $o = & $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' REGLE 4096 1 2>&1 } else { $o = cmd /c "format V: /FS:$fs /Q /Y /X /V:REGLE 2>&1" }; Start-Sleep 2
     if ((New-Object IO.DriveInfo V).DriveFormat -ne $fs) { Check 'formatage' "$o" $fs; continue }
+    "REGLE $fs, $rule : $([Policy]::Cache())"
+    foreach ($w in 'creer', 'dossier', 'renommer', 'supprimer') { "REGLE $fs, $rule, nom, $w : $([Policy]::Name($w, 'V:\'))" }
     "REGLE $fs, $rule, 1 Mio aligne x8 : $([Policy]::Try('V:\a', 1MB, 8, 0))"
     "REGLE $fs, $rule, 4 Kio alignes x16 : $([Policy]::Try('V:\b', 4096, 16, 0))"
     "REGLE $fs, $rule, 100 octets x50, pas alignes : $([Policy]::Try('V:\c', 100, 50, 10))"

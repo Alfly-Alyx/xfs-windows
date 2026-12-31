@@ -27,7 +27,7 @@ $step = [int](Get-Content C:\t\etape -EA 0)
 if (!$step) {
   Set-Content C:\t\etape 1; Note "$(bcdedit /set '{default}' recoveryenabled no) $(bcdedit /set '{default}' bootstatuspolicy ignoreallfailures)"; 'san policy=OnlineAll' | Set-Content C:\t\dp.txt; diskpart /s C:\t\dp.txt | Out-Null
   Get-Disk | ? IsOffline | % { Set-Disk $_.Number -IsOffline $false }; Get-Disk | ? IsReadOnly | % { Set-Disk $_.Number -IsReadOnly $false }
-  $p = Start-Process C:\t\XFS-for-Windows-setup.exe /S -Wait -PassThru; Verdict ($p.ExitCode -eq 0) "programme d'installation : code $($p.ExitCode)"
+  . C:\t\install.ps1; $r = Steps 'C:\t\XFS for Windows' 0; Verdict ($r -eq 0) "installation, commandes du README : $r"
   Restart-Computer -Force; exit }
 function Find($n) { $script:d = Get-Disk | ? { "$($_.SerialNumber)" -like "*COUPE$n*" }
   foreach ($i in 1..20) { $script:p = Get-Partition -DiskNumber $d.Number -EA 0 | select -First 1; $script:l = $p.DriveLetter; if ("$l" -match '[A-Z]') { return }; Start-Sleep 1 } }

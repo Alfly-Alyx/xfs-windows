@@ -426,10 +426,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			close(&o);
 		}
 	} else if (!strcmp(op, "write") && sscanf(text, "%*s %*s %llu %llu %lu %c", &off, &len, &seed, &mode) == 4) {
-		s = open_as(&o, a, access, FILE_OPEN_IF, mode == 't' ? FILE_WRITE_THROUGH : 0);
+		s = open_as(&o, a, access, FILE_OPEN_IF, mode == 't' || (mode == 'd' && line % 3 == 0) ? FILE_WRITE_THROUGH : 0);
 		if (!NT_SUCCESS(s))
 			return s;
-		if (mode == 't')
+		if (mode == 't' || (mode == 'd' && line % 3 == 0))
 			o.file.Flags |= FO_WRITE_THROUGH;
 		while (len && NT_SUCCESS(s)) {		/* in several times */
 			ULONG	n = (ULONG)min(len, sizeof(data));
@@ -554,6 +554,101 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		host_thread_run();
 		check(disk.writes == writes, "rien de plus a ecrire");
 		close(&o);
+	} else if (!strcmp(op, "broken")) {		/* the disk refuses to write, with "externe" */
+		static UCHAR	data[8192];
+
+		s = open_as(&o, a, access, FILE_OPEN_IF, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		host_thread_run();
+		check(NT_SUCCESS(write_at(&o, data, 100, 0, FALSE)), "ecriture dans le cache");
+		disk.broken = 1;
+		host_thread_run();
+		check(lost_messages == 1 && lost_events == 1 && wcsstr(lost_name, L"Volume5\\"), "perte dite, fichier ouvert");
+		check(NT_SUCCESS(write_at(&o, data, 100, 0, FALSE)), "ecriture dans le cache");
+		disk.broken = 1;
+		close(&o);
+		check(lost_messages == 2 && lost_events == 2, "perte dite a la fermeture");
+		disk.broken = 100000;			/* then the journal itself */
+		s = open_as(&o, "autre", access, FILE_CREATE, 0);
+		if (NT_SUCCESS(s))
+			close(&o);
+		check(lost_messages == 3 && lost_events == 3 && !wcscmp(lost_name, L"\\Device\\HarddiskVolume5"), "journal perdu");
+		host_thread_run();
+		check(lost_messages == 3, "dit une fois");
+		disk.broken = 0;
+		s = STATUS_SUCCESS;
+	} else if (!strcmp(op, "lost")) {		/* an ordinary copy, then the disk refuses */
+		static UCHAR		data[8192];
+		static const char	*when[] = { "en une seconde", "vidage du volume", "verrouillage", "demontage", "arret" };
+		struct open		v;
+		ULONG			got;
+		LONG			said;
+		int			i;
+
+		for (i = 0; i < 10; i++) {		/* 5 to 9: the cache tried first, and forgot */
+			s = open_as(&o, a, access, FILE_OPEN_IF, 0);
+			if (!NT_SUCCESS(s))
+				return s;
+			host_thread_run();
+			said = lost_messages;
+			check(NT_SUCCESS(write_at(&o, data, sizeof(data), 0, FALSE)), "ecriture dans le cache");
+			close(&o);
+			check(lost_messages == said, "rien a dire, tout est en memoire");
+			disk.broken = 100000;
+			if (i >= 5) {
+				cache_forgets = TRUE;
+				lazy_writer(1);
+				cache_forgets = FALSE;
+				check(!dirty_pages(), "donnees oubliees par le cache");
+			} else if (!i) {
+				lazy_writer(1);
+			}
+			s = open_at(&v, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+			check(NT_SUCCESS(s), "volume ouvert");
+			got = 0;
+			if (i % 5 == 0)
+				host_thread_run();
+			else if (i % 5 == 1)
+				check(!NT_SUCCESS(flush(&v)), "vidage : erreur rendue");
+			else if (i % 5 == 2)
+				check(!NT_SUCCESS(fsctl(&v, FSCTL_LOCK_VOLUME, NULL, 0, &got)), "verrouillage : erreur rendue");
+			else if (i % 5 == 3)
+				fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got);
+			else
+				shut_down();
+			if (lost_messages == said)
+				host_printf("perdu en silence : %s, %d\n", when[i % 5], i);
+			check(lost_messages > said && lost_messages <= said + 2, "perte dite : le fichier, et le journal");
+			close(&v);
+			disk.broken = 0;
+			if (!(disk.dev.Vpb->Flags & VPB_MOUNTED)) {
+				host_thread_run();
+				s = mount();
+			} else {
+				lazy_writer(1);
+				host_thread_run();
+				check(!dirty_pages(), "ecrit ensuite");
+				s = pnp(IRP_MN_QUERY_REMOVE_DEVICE);
+				host_thread_run();
+				if (NT_SUCCESS(s))
+					s = mount();
+			}
+			if (!NT_SUCCESS(s))
+				return s;
+		}
+		/* the second try succeeds: nothing is lost, nothing to say */
+		s = open_as(&o, a, access, FILE_OPEN_IF, 0);
+		if (!NT_SUCCESS(s))
+			return s;
+		said = lost_messages;
+		check(NT_SUCCESS(write_at(&o, data, sizeof(data), 0, FALSE)), "ecriture dans le cache");
+		disk.broken = 1;
+		lazy_writer(1);
+		disk.broken = 0;
+		host_thread_run();
+		check(!dirty_pages() && lost_messages == said, "second essai reussi, rien a dire");
+		close(&o);
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */
@@ -663,6 +758,6 @@ void write_test(const char *ops)
 		check(FALSE, "ejection a la fin");
 	host_thread_run();
 	check_clean("fin");
-	host_printf("%u operations, %u signalements, %u deplacements, %llu Mio en TRIM\n", line, reports, moves,
+	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %llu Mio en TRIM\n", line, reports, moves, asynchronous,
 		    disk.trimmed >> 20);
 }

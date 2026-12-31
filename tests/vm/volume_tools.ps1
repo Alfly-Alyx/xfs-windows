@@ -1,4 +1,4 @@
-# Common part of volumes.ps1 and volume_limits.ps1: installs VeraCrypt and the driver.
+# Common part of volumes.ps1 and volume_limits.ps1: installs VeraCrypt, and the driver with the commands of the README.
 # the modules of Windows only look at the global value
 $global:ErrorActionPreference = 'Continue'; $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 $script:bad = 0; $bitlocker = $false; $begin = Get-Date
@@ -100,7 +100,8 @@ public static class Devices {
 $MiB = 1MB
 "$([Environment]::OSVersion.Version) ; $(bcdedit | Select-String testsigning)"
 $p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; Check 'VeraCrypt' $p.ExitCode '[03]*'
-Check 'XFS for Windows' (Start-Process $Files\XFS-for-Windows-setup.exe /S -Wait -PassThru).ExitCode 0
+. $PSScriptRoot\guest\install.ps1; $kit = "$Files\XFS for Windows"
+Check 'installation, commandes du README' (Steps $kit 0) 0
 Check 'driver' (Get-Service xfsfsd).Status Running
 $vc = "$env:ProgramFiles\VeraCrypt"
 function Lock($letter, $force) {

@@ -182,7 +182,7 @@ function Ask($l) {
   "  diskpart filesystems : $(Ask-Diskpart $l 'filesystems')"
   "  diskpart shrink querymax : $(Ask-Diskpart $l 'shrink querymax')"
   "  Get-PartitionSupportedSize : $(try { $s = Get-PartitionSupportedSize -DriveLetter $l -EA Stop; "$($s.SizeMin / 1MB) a $($s.SizeMax / 1MB) Mio" } catch { "$_" })" }
-function Install { Check 'XFS for Windows' (Start-Process $Files\XFS-for-Windows-setup.exe /S -Wait -PassThru).ExitCode 0; Check 'driver' (Get-Service xfsfsd).Status Running }
+function Install { . $PSScriptRoot\guest\install.ps1; Check 'installation, commandes du README' (Steps "$Files\XFS for Windows" 0) 0; Check 'driver' (Get-Service xfsfsd).Status Running }
 
 if ($Part -eq 'sans') {
   Title 'sans driver'

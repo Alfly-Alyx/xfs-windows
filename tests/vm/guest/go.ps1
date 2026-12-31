@@ -1,5 +1,6 @@
 # The tests themselves, under Driver Verifier. Results in C:\t\out.
 . C:\t\note.ps1
+. C:\t\install.ps1; $xfs = 'C:\t\XFS for Windows'
 New-Item -ItemType Directory -Force C:\t\out | Out-Null
 trap { Note "ECHEC $_"; continue }
 function Verdict($ok, $what) { if ($ok) { Note "OK $what" } else { Note "ECHEC $what" } }
@@ -24,16 +25,15 @@ function Etat($n) {       # why a volume is not mounted
 # After a blue screen, Windows restarts and saves it: no second try
 if (Test-Path C:\Windows\Minidump\*.dmp) { Note 'ECHEC ecran bleu'; sc.exe config xfsfsd start= disabled | Out-Null; verifier /reset | Out-Null; Note 'FIN'; Stop-Computer -Force; exit }
 $court = Test-Path C:\t\court
-if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Note 'FIN'; Stop-Computer -Force; exit }
+if (Test-Path C:\t\retire.txt) { . C:\t\retire.ps1; Note 'FIN'; Stop-Computer -Force; exit }
+if (Test-Path C:\t\lettre.txt) { . C:\t\redemarre.ps1; Restart-Computer -Force; exit }
 Note "demarre ; $((bcdedit | Select-String testsigning) -replace '\s+', ' ')"
 $uraw = Test-Path C:\Windows\System32\uraw.dll
-$r = Run 'installation' 300 C:\t\XFS-for-Windows-setup.exe /S; Verdict ($r -eq 0) "programme d'installation : code $r"
-# only VolFormat adds uraw.dll, if it can be downloaded
-$vf = Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat -ErrorAction SilentlyContinue; Note "VolFormat : [$($vf.DisplayVersion)]"
-if (!$vf) { Verdict ((Test-Path C:\Windows\System32\uraw.dll) -eq $uraw) 'uraw.dll : ni ajoute, ni retire' } else { Verdict ((Get-Item C:\Windows\System32\uraw.dll).VersionInfo.ProductName -eq 'VolFormat') 'uraw.dll : celui de VolFormat' }
+$r = Steps $xfs 0; Verdict ($r -eq 0) "installation, commandes du README : $r"
+Verdict ((Test-Path C:\Windows\System32\uraw.dll) -eq $uraw) 'uraw.dll : ni ajoute, ni retire'
 Note "installe : $((Get-ChildItem 'C:\Program Files\XFS for Windows').Name -join ' ')"
 $r = & C:\t\load.exe xfsfsd
-Verdict ($r -eq '0xc000010e') "xfsfsd.sys deja demarre par l'installation : $r"
+Verdict ($r -eq '0xc000010e') "xfsfsd.sys deja demarre a l'installation : $r"
 if ($r -ne '0xc000010e') { Note 'FIN'; Stop-Computer -Force; exit }
 Note "$(verifier /query | Select-String -Pattern 'xfsfsd' -Context 0, 4)"
 Get-Disk | % { Note "disque $($_.Number) [$($_.SerialNumber)] $($_.Size) secteur $($_.LogicalSectorSize)" }
@@ -101,8 +101,6 @@ foreach ($tour in 1..$(if ($court) { 40 } else { 10 })) {
 }
 Verdict (Test-Path "$(Lettre 'ARBRE'):\un") 'les autres volumes repondent toujours'
 Note "$((verifier /query | Select-String 'xfsfsd|Alloc|Fault') -join ' ; ')"
-# installed again twice over a running driver: its files must still be there after the restart
-foreach ($i in 1, 2) { $r = Run 'installation' 300 C:\t\XFS-for-Windows-setup.exe /S; Verdict ($r -eq 0 -and (Test-Path C:\Windows\System32\drivers\xfsfsd.sys) -and (Test-Path C:\Windows\System32\uxfs.dll)) "installe a nouveau sans redemarrer ($i) : code $r" }
 # internal disk: same letter after a restart, without doing anything
 Set-Content C:\t\lettre.txt (Lettre 'ECRIRE')
 Restart-Computer -Force

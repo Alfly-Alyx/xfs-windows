@@ -144,6 +144,46 @@ log_damaged(struct vcb *vcb)
 }
 
 /*
+ * Something that a program believes written did not reach the disk, and nobody is left to receive
+ * the error: the message of Windows and event 50, as with NTFS and FAT. path: NULL, the metadata.
+ */
+void
+tell_lost(struct vcb *vcb, PUNICODE_STRING path)
+{
+	ULONG			size, len = path ? path->Length : 0, room = 512 + len;
+	POBJECT_NAME_INFORMATION name = fsd_alloc(room);
+	PIO_ERROR_LOG_PACKET	entry;
+	PWSTR			end;
+
+	trace("write lost", len);
+	if (!name)
+		return;
+	if (NT_SUCCESS(ObQueryNameString(vcb->vpb->RealDevice, name, 512, &size)) &&
+	    name->Name.Length) {
+		end = name->Name.Buffer + name->Name.Length / sizeof(WCHAR);
+		if (len)
+			RtlCopyMemory(end, path->Buffer, len);
+		name->Name.MaximumLength = name->Name.Length = (USHORT)(name->Name.Length + len);
+		IoRaiseInformationalHardError(STATUS_LOST_WRITEBEHIND_DATA, &name->Name, NULL);
+		/* the log has less room: the start of a long name */
+		len = min(name->Name.Length, (ERROR_LOG_MAXIMUM_SIZE - sizeof(*entry)) /
+			  sizeof(WCHAR) * sizeof(WCHAR) - sizeof(WCHAR));
+		size = sizeof(*entry) + len + sizeof(WCHAR);
+		entry = IoAllocateErrorLogEntry(global.driver, (UCHAR)size);
+		if (entry) {
+			RtlZeroMemory(entry, size);
+			entry->ErrorCode = IO_LOST_DELAYED_WRITE;
+			entry->FinalStatus = STATUS_LOST_WRITEBEHIND_DATA;
+			entry->NumberOfStrings = 1;
+			entry->StringOffset = sizeof(*entry);
+			RtlCopyMemory(entry + 1, name->Name.Buffer, len);
+			IoWriteErrorLogEntry(entry);
+		}
+	}
+	fsd_free(name);
+}
+
+/*
  * Once per mount, tell Windows that the volume is there (BitLocker waits for this before it
  * decrypts a volume for good) and, if it does, that it needs chkdsk, as NTFS does. The events
  * need an open file, and no lock held: they are sent at the end of an ordinary request.
@@ -182,6 +222,8 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
 		return;
 	if (!InterlockedExchange(&vcb->told, 1))
 		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_NEEDS_CHKDSK);
+	if (!InterlockedExchange(&vcb->alerted, 1))
+		alert_windows(vcb);
 	log_damaged(vcb);
 }
 
@@ -304,6 +346,10 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 	struct probe	probe;
 	NTSTATUS	status;
 
+	STAT_BEGIN(begun);
+#ifdef XFSWIN_STATS
+	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
+#endif
 	FsRtlEnterFileSystem();
 	seen = probe_begin(dev, irp, &probe);
 	irp->IoStatus.Information = 0;
@@ -323,6 +369,7 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 				  IO_NO_INCREMENT);
 	}
 	FsRtlExitFileSystem();
+	STAT_END(what, begun);
 	return status;
 }
 

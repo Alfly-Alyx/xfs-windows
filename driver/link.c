@@ -295,7 +295,9 @@ do_swap(void *arg)
 		if (need)
 			job->error = xc_setxattr(fcb->ip, LINK_XATTR, x, job->extra_len);
 	}
+	unlist_fcb(fcb);		/* another inode number */
 	fcb->st = st;
+	list_fcb(fcb);
 	fcb->new_times = FALSE;
 	fcb->kind = job->make.target ? FCB_LINK : job->make.is_dir ? FCB_DIR : FCB_FILE;
 	refresh_stat(fcb);
@@ -337,8 +339,7 @@ swap_inode(struct swap_job *job, PFILE_OBJECT file)
 				FastIoIsPossible : FastIoIsNotPossible;
 		if (!fcb->ip) {			/* the old one no longer exists */
 			fcb->deleted = TRUE;
-			RemoveEntryList(&fcb->link);
-			InitializeListHead(&fcb->link);
+			unlist_fcb(fcb);
 		}
 		if (NT_SUCCESS(status))
 			report(vcb, &job->name->path, FILE_NOTIFY_CHANGE_ATTRIBUTES,

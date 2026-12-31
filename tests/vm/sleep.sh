@@ -10,11 +10,11 @@ rm -rf out; mkdir out; out=$PWD/out
 W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/t" "$W/mnt"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update >/dev/null
-apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl nsis fdisk parted qemu-system-x86 qemu-utils \
+apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
-make -j"$(nproc)" TRACE=1 driver setup >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
-cp build/XFS-for-Windows-setup.exe "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ "${COUPE:-}" != taille ] || { what=taille; make build/uxfs_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
+make -j"$(nproc)" TRACE=1 driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ "${COUPE:-}" != taille ] || { what=taille; make build/uxfs_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
 
 # --- the disk; its key is known: volume.key
 head -c 64 /dev/urandom >"$W/volume.key"; echo -n essai >"$W/t/luks.key"; k=xfs$$
@@ -25,6 +25,7 @@ head -c 60M /dev/urandom >"$W/mnt/grand"; sha256sum <"$W/mnt/grand" | cut -d' ' 
 umount "$W/mnt"; cryptsetup close $k
 truncate -s 338M "$W/luks.raw"; echo '2048,688128,7' | sfdisk -q "$W/luks.raw"; dd if="$W/f" of="$W/luks.raw" bs=1M seek=1 conv=notrunc status=none
 sum=$(sha256sum <"$W/luks.raw"); disks=()
+[ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 700 50 400 700 50 400 1500 >"$W/t/coupes.txt"
 if [ -n "${COUPE:-}" ]; then
 	for i in {1..8}; do		# eight XFS disks with the same files, one for each cut
 		truncate -s 0 "$W/f"; truncate -s 336M "$W/f"; mkfs.xfs -q -L COUPE$i "$W/f"; mount "$W/f" "$W/mnt"
@@ -59,6 +60,7 @@ if [ "$GPT" = gpt ]; then
 	apt-get install -y ovmf >/dev/null; cp /usr/share/OVMF/OVMF_VARS_4M.fd "$W/v.fd"
 	fw=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$W/v.fd")
 fi
+picture() { mon "screendump $W/s.ppm" >/dev/null; sleep 1; convert "$W/s.ppm" -resize 800 -quality 50 "$W/s.jpg"; base64 -w 4000 "$W/s.jpg" | sed "s/^/IMAGE $1 /"; }
 mon() { echo "$*" | socat - "unix-connect:$W/mon"; }
 start()		# the same machine each time: Windows goes on from its hibernation file
 {
@@ -68,17 +70,22 @@ start()		# the same machine each time: Windows goes on from its hibernation file
 		-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 		-drive if=none,id=d0,format=raw,file="$W/luks.raw",cache=unsafe -device ide-hd,bus=ahci.0,drive=d0,serial=CHIFFRE \
 		-device ich9-ahci,id=ahci0 -device ich9-ahci,id=ahci1 "${disks[@]}" \
-		-nic none -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
+		-nic "$nic" -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
 		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$started.log" &
 	Q=$!
 }
-started=0; : >"$out/serie.log"; start
+started=0 nic=none; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
 seen=0 slept=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
 while [ $((SECONDS - begin)) -lt 2700 ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
-	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; fail=1; break; }
+	if [ $((SECONDS - last)) -ge 420 ]; then
+		echo "ECHEC  plus rien depuis 7 minutes"; fail=1
+		[ -n "${COUPE:-}" ] && [ -z "${nmi:-}" ] || break
+		# Windows copies its memory, starts again, and finds what each thread was waiting for
+		nmi=1 last=$SECONDS; picture bloque; mon info registers | grep -a 'RIP\|CPL'; mon nmi >/dev/null; sleep 20; picture nmi
+	fi
 	sleep 0.2
 	if [ "$(grep -c 'HOTE couper' "$out/serie.log")" -gt $slept ]; then
 		slept=$((slept + 1)); kill -9 $Q; wait $Q 2>/dev/null
@@ -87,6 +94,7 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 	fi
 	if ! kill -0 $Q 2>/dev/null; then
 		grep -q " FIN" "$out/serie.log" && break
+		[ -z "${nmi:-}" ] || nic=user
 		hibernated=$((hibernated + 1)); [ $hibernated -le 5 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
 		echo "==== machine eteinte ; remise en marche dans 20 s"; sleep 20; start; last=$SECONDS; continue
 	fi
@@ -122,10 +130,10 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 	fi
 done
 if kill -0 $Q 2>/dev/null; then
-	mon "screendump $W/s.ppm" >/dev/null; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit >/dev/null; sleep 3; kill -9 $Q 2>/dev/null
+	picture fin; mon "screendump $W/s.ppm" >/dev/null; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit >/dev/null; sleep 3; kill -9 $Q 2>/dev/null
 fi
 kill $T
-for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tail -c 5000 "$out/trace$i.log"; echo; done
+for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tr -d '\r' <"$out/trace$i.log" | grep -av '^LUKS on\|^LUKS volume, no key 0* *$' | sed 's/^LUKS volume, no key 0* *//' | tail -c 14000; echo; done
 echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }
 if [ "${COUPE:-}" = taille ]; then

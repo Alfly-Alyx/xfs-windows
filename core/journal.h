@@ -32,6 +32,7 @@ struct journal {
 	unsigned int	nr_ranges;
 	uint32_t	nr_dirty;	/* to be journaled in this batch */
 	uint64_t	dirty_bytes;
+	uint64_t	cached_bytes;	/* at most, changed and still only in the cache of libxfs */
 	struct xfs_buf_log_item	item;	/* gives the LSN to the buffers */
 };
 
@@ -45,6 +46,8 @@ int journal_start(struct journal *j, const struct xlog *log, int fd,
 		xfs_lsn_t old_tail);
 /* The xfs_mount structure has just been made again. */
 void journal_remounted(struct journal *j);
+/* What libxfs changed so far joins the batch. */
+void journal_gather(struct journal *j);
 int journal_commit(struct journal *j);
 /* Commits, then a replay starts after everything that is already written. */
 int journal_empty(struct journal *j);

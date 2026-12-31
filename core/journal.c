@@ -12,6 +12,7 @@ extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
 				    int64_t bblen);
 extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
+extern void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
 
 #define BUCKETS		1024U
 #define HASH_SHIFT	7		/* a buffer has at most 128 sectors */
@@ -162,6 +163,17 @@ add(
 	note(j, l, false);
 }
 
+/* Counted twice if it leaves the cache early: a batch only ends a little sooner. */
+static void
+on_dirtied(
+	struct xfs_buf		*bp)
+{
+	struct journal		*j = journal_of(bp->b_mount);
+
+	if (j && j->on)
+		j->cached_bytes += BBTOB(bp->b_length);
+}
+
 /* libxfs has just written this buffer to memory (disk.c). */
 static void
 after_write(
@@ -240,6 +252,8 @@ on_free(
 	if (!j || !j->on)
 		return;
 	j->freed = true;
+	libxfs_bcache_forget(mp->m_ddev_targp, bno, len,
+			     1U << mp->m_blkbb_log);
 	remember_free(j, BBTOB(bno), BBTOB(len));
 	first = (uint64_t)bno >> HASH_SHIFT;
 	last = (uint64_t)(bno + len - 1) >> HASH_SHIFT;
@@ -596,13 +610,21 @@ write_batch(
 	return xc_disk_sync(j->fd);
 }
 
+void
+journal_gather(
+	struct journal		*j)
+{
+	libxfs_bcache_flush();
+	j->cached_bytes = 0;
+}
+
 int
 journal_commit(
 	struct journal		*j)
 {
 	if (!j->on || j->error)
 		return j->error;
-	libxfs_bcache_flush();
+	journal_gather(j);
 	if (!j->error && j->nr_dirty)
 		fail(j, write_batch(j));
 	return j->error;
@@ -642,14 +664,17 @@ journal_start(
 	if (!j->table)
 		return -ENOMEM;
 	j->log = *log;
-	j->log.l_iclog_size = max(XLOG_BIG_RECORD_BSIZE,
-				  (int)log->l_iclog_roundoff);
+	/* large records, as Linux with logbsize=256k: fewer flushes; not in a small journal */
+	j->log.l_iclog_size = log->l_logBBsize >= BTOBB(64 * XLOG_MAX_RECORD_BSIZE) ?
+			XLOG_MAX_RECORD_BSIZE :
+			max(XLOG_BIG_RECORD_BSIZE, (int)log->l_iclog_roundoff);
 	j->mp = log->l_mp;
 	j->old_tail = old_tail;
 	j->fd = fd;
 	j->on = true;
 	journal_remounted(j);
 	libxfs_written_hook = after_write;
+	libxfs_dirtied_hook = on_dirtied;
 	libxfs_free_hook = on_free;
 	libxfs_binval_hook = on_binval;
 	return 0;

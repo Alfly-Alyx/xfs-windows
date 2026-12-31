@@ -18,6 +18,7 @@
 #include <ntddvol.h>
 #include <mountmgr.h>
 #include <mountdev.h>
+#include <ntiologc.h>
 #pragma clang diagnostic pop
 #include "xfs_core.h"
 
@@ -80,6 +81,7 @@ struct fcb {
 	ULONG			attributes;
 	struct vcb		*vcb;
 	LIST_ENTRY		link;		/* vcb->fcbs */
+	LIST_ENTRY		same;		/* vcb->by_ino[]: same hash */
 	LONG			opens;		/* file objects */
 	LONG			handles;	/* without IRP_MJ_CLEANUP */
 	LIST_ENTRY		names;
@@ -95,6 +97,10 @@ struct fcb {
 	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
 	BOOLEAN			waiting;	/* data for flush_waiting() */
+	BOOLEAN			told_lost;	/* since the last write by a program */
+	FAST_MUTEX		lost_lock;	/* protects what follows */
+	NTSTATUS		lost;		/* the disk refused what the cache wrote... */
+	ULONGLONG		lost_from, lost_to;	/* ...here, and it was not written since */
 	BOOLEAN			pinned;		/* BitLocker keeps something there: don't move it */
 };
 
@@ -115,8 +121,7 @@ struct crypt;
 #define VCB_DISMOUNTED	2
 #define VCB_REWRITTEN	4	/* written by a format tool */
 #define VCB_LOST	8	/* disk gone or changed: write nothing any more */
-#define VCB_HOTPLUG	16	/* disk that can be unplugged: write when a file is closed */
-#define VCB_QUICK	32	/* "Quick removal": and without waiting for that */
+#define VCB_HOTPLUG	16	/* disk that can be unplugged: write without waiting */
 
 struct vcb {				/* extension of the volume device */
 	struct fcb	volume;			/* open of the volume itself */
@@ -129,6 +134,7 @@ struct vcb {				/* extension of the volume device */
 	PFILE_OBJECT	locker;
 	LIST_ENTRY	link;			/* global.vcbs */
 	LIST_ENTRY	fcbs;
+	PLIST_ENTRY	by_ino;			/* the same ones, by inode number */
 	LIST_ENTRY	notify;
 	PNOTIFY_SYNC	notify_sync;
 	ULONG		sector;			/* bytes per sector of the disk */
@@ -142,6 +148,8 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		waiting;		/* some file is */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
+	LONG		alerted;		/* alert.c, or already damaged at the mount */
+	LONG		told_lost;		/* and that the journal could not be written */
 	LONG		announced;		/* Windows knows that it is mounted */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
 	PVOID		super;			/* first sector, for verification */
@@ -225,6 +233,9 @@ void	luks_start(void);
 
 /* disk.c */
 void		log_damaged(struct vcb *vcb);
+/* alert.c */
+void		alert_windows(struct vcb *vcb);
+void		tell_lost(struct vcb *vcb, PUNICODE_STRING path);
 NTSTATUS disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 		ULONGLONG off, ULONG_PTR *done);
@@ -293,12 +304,19 @@ void	map_cut(struct fcb *fcb, ULONGLONG off);
 /* read.c */
 void	start_cache(struct fcb *fcb, PFILE_OBJECT file);	/* fcb->resource exclusive */
 
+/* async.c */
+#define MAX_TRANSFER	(1U << 20)
+BOOLEAN	start_transfer(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, BOOLEAN writing);
+
 /* write.c */
+/* fcb->map_lock shared; the blocks have their place */
+NTSTATUS overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 void	set_sizes(struct fcb *fcb, ULONGLONG size);
 /* fcb->resource exclusive */
 NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size);
 NTSTATUS flush_file(struct fcb *fcb);
+void tell_lost_file(struct fcb *fcb, PUNICODE_STRING path);
 NTSTATUS flush_volume(struct vcb *vcb);		/* vcb->lock exclusive */
 NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
 void	refresh_stat(struct fcb *fcb);		/* in core_run */
@@ -336,6 +354,8 @@ BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, in core_run */
 NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
 void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
+void	list_fcb(struct fcb *fcb);
+void	unlist_fcb(struct fcb *fcb);
 NTSTATUS check_volume(struct vcb *vcb);
 void	dismount(struct vcb *vcb);		/* vcb->lock exclusive */
 void	try_delete_vcb(struct vcb *vcb, LONG busy);
@@ -377,6 +397,21 @@ trace(const char *what, ULONG code)
 }
 #else
 #define trace(what, code)	((void)0)
+#endif
+
+/* stats.c: 0 to 27, the requests of Windows; then: */
+enum { STAT_CORE_WAIT = 28, STAT_CORE, STAT_COMMIT, STAT_READ, STAT_WRITE, STAT_FLUSH, STAT_IOCTL,
+	STAT_PAGING, STAT_COUNT };
+#ifdef XFSWIN_STATS
+ULONGLONG stat_now(void);
+void	stat_add(ULONG what, ULONGLONG since);
+void	stat_save(void);
+#define STAT_BEGIN(name)	ULONGLONG name = stat_now()
+#define STAT_END(what, name)	stat_add(what, name)
+#else
+#define STAT_BEGIN(name)	((void)0)
+#define STAT_END(what, name)	((void)0)
+#define stat_save()		((void)0)
 #endif
 
 /* automount.c */

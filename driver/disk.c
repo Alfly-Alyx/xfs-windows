@@ -2,6 +2,34 @@
 /* Disk access: always waited for, with an IRP of our own. */
 #include "fsd.h"
 
+#define DISK_STACK	(10 * 1024)	/* for the drivers of the disk, filters included */
+
+struct call {
+	PDEVICE_OBJECT	dev;
+	PIRP		irp;
+	NTSTATUS	status;
+};
+
+static VOID NTAPI
+send_deep(PVOID arg)
+{
+	struct call	*c = arg;
+
+	c->status = IoCallDriver(c->dev, c->irp);
+}
+
+/* The core may have used a good part of the stack: see core_run(). */
+static NTSTATUS
+send(PDEVICE_OBJECT dev, PIRP irp)
+{
+	struct call	c = { dev, irp, STATUS_SUCCESS };
+
+	if (IoGetRemainingStackSize() < DISK_STACK &&
+	    NT_SUCCESS(KeExpandKernelStackAndCallout(send_deep, &c, MAXIMUM_EXPANSION_SIZE)))
+		return c.status;
+	return IoCallDriver(dev, irp);
+}
+
 static NTSTATUS NTAPI
 io_done(PDEVICE_OBJECT dev, PIRP irp, PVOID event)
 {
@@ -49,7 +77,7 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
 
 	/* io_done keeps the IRP: the event is always signalled */
-	(void)IoCallDriver(dev, irp);
+	(void)send(dev, irp);
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
 	if (done)
@@ -120,7 +148,7 @@ disk_flush(PDEVICE_OBJECT dev)
 	irp->Tail.Overlay.Thread = PsGetCurrentThread();
 	IoGetNextIrpStackLocation(irp)->MajorFunction = IRP_MJ_FLUSH_BUFFERS;
 	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
-	(void)IoCallDriver(dev, irp);
+	(void)send(dev, irp);
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
 	IoFreeIrp(irp);
@@ -143,7 +171,7 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 	if (!irp)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	IoGetNextIrpStackLocation(irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
-	status = IoCallDriver(dev, irp);
+	status = send(dev, irp);
 	if (status == STATUS_PENDING) {
 		KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 		status = ios.Status;
@@ -155,19 +183,21 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
  * Requests to the disk of a mounted volume. When the disk leaves, fsd_pnp() refuses new ones
  * and waits for the end of the others: the drivers of the disk are unloaded right after.
  */
-#define FOR_VOLUME(call)						\
+#define FOR_VOLUME(what, call)						\
 	NTSTATUS	status;						\
 									\
+	STAT_BEGIN(begun);						\
 	if (!ExAcquireRundownProtection(&vcb->disk_use))		\
 		return STATUS_NO_SUCH_DEVICE;				\
 	status = call;							\
 	ExReleaseRundownProtection(&vcb->disk_use);			\
+	STAT_END(what, begun);						\
 	return status
 
 NTSTATUS
 vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
-	FOR_VOLUME(vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
+	FOR_VOLUME(STAT_READ, vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
 			vcb->masked && off < MASK_SIZE ? mask_read(vcb, buf, len, off) :
 			disk_read(vcb->target, sector, buf, len, off));
 }
@@ -214,7 +244,7 @@ NTSTATUS
 vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
 	ULONG_PTR *done)
 {
-	FOR_VOLUME(vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
+	FOR_VOLUME(major == IRP_MJ_READ ? STAT_READ : STAT_WRITE, vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
 			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
 			disk_mdl(vcb->target, major, mdl, skip, len, off, done));
 }
@@ -222,7 +252,7 @@ vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG
 NTSTATUS
 vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG out_len)
 {
-	FOR_VOLUME(disk_ioctl(vcb->target, code, in, in_len, out, out_len));
+	FOR_VOLUME(STAT_IOCTL, disk_ioctl(vcb->target, code, in, in_len, out, out_len));
 }
 
 /* study, 32: a resize waits before each write, so that the disk can leave in the middle */
@@ -236,7 +266,7 @@ vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 
 	if (vcb->probe_slow)
 		KeDelayExecutionThread(KernelMode, FALSE, &wait);
-	FOR_VOLUME(vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+	FOR_VOLUME(STAT_WRITE, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
 			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
 			disk_write(vcb->target, buf, len, off));
 }
@@ -244,7 +274,7 @@ vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 NTSTATUS
 vol_flush(struct vcb *vcb)
 {
-	FOR_VOLUME(disk_flush(vcb->target));
+	FOR_VOLUME(STAT_FLUSH, disk_flush(vcb->target));
 }
 
 /* The I/O manager frees irp->MdlAddress at the end of the request. */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * xfsmenu.dll: tells Explorer on which drives our entries of the context menu are shown. The
- * entries themselves (text, icon, command) are in the registry; each one names here a class whose
+ * entries themselves are in the registry, their texts in xfsmenu.rc; each one names here a class whose
  * only answer is "shown" or "hidden". The driver knows the answer. Nothing is written.
  */
 #define COBJMACROS
@@ -11,7 +11,7 @@
 #include <winioctl.h>
 #include "../../driver/xfsfsd_ioctl.h"
 
-/* {4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1} and the two that follow; see setup/xfs-windows.nsi */
+/* {4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1} and the two that follow; see win/registry/xfs-windows.reg */
 static const GUID classes[] = {
 	{ 0x4d1c3a60, 0x7b0e, 0x4e0b, { 0x9c, 0x55, 0x0e, 0x1b, 0x7a, 0x5f, 0x58, 0xf1 } },
 	{ 0x4d1c3a60, 0x7b0e, 0x4e0b, { 0x9c, 0x55, 0x0e, 0x1b, 0x7a, 0x5f, 0x58, 0xf2 } },

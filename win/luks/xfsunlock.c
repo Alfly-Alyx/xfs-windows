@@ -892,7 +892,7 @@ unlock(struct volume *v)
 /*
  * The entry of "This PC". Windows lets only its own installer add keys there; an administrator can
  * add one with the right to restore. Nothing that exists is changed. The new key belongs to the
- * administrators, so that our uninstaller removes it as any other.
+ * administrators, so that remove.reg removes it as any other.
  */
 static void
 add_pc_menu(void)
@@ -910,7 +910,6 @@ add_pc_menu(void)
 	if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, PC_MENU, 0, NULL, REG_OPTION_BACKUP_RESTORE,
 			     KEY_ALL_ACCESS | KEY_WOW64_64KEY, &sa, &key, NULL)) {
 		RegSetValueExW(key, NULL, 0, REG_SZ, (BYTE *)text, (DWORD)(wcslen(text) + 1) * 2);
-		RegSetValueExW(key, L"Icon", 0, REG_SZ, (BYTE *)self, (DWORD)(wcslen(self) + 1) * 2);
 		RegSetValueExW(key, L"HasLUAShield", 0, REG_SZ, (BYTE *)L"", 2);
 		if (!RegCreateKeyExW(key, L"command", 0, NULL, REG_OPTION_BACKUP_RESTORE,
 				     KEY_ALL_ACCESS | KEY_WOW64_64KEY, &sa, &sub, NULL)) {
@@ -950,7 +949,7 @@ wWinMain(HINSTANCE self, HINSTANCE before, WCHAR *line, int show)
 			wanted = argv[++i];
 		else if (!_wcsicmp(argv[i], L"/list"))
 			script = only_list = TRUE;
-		else if (!_wcsicmp(argv[i], L"/menu")) {	/* installer */
+		else if (!_wcsicmp(argv[i], L"/menu")) {	/* once, when XFS for Windows is copied */
 			add_pc_menu();
 			return 0;
 		} else

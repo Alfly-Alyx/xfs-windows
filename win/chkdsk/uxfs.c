@@ -19,7 +19,7 @@
 
 #define T(en, fr)	(PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH ? fr : en)
 #define MAX_PATH_CHARS	600
-#define SETTINGS	L"SOFTWARE\\XFS for Windows"	/* written by setup */
+#define SETTINGS	L"SOFTWARE\\XFS for Windows"	/* win/registry/xfs-windows.reg */
 #define EVENT_SOURCE	L"XFS for Windows"
 
 static HMODULE	self;
@@ -184,7 +184,7 @@ static BOOL is_damaged(HANDLE h)
 	       n == sizeof(state) && (state & VOLUME_IS_DIRTY);
 }
 
-/* xfs_check.exe is next to this DLL, or, for the copy in System32, where setup put it. */
+/* xfs_check.exe is next to this DLL, or, for the copy in System32, in InstallDir. */
 static BOOL find_program(WCHAR *exe)
 {
 	static const WCHAR	name[] = L"\\xfs_check.exe";

@@ -98,6 +98,7 @@ touch(struct fcb *fcb, struct ccb *ccb)
 	if (!ccb || !ccb->keep_mtime)
 		fcb->st.mtime = now;
 	fcb->new_times = TRUE;
+	fcb->told_lost = FALSE;
 	if (ccb)
 		ccb->wrote = TRUE;
 }
@@ -306,7 +307,7 @@ do_same_disk(void *arg)
 	job->same = same_disk(job->vcb);
 }
 
-static NTSTATUS
+NTSTATUS
 overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
 {
 	struct vcb	*vcb = fcb->vcb;
@@ -648,8 +649,94 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	return status;
 }
 
+/*
+ * Without the cache, on blocks that already have their place: several writes at the same time, as
+ * NTFS allows, and nothing to journal but the dates. STATUS_RETRY: to be done the ordinary way.
+ */
 static NTSTATUS
-write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
+write_in_place(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, ULONG len,
+	       BOOLEAN through, BOOLEAN *sent)
+{
+	struct vcb	*vcb = fcb->vcb;
+	ULONGLONG	end = off.QuadPart + len;
+	NTSTATUS	status = STATUS_RETRY;
+
+	if (off.QuadPart < 0 || (off.QuadPart & (vcb->sector - 1)) ||
+	    end > (ULONGLONG)fcb->header.FileSize.QuadPart)
+		return status;
+	ExAcquireResourceSharedLite(&fcb->resource, TRUE);
+	if (fcb->section.DataSectionObject) {
+		ExReleaseResourceLite(&fcb->resource);
+		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+		status = drop_cache(fcb, off, len);
+		ExConvertExclusiveToSharedLite(&fcb->resource);
+		if (!NT_SUCCESS(status))
+			goto out;
+		status = STATUS_RETRY;
+	}
+	if (end > (ULONGLONG)fcb->header.FileSize.QuadPart)
+		goto out;
+	if (!FsRtlCheckLockForWriteAccess(fcb->lock, irp)) {
+		status = STATUS_FILE_LOCK_CONFLICT;
+		goto out;
+	}
+	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	if (fcb->mapped && !(vcb->flags & (VCB_LOST | VCB_LOCKED)) &&
+	    in_place(fcb, off.QuadPart, end)) {
+		touch(fcb, CCB(file));
+		if (!through && !IoIsOperationSynchronous(irp) &&
+		    start_transfer(fcb, irp, off.QuadPart, len, TRUE)) {
+			*sent = TRUE;
+			return STATUS_PENDING;
+		}
+		status = overwrite(fcb, irp->MdlAddress, off.QuadPart, len);
+	}
+	ExReleaseResourceLite(&fcb->map_lock);
+out:
+	ExReleaseResourceLite(&fcb->resource);
+	if (!NT_SUCCESS(status) || status == STATUS_RETRY)
+		return status;
+	irp->IoStatus.Information = len;
+	/* the place itself may not be in the journal yet */
+	if (through)
+		status = vcb->dirty ? commit(vcb, TRUE) : vol_flush(vcb);
+	if (NT_SUCCESS(status) && (file->Flags & FO_SYNCHRONOUS_IO))
+		file->CurrentByteOffset.QuadPart = end;
+	return status;
+}
+
+/*
+ * What the cache writes by itself has no program to receive an error, and Windows does not always
+ * write it again: remember it, until it is written or until somebody is told.
+ */
+static void
+note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
+{
+	ULONGLONG	end = off + len;
+	BOOLEAN		failed = !NT_SUCCESS(status);
+
+	if (!failed && !fcb->lost)
+		return;
+	ExAcquireFastMutex(&fcb->lost_lock);
+	if (failed) {
+		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
+		fcb->lost_to = fcb->lost ? max(fcb->lost_to, end) : end;
+		fcb->lost = status;
+	} else if (fcb->lost) {
+		if (off <= fcb->lost_from && end > fcb->lost_from)
+			fcb->lost_from = end;
+		if (end >= fcb->lost_to && off < fcb->lost_to)
+			fcb->lost_to = off;
+		if (fcb->lost_from >= fcb->lost_to)
+			fcb->lost = STATUS_SUCCESS;
+	}
+	ExReleaseFastMutex(&fcb->lost_lock);
+	if (failed && !fcb->told_lost)
+		fcb->waiting = fcb->vcb->waiting = TRUE;	/* one more try, then told */
+}
+
+static NTSTATUS
+write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *sent)
 {
 	PFILE_OBJECT	file = sp->FileObject;
 	LARGE_INTEGER	off = sp->Parameters.Write.ByteOffset;
@@ -657,13 +744,14 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	BOOLEAN		cached = !(irp->Flags & IRP_NOCACHE);
 	BOOLEAN		through = (file->Flags & FO_WRITE_THROUGH) ||
 				  (sp->Flags & SL_WRITE_THROUGH);
-	BOOLEAN		quick = (vcb->flags & VCB_QUICK) &&
+	BOOLEAN		quick = (vcb->flags & VCB_HOTPLUG) &&
 				  !(sp->MinorFunction & IRP_MN_MDL);
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
 
 	if (irp->Flags & IRP_PAGING_IO) {
 		status = write_direct(fcb, irp->MdlAddress, off.QuadPart, len);
+		note_write(fcb, off.QuadPart, len, status);
 		if (NT_SUCCESS(status))
 			irp->IoStatus.Information = len;
 		return status;
@@ -671,7 +759,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
 		CcMdlWriteComplete(file, &off, irp->MdlAddress);
 		irp->MdlAddress = NULL;
-		if (vcb->flags & VCB_QUICK)
+		if (vcb->flags & VCB_HOTPLUG)
 			fcb->waiting = vcb->waiting = TRUE;
 		return STATUS_SUCCESS;
 	}
@@ -687,6 +775,9 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 			return STATUS_INVALID_PARAMETER;
 		status = lock_user_buffer(irp, len, IoReadAccess);
 		if (!NT_SUCCESS(status))
+			return status;
+		status = write_in_place(fcb, irp, file, off, len, through, sent);
+		if (status != STATUS_RETRY)
 			return status;
 	} else {
 		/* wait until the cache has written a part of what it holds */
@@ -780,12 +871,11 @@ fsd_write(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	PIO_STACK_LOCATION	sp = SP(irp);
 	struct fcb		*fcb;
 
-	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !sp->FileObject || !(fcb = FCB(sp->FileObject)))
 		return STATUS_INVALID_DEVICE_REQUEST;
 	switch (fcb->kind) {
 	case FCB_VOLUME:	return write_volume(fcb->vcb, irp, sp);
-	case FCB_FILE:		return write_file(fcb->vcb, fcb, irp, sp);
+	case FCB_FILE:		return write_file(fcb->vcb, fcb, irp, sp, sent);
 	default:		return STATUS_INVALID_DEVICE_REQUEST;
 	}
 }
@@ -801,7 +891,27 @@ flush_file(struct fcb *fcb)
 	if (fcb->section.DataSectionObject)
 		CcFlushCache(&fcb->section, NULL, 0, &ios);
 	save_times(fcb);
+	if (fcb->lost) {
+		ExAcquireFastMutex(&fcb->lost_lock);
+		if (NT_SUCCESS(ios.Status) &&
+		    fcb->lost_from < (ULONGLONG)fcb->header.FileSize.QuadPart)
+			ios.Status = fcb->lost;
+		fcb->lost = STATUS_SUCCESS;
+		ExReleaseFastMutex(&fcb->lost_lock);
+	}
 	return ios.Status;
+}
+
+/* Once, until a program writes to it again. path: NULL, any name of the file. */
+void
+tell_lost_file(struct fcb *fcb, PUNICODE_STRING path)
+{
+	if (fcb->told_lost || fcb->deleted)
+		return;
+	fcb->told_lost = TRUE;
+	if (!path && !IsListEmpty(&fcb->names))
+		path = &CONTAINING_RECORD(fcb->names.Flink, struct name, link)->path;
+	tell_lost(fcb->vcb, path);
 }
 
 NTSTATUS
@@ -820,8 +930,10 @@ flush_volume(struct vcb *vcb)
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 			one = flush_file(fcb);
 			ExReleaseResourceLite(&fcb->resource);
-			if (!NT_SUCCESS(one))
+			if (!NT_SUCCESS(one)) {
 				status = one;
+				tell_lost_file(fcb, NULL);
+			}
 		}
 		next = e->Flink;
 		put_fcb(fcb);
@@ -832,6 +944,7 @@ flush_volume(struct vcb *vcb)
 struct commit_job {
 	struct vcb	*vcb;
 	int		error;
+	BOOLEAN		dirty;
 };
 
 static void
@@ -842,6 +955,7 @@ do_commit(void *arg)
 	job->error = 0;
 	if (!job->vcb->vol || !job->vcb->writable)
 		return;
+	job->dirty = job->vcb->dirty;
 	job->vcb->dirty = FALSE;
 	job->error = xc_commit(job->vcb->vol);
 	if (!job->error)
@@ -853,12 +967,21 @@ NTSTATUS
 commit(struct vcb *vcb, BOOLEAN to_disk)
 {
 	struct commit_job	job = { vcb, 0 };
-	NTSTATUS		status = core_run(do_commit, &job);
+	NTSTATUS		status;
+
+	STAT_BEGIN(begun);
+	trace("commit", (ULONG)(ULONG_PTR)vcb);
+	status = core_run(do_commit, &job);
 
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
 	if (NT_SUCCESS(status) && to_disk && !(vcb->flags & (VCB_LOST | VCB_DISMOUNTED)))
 		status = vol_flush(vcb);
+	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
+	    !InterlockedExchange(&vcb->told_lost, 1))
+		tell_lost(vcb, NULL);
+	trace("commit, end", status);
+	STAT_END(STAT_COMMIT, begun);
 	return status;
 }
 
@@ -959,32 +1082,38 @@ finish_closes(void)
 static void
 flush_waiting(struct vcb *vcb)
 {
+	struct fcb	*some[32], *fcb;	/* the list can be long: several at a time */
 	PLIST_ENTRY	e;
-	struct fcb	*fcb;
+	NTSTATUS	status;
+	ULONG		i, n;
 
 	vcb->waiting = FALSE;
 	do {
-		fcb = NULL;
+		n = 0;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		if (!(vcb->flags & (VCB_LOST | VCB_DISMOUNTED))) {
-			for (e = vcb->fcbs.Flink; e != &vcb->fcbs && !fcb; e = e->Flink)
-				if (CONTAINING_RECORD(e, struct fcb, link)->waiting)
-					fcb = CONTAINING_RECORD(e, struct fcb, link);
+			for (e = vcb->fcbs.Flink; e != &vcb->fcbs && n < RTL_NUMBER_OF(some); e = e->Flink) {
+				fcb = CONTAINING_RECORD(e, struct fcb, link);
+				if (fcb->waiting) {
+					fcb->opens++;
+					some[n++] = fcb;
+				}
+			}
 		}
-		if (fcb)
-			fcb->opens++;
 		ExReleaseResourceLite(&vcb->lock);
-		if (!fcb)
-			break;
-		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-		fcb->waiting = FALSE;
-		if (!fcb->deleted)
-			flush_file(fcb);
-		ExReleaseResourceLite(&fcb->resource);
-		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		put_fcb(fcb);
-		ExReleaseResourceLite(&vcb->lock);
-	} while (TRUE);
+		for (i = 0; i < n; i++) {
+			fcb = some[i];
+			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+			fcb->waiting = FALSE;
+			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
+			ExReleaseResourceLite(&fcb->resource);
+			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+			if (!NT_SUCCESS(status))
+				tell_lost_file(fcb, NULL);
+			put_fcb(fcb);
+			ExReleaseResourceLite(&vcb->lock);
+		}
+	} while (n);
 }
 
 static void
@@ -1018,6 +1147,7 @@ background(PVOID arg)
 		delete_unused_vcbs();
 		FsRtlExitFileSystem();
 		trace(NULL, 0);
+		stat_save();
 	}
 }
 

@@ -125,6 +125,46 @@ VOID FASTCALL my_ExReleaseResourceLite(PERESOURCE r)
 		r->NumberOfExclusiveWaiters--;
 	held--;
 }
+/* The lock goes from the thread to a request, which gives it back. */
+static struct { PERESOURCE r; ULONG_PTR owner; } given[8];
+VOID NTAPI my_ExSetResourceOwnerPointer(PERESOURCE r, PVOID owner)
+{
+	int	i;
+
+	if (((ULONG_PTR)owner & 3) != 3 || r->ActiveCount <= 0)
+		fatal("ExSetResourceOwnerPointer");
+	for (i = 0; given[i].r; i++)
+		if (i == 7)
+			fatal("trop de verrous donnes");
+	given[i].r = r;
+	given[i].owner = (ULONG_PTR)owner;
+}
+VOID NTAPI my_ExReleaseResourceForThreadLite(PERESOURCE r, ERESOURCE_THREAD owner)
+{
+	int	i;
+
+	for (i = 0; given[i].r != r || given[i].owner != owner; i++)
+		if (i == 7)
+			fatal("verrou rendu par une autre demande");
+	given[i].r = NULL;
+	my_ExReleaseResourceLite(r);
+}
+VOID NTAPI my_ExConvertExclusiveToSharedLite(PERESOURCE r)
+{
+	if (r->ActiveCount != 1 || r->NumberOfExclusiveWaiters != 1)
+		fatal("ExConvertExclusiveToSharedLite");
+	r->NumberOfExclusiveWaiters = 0;
+}
+ULONG	asynchronous;
+static BOOLEAN verify_next;		/* the disk may have changed */
+BOOLEAN NTAPI my_IoIsOperationSynchronous(PIRP irp)
+{
+	if ((irp->Flags & IRP_PAGING_IO) || !(irp->Flags & IRP_NOCACHE) || rnd(3))
+		return TRUE;
+	asynchronous++;
+	verify_next = !rnd(4);
+	return FALSE;
+}
 VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
 VOID NTAPI my_KeLeaveCriticalRegion(VOID) { critical--; }
 VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; e->Header.SignalState = s; }
@@ -147,6 +187,15 @@ NTSTATUS NTAPI my_KeExpandKernelStackAndCallout(PEXPAND_STACK_CALLOUT fn, PVOID 
 	(void)size;
 	host_on_kernel_stack((void (*)(void *))fn, arg);
 	return STATUS_SUCCESS;
+}
+
+/* Sometimes little is left: the driver must then change of stack. */
+VOID NTAPI my_IoGetStackLimits(PULONG_PTR low, PULONG_PTR high)
+{
+	static ULONG	calls;
+
+	*low = ((ULONG_PTR)&low & ~(ULONG_PTR)4095) - (calls++ % 3 ? 20 * 1024 : 4 * 1024);
+	*high = *low + 24 * 1024;
 }
 
 /* --- MDL and IRP --- */
@@ -270,6 +319,32 @@ PIRP NTAPI my_IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT dev, PVOI
 	return irp;
 }
 
+PIRP NTAPI my_IoBuildSynchronousFsdRequest(ULONG major, PDEVICE_OBJECT dev, PVOID buf, ULONG len, PLARGE_INTEGER off,
+		PKEVENT event, PIO_STATUS_BLOCK ios)
+{
+	PIRP	irp = my_IoBuildDeviceIoControlRequest(0, dev, buf, len, NULL, 0, FALSE, event, ios);
+
+	(void)off;
+	check(major == IRP_MJ_PNP, "IoBuildSynchronousFsdRequest");
+	if (irp)
+		IoGetNextIrpStackLocation(irp)->MajorFunction = (UCHAR)major;
+	return irp;
+}
+
+/* alert.c: the medium left, then came back */
+LONG	alerts;
+NTSTATUS NTAPI my_IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT pdo, PVOID data, PDEVICE_CHANGE_COMPLETE_CALLBACK fn, PVOID ctx)
+{
+	PTARGET_DEVICE_CUSTOM_NOTIFICATION	n = data;
+
+	(void)fn; (void)ctx;
+	check(!held, "alerte avec un verrou");
+	check(pdo == &disk.dev && n->Version == 1 && n->Size == sizeof(*n) && n->NameBufferOffset == -1 &&
+	      n->Event.Data1 == 0xd07433c1 - (alerts & 1), "alerte mal formee");
+	alerts++;
+	return STATUS_PENDING;
+}
+
 /* --- Devices --- */
 
 NTSTATUS NTAPI my_IoCreateDevice(PDRIVER_OBJECT drv, ULONG ext, PUNICODE_STRING name, DEVICE_TYPE type,
@@ -325,6 +400,15 @@ void announce_volume(BOOLEAN hidden, BOOLEAN left)
 NTSTATUS NTAPI my_RtlWriteRegistryValue(ULONG r, PCWSTR p, PCWSTR name, ULONG type, PVOID data, ULONG len)
 {
 	(void)r;
+	if (!wcscmp(name, L"Stats")) {		/* make STATS=1 */
+		const ULONGLONG	*t = data;
+		ULONG		i;
+
+		for (i = 0; i < len / 16; i++)
+			if (t[i * 2])
+				host_printf("H stats %u : %llu fois, %llu us\n", i, t[i * 2], t[i * 2 + 1]);
+		return STATUS_SUCCESS;
+	}
 	check(!wcscmp(p, L"\\Registry\\Machine\\System\\MountedDevices") && type == REG_BINARY && len == 5 && !memcmp(data, "disk1", 5) &&
 	      (!wcscmp(name, L"\\DosDevices\\E:") || !wcscmp(name, L"\\??\\Volume{1}")), "lettre gardee dans le registre");
 	registry++;
@@ -544,7 +628,16 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			fatal("transfert mal aligne ou hors du disque");
 		if (!irp->MdlAddress || irp->MdlAddress->ByteCount < len)
 			fatal("transfert sans MDL suffisant");
+		if (verify_next) {
+			verify_next = FALSE;
+			if (sp->MajorFunction == IRP_MJ_WRITE && !(sp->Flags & SL_OVERRIDE_VERIFY_VOLUME))
+				return finish(irp, STATUS_VERIFY_REQUIRED, 0);
+		}
 		if (sp->MajorFunction == IRP_MJ_WRITE) {
+			if (disk.broken) {
+				disk.broken--;
+				return finish(irp, STATUS_IO_DEVICE_ERROR, 0);
+			}
 			spared(off, len);
 			disk.writes++;
 			disk.written += len;
@@ -609,6 +702,16 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		host_trace('F', 0, NULL, 0);
 		/* fall through */
 	case IRP_MJ_PNP:
+		if (sp->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS && sp->Parameters.QueryDeviceRelations.Type == TargetDeviceRelation) {
+			PDEVICE_RELATIONS	r = my_ExAllocatePoolWithTag(PagedPool, sizeof(*r), 'enoN');
+
+			if (!r)
+				return finish(irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+			r->Count = 1;
+			r->Objects[0] = &disk.dev;
+			my_ObfReferenceObject(&disk.dev);
+			return finish(irp, STATUS_SUCCESS, (ULONG_PTR)r);
+		}
 		return finish(irp, STATUS_SUCCESS, 0);
 	}
 	return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
@@ -682,10 +785,14 @@ NTSTATUS send(PDEVICE_OBJECT dev, PIRP irp)
 	LONG		h = held, c = critical;
 	NTSTATUS	s = my_IofCallDriver(dev, irp);
 
+	if (s == STATUS_PENDING && !(irp->AllocationFlags & DONE))
+		run_work_items();
 	if (held != h || critical != c)
 		fatal("verrou garde apres un IRP");
 	if (irql)
 		fatal("spinlock garde apres un IRP");
+	if (s == STATUS_PENDING && (irp->AllocationFlags & DONE))
+		return irp->IoStatus.Status;
 	if (s == STATUS_PENDING)
 		return s;
 	if (!(irp->AllocationFlags & DONE))
@@ -924,6 +1031,8 @@ static NTSTATUS paging_io(PDEVICE_OBJECT dev, PFILE_OBJECT f, UCHAR major, PVOID
 	return s;
 }
 
+BOOLEAN cache_forgets;
+
 static NTSTATUS flush_pages(struct cache *c, LONGLONG from, LONGLONG to, ULONG one_in)
 {
 	static UCHAR	run[16 * PAGE];
@@ -945,7 +1054,8 @@ static NTSTATUS flush_pages(struct cache *c, LONGLONG from, LONGLONG to, ULONG o
 			s = paging_io(c->dev, &c->file, IRP_MJ_WRITE, run, p->no * PAGE, n * PAGE, &got);
 			if (!NT_SUCCESS(s)) {
 				status = s;
-				continue;
+				if (!cache_forgets)
+					continue;
 			}
 			for (k = 0; k < n; k++)
 				q[k]->dirty = FALSE;
@@ -1130,7 +1240,16 @@ LONG chkdsk_events;
 LONG	mount_events;
 NTSTATUS NTAPI my_FsRtlNotifyVolumeEvent(PFILE_OBJECT f, ULONG e) { (void)f; chkdsk_events += e == FSRTL_VOLUME_NEEDS_CHKDSK; mount_events += e == FSRTL_VOLUME_MOUNT; check(!held, "FsRtlNotifyVolumeEvent avec un verrou"); return 0; }
 
-LONG logged_events;
+LONG logged_events, lost_events, lost_messages;
+WCHAR lost_name[600];
+BOOLEAN NTAPI my_IoRaiseInformationalHardError(NTSTATUS s, PUNICODE_STRING n, PKTHREAD t)
+{
+	check(s == STATUS_LOST_WRITEBEHIND_DATA && !t && n->Length < sizeof(lost_name), "message d'ecriture perdue");
+	memcpy(lost_name, n->Buffer, n->Length);
+	lost_name[n->Length / 2] = 0;
+	lost_messages++;
+	return TRUE;
+}
 NTSTATUS NTAPI my_ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG max, PULONG used)
 {
 	static const WCHAR	name[] = L"\\Device\\HarddiskVolume5";
@@ -1154,6 +1273,14 @@ VOID NTAPI my_IoWriteErrorLogEntry(PVOID e)
 {
 	PIO_ERROR_LOG_PACKET	p = e;
 
+	if (p->ErrorCode == IO_LOST_DELAYED_WRITE) {
+		PWSTR	n = (PWSTR)((PUCHAR)p + p->StringOffset);
+
+		check(p->NumberOfStrings == 1 && !wcsncmp(n, lost_name, wcslen(n)), "evenement 50");
+		lost_events++;
+		my_ExFreePoolWithTag(e, 'gLoI');
+		return;
+	}
 	check(!held, "IoWriteErrorLogEntry avec un verrou");
 	check(p->ErrorCode == (NTSTATUS)0xC0040037 && p->NumberOfStrings == 1 &&
 	      !wcscmp((PWSTR)((PUCHAR)p + p->StringOffset), L"\\Device\\HarddiskVolume5"), "evenement 55");
@@ -1311,7 +1438,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExDeleteResourceLite), S(ExAcquireResourceExclusiveLite), S(ExAcquireResourceSharedLite),
 	S(ExReleaseResourceLite), S(KeEnterCriticalRegion), S(KeLeaveCriticalRegion), S(KeInitializeEvent),
 	S(KeSetEvent), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
-	S(KeExpandKernelStackAndCallout), S(IoAllocateMdl), S(IoFreeMdl),
+	S(KeExpandKernelStackAndCallout), S(IoGetStackLimits), S(IoAllocateMdl), S(IoFreeMdl),
 	S(MmBuildMdlForNonPagedPool), S(MmProbeAndLockPages), S(MmMapLockedPagesSpecifyCache),
 	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IofCallDriver), S(IofCompleteRequest),
 	S(IoBuildDeviceIoControlRequest), S(IoCreateDevice), S(IoDeleteDevice), S(IoRegisterFileSystem),
@@ -1330,11 +1457,11 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
 	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),
-	S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
+	S(ExSetResourceOwnerPointer), S(ExReleaseResourceForThreadLite), S(ExConvertExclusiveToSharedLite), S(IoIsOperationSynchronous), S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
 	S(SeSinglePrivilegeCheck), S(ExCreateCallback), S(ExRegisterCallback),
-	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry),
+	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry), S(IoRaiseInformationalHardError), S(IoBuildSynchronousFsdRequest), S(IoReportTargetDeviceChangeAsynchronous),
 	{ "IoFileObjectType", &file_type },
 };
 

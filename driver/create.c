@@ -383,7 +383,7 @@ new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
 	fcb->tag = job->tag;
 	if (fcb->kind == FCB_FILE)
 		set_sizes(fcb, fcb->st.size);
-	InsertTailList(&vcb->fcbs, &fcb->link);
+	list_fcb(fcb);
 	*out = fcb;
 	return STATUS_SUCCESS;
 }
@@ -803,6 +803,7 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 {
 	struct vcb	*vcb = fcb->vcb;
 	BOOLEAN		now = !!(vcb->flags & VCB_HOTPLUG);
+	NTSTATUS	status;
 
 	if (!ccb->name || !vcb->writable || (vcb->flags & VCB_DISMOUNTED) || fcb->deleted)
 		return FALSE;
@@ -816,8 +817,11 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 		return now && vcb->dirty;
 	if (now) {
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-		flush_file(fcb);
+		fcb->waiting = FALSE;
+		status = flush_file(fcb);
 		ExReleaseResourceLite(&fcb->resource);
+		if (!NT_SUCCESS(status))
+			tell_lost_file(fcb, &ccb->name->path);
 	} else {
 		save_times(fcb);
 	}

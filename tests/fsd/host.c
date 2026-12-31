@@ -226,8 +226,6 @@ void *host_load_driver(const char *path)
 static void	*main_fiber, *kernel_fiber, *thread_fiber, *caller;
 static void	(*job_fn)(void *);
 static void	*job_arg;
-static BYTE	*stack_low;
-static size_t	stack_used;
 
 static VOID CALLBACK kernel_loop(PVOID unused)
 {
@@ -240,8 +238,6 @@ static VOID CALLBACK kernel_loop(PVOID unused)
 
 void host_on_kernel_stack(void (*fn)(void *), void *arg)
 {
-	BYTE	here, *p;
-
 	if (!main_fiber)
 		main_fiber = ConvertThreadToFiber(NULL);
 	if (!kernel_fiber) {
@@ -255,19 +251,6 @@ void host_on_kernel_stack(void (*fn)(void *), void *arg)
 	job_arg = arg;
 	caller = GetCurrentFiber();
 	SwitchToFiber(kernel_fiber);
-	(void)here;
-	/* top of the stack in the context of the fiber: StackBase field */
-	{
-		BYTE	*top = ((BYTE **)kernel_fiber)[2];
-		MEMORY_BASIC_INFORMATION mbi;
-
-		VirtualQuery(top - 1, &mbi, sizeof(mbi));
-		stack_low = mbi.BaseAddress;
-		for (p = stack_low; p < top && !*p; p++)
-			;
-		if ((size_t)(top - p) > stack_used)
-			stack_used = top - p;
-	}
 }
 
 static void	(*thread_fn)(void *);
@@ -305,9 +288,22 @@ int host_thread_wait(void)
 	return 1;
 }
 
+/* The stack is never cleared: its first byte written tells the deepest use. */
 size_t host_stack_used(void)
 {
-	return stack_used;
+	MEMORY_BASIC_INFORMATION	mbi;
+	BYTE				*top, *low;
+
+	if (!kernel_fiber)
+		return 0;
+	top = ((BYTE **)kernel_fiber)[2];	/* StackBase */
+	VirtualQuery(top - 1, &mbi, sizeof(mbi));
+	for (low = mbi.BaseAddress; VirtualQuery(low - 1, &mbi, sizeof(mbi)) &&
+	     mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)); )
+		low = mbi.BaseAddress;
+	while (low < top && !*(ULONG64 *)low)
+		low += 8;
+	return top - low;
 }
 
 void host_sha1(int step, const void *data, uint32_t len, char *hex)

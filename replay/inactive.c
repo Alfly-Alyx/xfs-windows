@@ -67,7 +67,7 @@ replay_inactive_truncate(
 
 /*
  * Free all the blocks of extended attributes. Linux first walks their tree to invalidate its
- * buffers; here the cache holds none. Not reading the tree also allows freeing an inode that
+ * buffers; here the cache holds none, or the journal forgets them (on_free). Not reading the tree also allows freeing an inode that
  * the shutdown caught during this step, a case where Linux 6.18 gives up and leaves the
  * inode to xfs_repair.
  */

@@ -157,13 +157,29 @@ Disk GRAND detach; Disk GRAND attach; $l = Letter GRAND; Check 'fichier relu' (G
 Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:") '*ChkdskEx 1 etat 0 *'
 Check 'rien apres XFS' ([Raw]::Look($raw, 321 * $MiB, 80 * $MiB)[0] -eq $sum) True; Disk GRAND detach
 
+# what Explorer hears: the medium left (c1), then came back (c0)
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Forms; using Microsoft.Win32.SafeHandles;
+public class Heard : NativeWindow {
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr RegisterDeviceNotificationW(IntPtr w, byte[] filter, int flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  static List<string> all = new List<string>();
+  protected override void WndProc(ref Message m) { if (m.Msg == 0x219 && (int)m.WParam == 0x8006 && Marshal.ReadInt32(m.LParam, 4) == 6) { var g = new byte[16]; Marshal.Copy(m.LParam + 32, g, 0, 16); lock (all) all.Add(new Guid(g).ToString()); } base.WndProc(ref m); }
+  public static string Get() { lock (all) { int left = 0, back = 0; foreach (var g in all) { if (g.StartsWith("d07433c1")) left++; if (g.StartsWith("d07433c0")) back++; } all.Clear(); return "parti " + left + ", revenu " + back; } }
+  public static void Listen(string letter) { var ready = new ManualResetEvent(false); string error = ""; var t = new Thread(() => { var w = new Heard(); w.CreateHandle(new CreateParams()); using (var h = CreateFileW(@"\\.\" + letter + ":", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+      var f = new byte[56]; f[0] = 56; f[4] = 6; BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()).CopyTo(f, 16); if (RegisterDeviceNotificationW(w.Handle, f, 0) == IntPtr.Zero) error = "erreur " + Marshal.GetLastWin32Error(); } ready.Set(); Application.Run(); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); ready.WaitOne(); if (error != "") throw new Exception(error); } }
+'@
 'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }
 foreach ($name in 'DOSSIER', 'RACINE') {
   Title "disque abime $name, signale a Windows"
-  $t = Get-Date; Disk $name attach; $l = Letter $name; $r = Get-Date; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null
+  $t = Get-Date; Disk $name attach; $l = Letter $name; [Heard]::Listen($l); $r = Get-Date; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null
   Check 'etat' (State $l) abime; Start-Sleep 5; $e = Events55 $t; Check 'evenement 55, une seule fois' $e.Count 1
   "  branche $($t.ToString('HH:mm:ss.f')) ; dossier lu $($r.ToString('HH:mm:ss.f')) ; evenement 55 $($e | % { $_.TimeCreated.ToString('HH:mm:ss.f') })"
   Check 'signale en moins de 2 secondes' (!!$e -and ($e[0].TimeCreated - $r).TotalSeconds -lt 2) True
+  # the root: damaged at the mount already, Windows looks by itself
+  Check 'alerte pendant l''usage' ([Heard]::Get()) $(if ($name -eq 'DOSSIER') { 'parti 1, revenu 1' } else { 'parti 0, revenu 0' })
+  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait; Start-Sleep 2; Check 'alerte a l''ouverture de session' ([Heard]::Get()) 'parti 1, revenu 1'
+  Check 'toujours la, meme lettre' "$(Letter $name) $(State $l)" "$l abime"
   Check 'reparation par Windows (fmifs)' (Uxfs fmifs $l) '*fin 1*'; Check 'etat' (State $l) sain
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach
 }
@@ -172,11 +188,12 @@ function Chkdsk { $o = @(cmd /c "echo n| chkdsk $args 2>&1") | ? { "$_".Trim() }
 $vfkey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat'; $entry = 'HKLM:\SOFTWARE\VolFormat\FileSystems\XFS', 'HKLM:\SOFTWARE\VolFormat\Checkers\XFS'
 function Version { "$((Get-ItemProperty $vfkey -EA 0).DisplayVersion)" }
 function Entries { "$(@($entry | ? { Test-Path $_ }).Count)" }
-function Setup { (Start-Process $Files\XFS-for-Windows-setup.exe /S -Wait -PassThru).ExitCode }
 function Uraw { "$((Get-Item C:\Windows\System32\uraw.dll -EA 0).VersionInfo.ProductName)" }
-$vfexe = "$env:ProgramFiles\VolFormat\VolFormat.exe"
 Title 'chkdsk de Windows sur un volume XFS'
-Check 'VolFormat, absent avant, installe' (Version) 1.1; Check 'inscriptions' (Entries) 2; Check 'uraw.dll' (Uraw) VolFormat
+Check 'sans VolFormat : ni inscription, ni uraw.dll' "$(Version) $(Entries) $(Uraw)" ' 0 '
+curl.exe -sfL --retry 5 -o vf.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.1/VolFormat-setup.exe
+Check 'VolFormat 1.1' (Get-FileHash vf.exe).Hash cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166; Start-Process .\vf.exe /S -Wait
+Check 'XFS dans VolFormat, commande du README' (Steps $kit 1) 0; Check 'version, inscriptions, uraw.dll' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
 $c = Get-ItemProperty $entry[1]; Check 'bibliotheque' "$($c.Library) $(Test-Path $c.Library) $($c.Signatures)" '*uxfs.dll True 0:58465342'
 "create vdisk file=$Files\SAIN.vhdx maximum=400 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
 Check 'NTFS : toujours la verification de Windows' (Chkdsk V:) 0
@@ -192,21 +209,6 @@ foreach ($name in 'CHKDOSSIER', 'CHKRACINE') {
   Check 'rien n''est ecrit hors du journal' @($new | ? { $_ -and ($_ + 65535 -lt $log[0] -or $_ -ge $log[1]) }).Count 0; Check 'etat' (State $l) abime
   Check "$name, /f : repare" (Chkdsk "${l}:" /f) 1; Check 'etat' (State $l) sain; Check 'ensuite' (Chkdsk "${l}:") 0
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach }
-
-Title 'installation avec VolFormat plus recent, plus ancien, absent'
-$hosts = 'C:\Windows\System32\drivers\etc\hosts'; $text = [IO.File]::ReadAllText($hosts)
-function Offline($on) { [IO.File]::WriteAllText($hosts, $(if ($on) { "$text`r`n127.0.0.1 github.com`r`n" } else { $text })); ipconfig /flushdns | Out-Null; Start-Sleep 1 }
-function Remove-VolFormat { $u = (Get-ItemProperty $vfkey).UninstallString.Trim('"'); Copy-Item $u vfu.exe; Start-Process .\vfu.exe "/S _?=$(Split-Path $u)" -Wait; Remove-Item $entry -Recurse -EA 0 }
-$h = (Get-FileHash $vfexe).Hash; Set-ItemProperty $vfkey DisplayVersion 9.9; Remove-Item $entry -Recurse
-Check 'plus recent : installation' (Setup) 0; Check 'version laissee en place' "$(Version) $((Get-FileHash $vfexe).Hash -eq $h)" '9.9 True'; Check 'inscriptions' (Entries) 2
-Set-ItemProperty $vfkey DisplayVersion 1.1; Remove-VolFormat; Check 'retire' "$(Version)$(Uraw)" ''
-curl.exe -sfL --retry 5 -o vf10.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe
-Check 'VolFormat 1.0' (Get-FileHash vf10.exe).Hash 69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea; Start-Process .\vf10.exe /S -Wait; Check 'plus ancien' (Version) 1.0
-Offline $true; Check 'plus ancien, hors ligne : installation' (Setup) 0; Check 'version gardee, inscriptions' "$(Version) $(Entries)" '1.0 2'
-Offline $false; Check 'plus ancien, en ligne : installation' (Setup) 0; Check 'mis a jour, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
-Remove-VolFormat; Offline $true; Check 'absent, hors ligne : installation' (Setup) 0; Check 'pas d''inscription' "$(Version)$(Entries)" 0; Check 'driver' (Get-Service xfsfsd).Status Running
-Offline $false; Check 'absent, en ligne : installation' (Setup) 0; Check 'installe, inscriptions' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
-Disk SAIN attach; $l = Letter SAIN; Check 'chkdsk apres toutes ces installations' (Chkdsk "${l}:") 0; Disk SAIN detach
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
 "echecs : $script:bad"; exit $script:bad

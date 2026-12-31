@@ -392,6 +392,7 @@ extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
 				    int64_t bblen);
 extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
+extern void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
 #define xfs_extent_busy_insert(tp,pag,bno,len,flags)({ 	\
 	unsigned __foo = (flags);			\
 	__foo = __foo; /* no set-but-unused warning */	\

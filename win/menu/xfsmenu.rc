@@ -1,0 +1,17 @@
+/* Texts of the entries, in the language of Windows; win/registry/xfs-windows.reg names them. */
+#include <windows.h>
+#pragma code_page(65001)
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+STRINGTABLE
+{
+	1 "Unlock with XFS"
+	2 "Lock with XFS"
+	3 "Turn on BitLocker (XFS)"
+}
+LANGUAGE LANG_FRENCH, SUBLANG_FRENCH
+STRINGTABLE
+{
+	1 "Déverrouiller avec XFS"
+	2 "Verrouiller avec XFS"
+	3 "Activer BitLocker (XFS)"
+}

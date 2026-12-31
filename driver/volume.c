@@ -14,6 +14,7 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	ExInitializeResourceLite(&fcb->resource);
 	ExInitializeResourceLite(&fcb->paging);
 	ExInitializeFastMutex(&fcb->mutex);
+	ExInitializeFastMutex(&fcb->lost_lock);
 	fcb->header.NodeTypeCode = 0x5846;	/* "XF" */
 	fcb->header.NodeByteSize = sizeof(*fcb);
 	fcb->header.Resource = &fcb->resource;
@@ -25,6 +26,7 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	fcb->kind = kind;
 	ExInitializeResourceLite(&fcb->map_lock);
 	InitializeListHead(&fcb->link);
+	InitializeListHead(&fcb->same);
 	InitializeListHead(&fcb->names);
 	return STATUS_SUCCESS;
 }
@@ -50,7 +52,7 @@ put_fcb(struct fcb *fcb)
 {
 	if (--fcb->opens || fcb->kind == FCB_VOLUME)
 		return;
-	RemoveEntryList(&fcb->link);
+	unlist_fcb(fcb);
 	map_cut(fcb, 0);		/* gives back the promised space */
 	if (fcb->ip)
 		core_run(do_iput, fcb->ip);
@@ -59,14 +61,41 @@ put_fcb(struct fcb *fcb)
 	ExFreePoolWithTag(fcb, TAG_FSD);
 }
 
+/* Windows keeps many files open for its cache, long after their close. */
+#define INO_BUCKETS	4096
+
+static PLIST_ENTRY
+bucket(struct vcb *vcb, uint64_t ino)
+{
+	return &vcb->by_ino[(ino * 0x9e3779b97f4a7c15ULL) >> 52];
+}
+
+/* fcb->st.ino is known. vcb->lock exclusive. */
+void
+list_fcb(struct fcb *fcb)
+{
+	InsertTailList(&fcb->vcb->fcbs, &fcb->link);
+	InsertHeadList(bucket(fcb->vcb, fcb->st.ino), &fcb->same);
+}
+
+/* Its inode number is free, or it goes away. */
+void
+unlist_fcb(struct fcb *fcb)
+{
+	RemoveEntryList(&fcb->link);
+	InitializeListHead(&fcb->link);
+	RemoveEntryList(&fcb->same);
+	InitializeListHead(&fcb->same);
+}
+
 struct fcb *
 find_fcb(struct vcb *vcb, uint64_t ino)
 {
-	PLIST_ENTRY	e;
+	PLIST_ENTRY	head = bucket(vcb, ino), e;
 	struct fcb	*fcb;
 
-	for (e = vcb->fcbs.Flink; e != &vcb->fcbs; e = e->Flink) {
-		fcb = CONTAINING_RECORD(e, struct fcb, link);
+	for (e = head->Flink; e != head; e = e->Flink) {
+		fcb = CONTAINING_RECORD(e, struct fcb, same);
 		if (fcb->st.ino == ino)
 			return fcb;
 	}
@@ -202,6 +231,8 @@ free_vcb(struct vcb *vcb)
 		FsRtlNotifyUninitializeSync(&vcb->notify_sync);
 	if (vcb->volume.lock)
 		uninit_fcb(&vcb->volume);
+	if (vcb->by_ino)
+		ExFreePoolWithTag(vcb->by_ino, TAG_FSD);
 	if (vcb->super)
 		ExFreePoolWithTag(vcb->super, TAG_FSD);
 	if (vcb->spare_vpb)
@@ -305,23 +336,20 @@ can_write(struct vcb *vcb, const UCHAR *super)
 }
 
 /*
- * A USB key or an external disk can leave at any time. With "Better performance" in the Device
- * Manager, files that stay open can wait in the cache, as on an internal disk.
+ * A USB key or an external disk can leave at any time, except with "Better performance" in the
+ * Device Manager: Windows then asks to eject it, and NTFS and FAT write as on an internal disk.
  */
-static ULONG
+static BOOLEAN
 can_vanish(struct vcb *vcb)
 {
 	STORAGE_HOTPLUG_INFO	info;
-	ULONG			flags = 0;
 
-	RtlZeroMemory(&info, sizeof(info));
 	if (!NT_SUCCESS(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &info,
 				  sizeof(info))))
-		RtlZeroMemory(&info, sizeof(info));
-	if ((vcb->target->Characteristics & FILE_REMOVABLE_MEDIA) || info.MediaRemovable ||
-	    info.MediaHotplug || info.DeviceHotplug)
-		flags = VCB_HOTPLUG | (info.WriteCacheEnableOverride ? 0 : VCB_QUICK);
-	return flags;
+		return !!(vcb->target->Characteristics & FILE_REMOVABLE_MEDIA);
+	return !info.WriteCacheEnableOverride &&
+	       ((vcb->target->Characteristics & FILE_REMOVABLE_MEDIA) || info.MediaRemovable ||
+		info.MediaHotplug || info.DeviceHotplug);
 }
 
 struct disk_part {
@@ -371,6 +399,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	struct vcb		*vcb;
 	PUCHAR			super;
 	BOOLEAN			masked = FALSE;
+	ULONG			i;
 	NTSTATUS		status;
 	KIRQL			irql;
 
@@ -433,12 +462,16 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InitializeListHead(&vcb->link);
 	vcb->writable = can_write(vcb, super);
 	vcb->exposed = vcb->writable && !find_areas(vcb);
-	vcb->flags |= can_vanish(vcb);
+	if (can_vanish(vcb))
+		vcb->flags |= VCB_HOTPLUG;
 	vcb->has_trim = !crypt && disk_has_trim(target);
 	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
 	status = init_fcb(&vcb->volume, vcb, FCB_VOLUME);
-	if (NT_SUCCESS(status) && !vcb->spare_vpb)
+	vcb->by_ino = ExAllocatePoolWithTag(NonPagedPoolNx, INO_BUCKETS * sizeof(*vcb->by_ino), TAG_FSD);
+	for (i = 0; vcb->by_ino && i < INO_BUCKETS; i++)
+		InitializeListHead(&vcb->by_ino[i]);
+	if (NT_SUCCESS(status) && (!vcb->spare_vpb || !vcb->by_ino))
 		status = STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status)) {
 		__try {			/* raises an exception when out of memory */
@@ -479,6 +512,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 			   "xfsfsd: unreadable XFS volume, error %d\n", job.error);
 	}
 	set_label(vcb);
+	/* Windows looks at a disk that arrives by itself */
+	vcb->alerted = vcb->damaged;
 
 	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
 	InsertTailList(&global.vcbs, &vcb->link);
@@ -527,7 +562,10 @@ dismount(struct vcb *vcb)
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
+	/* the last moment when Windows can be told that something could not be written */
 	flush_volume(vcb);
+	if (vcb->dirty)
+		commit(vcb, FALSE);
 	IoAcquireVpbSpinLock(&irql);
 	vcb->flags |= VCB_DISMOUNTED;
 	if (real->Vpb == vcb->vpb) {
@@ -724,6 +762,8 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	if (!vcb->crypt) {
 		/* a tool must find the disk up to date, with an empty journal */
 		status = flush_volume(vcb);
+		if (NT_SUCCESS(status) && vcb->dirty)
+			status = commit(vcb, TRUE);
 		if (!NT_SUCCESS(status))
 			return status;
 		purge(vcb);
@@ -1051,6 +1091,12 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_XFSWIN_CAN_REPAIR:
 		return vcb->crypt ? STATUS_FILE_ENCRYPTED :
 		       vcb->exposed ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
+	case FSCTL_XFSWIN_ALERT:
+		if (fcb->kind != FCB_VOLUME || !vcb->damaged ||
+		    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
+			return STATUS_INVALID_DEVICE_REQUEST;
+		alert_windows(vcb);
+		return STATUS_SUCCESS;
 	case FSCTL_XFSWIN_IS_LUKS:
 		return vcb->crypt ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_REQUEST;
 	case FSCTL_SET_REPARSE_POINT:

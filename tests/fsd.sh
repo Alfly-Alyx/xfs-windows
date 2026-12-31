@@ -26,8 +26,8 @@ fsd()	# test [4 KiB sectors]
 ok() { pass=$((pass + 1)); echo "OK     $*"; }
 ko() { fail=$((fail + 1)); echo "ECHEC  $*"; grep -av '^[VDFL] ' win.log | head -${LIGNES:-15}; }
 . "$here/fill.sh"
-sain() { grep -aq '^# abime : 0, signale 0 fois' win.log; }
-abime() { grep -aq '^# abime : 1, signale 1 fois' win.log; }
+sain() { grep -aq '^# abime : 0, signale 0 fois, alerte 0 fois' win.log; }
+abime() { grep -aq "^# abime : 1, signale 1 fois, alerte $1 fois" win.log; }	# 0: Windows looks at the arrival of the disk
 volume()	# large-directory sector mkfs options
 {
 	local big=$1 sector=$2 s; shift 2
@@ -114,21 +114,37 @@ rm -f v.img; truncate -s 300M v.img; mkfs.xfs -q -L Regles v.img; mount -o loop 
 cp v.img sain.img; fsd arbre; sain && ok "volume sain : rien a reparer" || ko "volume sain"
 ino=$(xfs_db -r -c 'sb 0' -c 'p rootino' v.img | sed 's/.*= //')
 xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd arbre
-abime && ok "racine illisible : reparation proposee" || ko "racine illisible (code $code)"
+abime 0 && ok "racine illisible : reparation proposee" || ko "racine illisible (code $code)"
 grep -aq "unreadable XFS volume" win.log && ok "racine illisible : monte vide" || ko "racine illisible, montage"
 cp sain.img v.img; ino=$(xfs_db -r -c 'path /dossier' -c 'inode' v.img | sed -n 's/.*inode number is \([0-9]*\).*/\1/p')
 xfs_db -x -c "inode $ino" -c 'write -c core.format 7' v.img >/dev/null 2>&1; fsd arbre
-abime && ok "dossier illisible : reparation proposee" || ko "dossier illisible (code $code)"
+abime 1 && ok "dossier illisible : reparation proposee" || ko "dossier illisible (code $code)"
 cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x1b' v.img >/dev/null 2>&1; fsd arbre
-abime && ok "reparation interrompue : reparation proposee" || ko "reparation interrompue (code $code)"
+abime 0 && ok "reparation interrompue : reparation proposee" || ko "reparation interrompue (code $code)"
 # nothing to repair: not understood, or a part of a RAID
 cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x800b' v.img >/dev/null 2>&1; fsd arbre
 sain && ok "fonction inconnue : rien a reparer" || ko "fonction inconnue (code $code)"
 cp sain.img v.img; truncate -s 200M v.img; fsd arbre
 sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
 # a disk that can be unplugged gets the data of a file that stays open; another one can wait
+echo "broken perdu" >ops; cp sain.img v.img; fsd ecrire ops trace 512 externe; [ $code = 0 ] && ok "ecriture refusee par le disque : Windows previent" || { ko "ecriture refusee par le disque (code $code)"; grep -av '^[HF] ' win.log | head -5; }
+echo "lost perdu" >ops
+for u in "" cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "copie puis ecriture refusee, disque ${u:-interne} : dit a chaque moment" || { ko "copie puis ecriture refusee, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -8; }; done
 printf '%s\n' "kept ouvert" commit >ops
 for u in "" externe cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "fichier garde ouvert, disque ${u:-interne}" || { ko "fichier garde ouvert, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -5; }; done
+# many reads and writes without the cache, in place, some of them without waiting
+python3 - >sommes <<-'E2'
+	import hashlib, random
+	r = random.Random(5); size = 3 << 20; f = bytearray((1 + o // 509) & 255 for o in range(size)); ops = ["write d 0 %d 1 d" % size, "commit"]
+	for i in range(400):
+	    n = r.choice((1, 1, 2, 8, 64)) * 4096; off = r.randrange((size - n) // 4096 + 1) * 4096; seed = r.randrange(256)
+	    ops.append("write d %d %d %d %s" % (off, n, seed, r.choice("dddn")))
+	    f[off:off + n] = bytes((seed + o // 509) & 255 for o in range(off, off + n))
+	    if i % 7 == 0: ops.append("hash d")
+	open("ops", "w").write("\n".join(ops + ["commit", ""])); print(hashlib.sha256(f).hexdigest())
+E2
+cp sain.img v.img; fsd ecrire ops trace 512; n=$(sed -n 's/.*deplacements, \([0-9]*\) sans attente.*/\1/p' win.log); mount -o loop v.img mnt; s=$(sha256sum <mnt/d); umount mnt
+[ $code = 0 ] && [ "${s%% *}" = "$(cat sommes)" ] && [ "$n" -gt 50 ] && ok "sans cache : $n demandes sans attente, contenu identique" || ko "sans cache (code $code, $n demandes)"
 # the partition is smaller than XFS, by little or by much, with a journal to replay or not: nothing is
 # written. Larger: XFS keeps its size, and nothing is written after it
 cp sain.img sale.img; mount -o loop sale.img mnt; mkdir mnt/n; touch mnt/n/{1..300}; xfs_io -x -c "shutdown -f" mnt; umount mnt

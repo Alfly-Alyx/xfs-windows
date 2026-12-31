@@ -1,0 +1,18 @@
+Windows Registry Editor Version 5.00
+
+; XFS in VolFormat: formatting, chkdsk (through its uraw.dll), and defrag (after version 1.1)
+; Blocks of more than 4096 bytes need Linux 6.12: not offered.
+[HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\FileSystems\XFS]
+"Library"="C:\\Program Files\\XFS for Windows\\xfsfmt.dll"
+"BlockSizes"="1024 2048 4096"
+"LabelMax"=dword:0000000c
+
+; "XFSB" at the start of the volume
+[HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\Checkers\XFS]
+"Library"="C:\\Program Files\\XFS for Windows\\uxfs.dll"
+"Signatures"="0:58465342"
+"OptimizeProgram"="C:\\Program Files\\XFS for Windows\\xfsdefrag.exe"
+"OptimizeArguments"="%1 /O"
+"OptimizeAnalyze"="%1 /A"
+"OptimizeDefrag"="%1 /D"
+"OptimizeTrim"="%1 /L"

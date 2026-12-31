@@ -180,6 +180,8 @@ int main(int argc, char **argv)
 		} else if (!strcmp(op, "symlink") && n == 3) {
 			to = parent(b, &name2, line);
 			error = xc_symlink(to, name2, (unsigned int)strlen(name2), a, &owner, &ip);
+			if (!error && (error = xc_readlink(ip, (char *)data)) == 0 && strcmp((char *)data, a))
+				error = -1;		/* text of a deleted link */
 		} else if (!strcmp(op, "chmod") && sscanf(text, "%*s %*s %o", &seed) == 1) {
 			struct xc_stat	st = { .mode = seed, .mtime = { seed * 1000000LL, 7 } };
 
