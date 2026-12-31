@@ -142,6 +142,7 @@ struct vcb {				/* extension of the volume device */
 	BOOLEAN		waiting;		/* some file is */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
+	LONG		alerted;		/* alert.c, or already damaged at the mount */
 	LONG		told_lost;		/* and that the journal could not be written */
 	LONG		announced;		/* Windows knows that it is mounted */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
@@ -224,6 +225,8 @@ void	luks_start(void);
 
 /* disk.c */
 void		log_damaged(struct vcb *vcb);
+/* alert.c */
+void		alert_windows(struct vcb *vcb);
 void		tell_lost(struct vcb *vcb, PUNICODE_STRING path);
 NTSTATUS disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,

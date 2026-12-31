@@ -47,6 +47,7 @@ extern PCALLBACK_FUNCTION power_changed;	/* \Callback\PowerState */
 extern LONG		chkdsk_events;		/* FSRTL_VOLUME_NEEDS_CHKDSK */
 extern LONG		lost_events, lost_messages;	/* event 50 and its message */
 extern WCHAR		lost_name[];
+extern LONG		alerts;			/* two for each alert.c */
 extern LONG		logged_events;		/* event 55 of the System log */
 extern ULONG		reports;		/* reported changes */
 extern WCHAR		last_report[600];

@@ -222,6 +222,8 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
 		return;
 	if (!InterlockedExchange(&vcb->told, 1))
 		FsRtlNotifyVolumeEvent(sp->FileObject, FSRTL_VOLUME_NEEDS_CHKDSK);
+	if (!InterlockedExchange(&vcb->alerted, 1))
+		alert_windows(vcb);
 	log_damaged(vcb);
 }
 

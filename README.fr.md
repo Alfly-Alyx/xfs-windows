@@ -16,6 +16,7 @@ contenu peut être perdu.
 | `xfsdefrag.exe` | TRIM et défragmentation |
 | `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour `chkdsk` et la fenêtre de réparation |
 | `xfsunlock.exe` | demande le mot de passe d'un volume LUKS, pour le driver ([LUKS](#luks)) |
+| `xfsalert.exe` | à l'ouverture de session, fait proposer par Windows la réparation des disques XFS abîmés |
 | `xfsbitlocker.exe`, `xfsmenu.dll` | activer BitLocker sur un volume XFS ; ne montrer nos entrées du clic droit que là où elles servent |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | les outils de Linux, pour des fichiers image seulement ; non installés |
 
@@ -108,7 +109,11 @@ VolFormat 1.1 trouve cette DLL grâce à la clé `Checkers\XFS` écrite par l'in
 
 Quand le driver trouve un dégât, au montage ou en lisant, il le signale à Windows
 (`FSCTL_IS_VOLUME_DIRTY`, l'événement `FSRTL_VOLUME_NEEDS_CHKDSK` et l'événement 55 du journal
-Système), pour que Windows puisse proposer une réparation. Rien n'est réparé sans votre accord.
+Système), pour que Windows puisse proposer une réparation. Windows n'examine un disque qu'à son
+arrivée : pour un dégât trouvé pendant l'usage, le driver lui dit que le média est parti puis revenu.
+Le disque reste en place, mais un de ses dossiers ouvert dans l'Explorateur se ferme. À l'ouverture de
+session, la tâche `XFS for Windows\Alert` fait de même pour les disques abîmés déjà présents. Rien n'est
+réparé sans votre accord.
 Un disque simplement débranché n'est pas abîmé : son journal est rejoué. Un disque où il ne reste
 qu'un ancien en-tête XFS, sous un RAID ou LVM par exemple, n'est ni monté ni réparé.
 
@@ -287,7 +292,7 @@ Ces tests ne remplacent pas un essai sur Windows 10 ou 11.
 - `replay/` : `xfs_replay` et la couche qui relie ce code à libxfs.
 - `third_party/volformat` : interface de VolFormat (MIT), sans modification.
 - `luks/` : en-têtes LUKS, clés et déchiffrement, description de LVM ; `win/luks` : `xfsunlock.exe`.
-- `win/bitlocker` : `xfsbitlocker.exe` ; `win/menu` : `xfsmenu.dll`.
+- `win/alert` : `xfsalert.exe` ; `win/bitlocker` : `xfsbitlocker.exe` ; `win/menu` : `xfsmenu.dll`.
 - `win/volformat` : `xfsfmt.dll` ; `setup/` : programme d'installation.
 - `win/` : couche d'adaptation Windows.
 

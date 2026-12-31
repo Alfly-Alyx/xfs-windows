@@ -538,7 +538,12 @@ static void damage(void)
 	check(s == STATUS_SUCCESS && got == sizeof(dirty) && dirty <= VOLUME_IS_DIRTY, "FSCTL_IS_VOLUME_DIRTY");
 	check(chkdsk_events <= 1, "un seul signalement");
 	check(logged_events == chkdsk_events, "evenement 55 avec le signalement");
-	host_printf("# abime : %u, signale %d fois\n", dirty, chkdsk_events);
+	run_work_items();
+	host_printf("# abime : %u, signale %d fois, alerte %d fois\n", dirty, chkdsk_events, alerts / 2);
+	s = fsctl(&v, FSCTL_XFSWIN_ALERT, NULL, 0, &got);
+	check(NT_SUCCESS(s) == !!dirty, "FSCTL_XFSWIN_ALERT");
+	run_work_items();
+	check(!dirty || alerts >= 2, "alerte demandee");
 	close(&v);
 
 	/* GetVolumeInformation(), also when the root can't be read */

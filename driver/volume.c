@@ -477,6 +477,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 			   "xfsfsd: unreadable XFS volume, error %d\n", job.error);
 	}
 	set_label(vcb);
+	/* Windows looks at a disk that arrives by itself */
+	vcb->alerted = vcb->damaged;
 
 	ExAcquireResourceExclusiveLite(&global.lock, TRUE);
 	InsertTailList(&global.vcbs, &vcb->link);
@@ -912,6 +914,12 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	case FSCTL_XFSWIN_CAN_REPAIR:
 		return vcb->crypt ? STATUS_FILE_ENCRYPTED :
 		       vcb->exposed ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
+	case FSCTL_XFSWIN_ALERT:
+		if (fcb->kind != FCB_VOLUME || !vcb->damaged ||
+		    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
+			return STATUS_INVALID_DEVICE_REQUEST;
+		alert_windows(vcb);
+		return STATUS_SUCCESS;
 	case FSCTL_XFSWIN_IS_LUKS:
 		return vcb->crypt ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_REQUEST;
 	case FSCTL_SET_REPARSE_POINT:

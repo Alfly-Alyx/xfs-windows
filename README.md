@@ -15,6 +15,7 @@ test mode. Try it in a virtual machine first, with disks whose content you can l
 | `xfsdefrag.exe` | TRIM and defragmentation |
 | `uxfs.dll`, `xfs_check.exe` | check and repair, for `chkdsk` and the repair window |
 | `xfsunlock.exe` | asks for the password of a LUKS volume, for the driver ([LUKS](#luks)) |
+| `xfsalert.exe` | at logon, has Windows offer the repair of damaged XFS disks |
 | `xfsbitlocker.exe`, `xfsmenu.dll` | turn on BitLocker for an XFS volume; show our entries of the context menu only where they are of use |
 | `mkfs.xfs.exe`, `xfs_repair.exe`, `xfs_replay.exe` | the Linux tools, for image files only; not installed |
 
@@ -101,7 +102,10 @@ change or remove `uraw.dll`.
 
 When the driver finds damage, at the mount or while reading, it reports it to Windows
 (`FSCTL_IS_VOLUME_DIRTY`, the `FSRTL_VOLUME_NEEDS_CHKDSK` event, and event 55 of the System
-log), so that Windows can offer a repair. Nothing is repaired without your consent. A disk that
+log), so that Windows can offer a repair. Windows only looks at a disk when it arrives: for damage found
+while the disk is in use, the driver tells it that the medium left and came back. The disk stays there, but
+a folder of it that is open in Explorer is closed. At logon, the task `XFS for Windows\Alert` does the same
+for the damaged disks that are already there. Nothing is repaired without your consent. A disk that
 was only unplugged is not damaged: its journal is replayed. A disk where only an old XFS header
 is left, under a RAID or LVM for example, is neither mounted nor repaired.
 
@@ -271,7 +275,7 @@ These tests do not replace a trial on Windows 10 or 11.
 - `replay/`: `xfs_replay` and the layer between this code and libxfs.
 - `third_party/volformat`: VolFormat interfaces (MIT), unmodified.
 - `luks/`: LUKS headers, keys and decryption, LVM metadata; `win/luks`: `xfsunlock.exe`.
-- `win/bitlocker`: `xfsbitlocker.exe`; `win/menu`: `xfsmenu.dll`.
+- `win/alert`: `xfsalert.exe`; `win/bitlocker`: `xfsbitlocker.exe`; `win/menu`: `xfsmenu.dll`.
 - `win/volformat`: `xfsfmt.dll`; `setup/`: installer.
 - `win/`: Windows adaptation layer.
 

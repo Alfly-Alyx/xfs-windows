@@ -310,6 +310,32 @@ PIRP NTAPI my_IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT dev, PVOI
 	return irp;
 }
 
+PIRP NTAPI my_IoBuildSynchronousFsdRequest(ULONG major, PDEVICE_OBJECT dev, PVOID buf, ULONG len, PLARGE_INTEGER off,
+		PKEVENT event, PIO_STATUS_BLOCK ios)
+{
+	PIRP	irp = my_IoBuildDeviceIoControlRequest(0, dev, buf, len, NULL, 0, FALSE, event, ios);
+
+	(void)off;
+	check(major == IRP_MJ_PNP, "IoBuildSynchronousFsdRequest");
+	if (irp)
+		IoGetNextIrpStackLocation(irp)->MajorFunction = (UCHAR)major;
+	return irp;
+}
+
+/* alert.c: the medium left, then came back */
+LONG	alerts;
+NTSTATUS NTAPI my_IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT pdo, PVOID data, PDEVICE_CHANGE_COMPLETE_CALLBACK fn, PVOID ctx)
+{
+	PTARGET_DEVICE_CUSTOM_NOTIFICATION	n = data;
+
+	(void)fn; (void)ctx;
+	check(!held, "alerte avec un verrou");
+	check(pdo == &disk.dev && n->Version == 1 && n->Size == sizeof(*n) && n->NameBufferOffset == -1 &&
+	      n->Event.Data1 == 0xd07433c1 - (alerts & 1), "alerte mal formee");
+	alerts++;
+	return STATUS_PENDING;
+}
+
 /* --- Devices --- */
 
 NTSTATUS NTAPI my_IoCreateDevice(PDRIVER_OBJECT drv, ULONG ext, PUNICODE_STRING name, DEVICE_TYPE type,
@@ -667,6 +693,16 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 		host_trace('F', 0, NULL, 0);
 		/* fall through */
 	case IRP_MJ_PNP:
+		if (sp->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS && sp->Parameters.QueryDeviceRelations.Type == TargetDeviceRelation) {
+			PDEVICE_RELATIONS	r = my_ExAllocatePoolWithTag(PagedPool, sizeof(*r), 'enoN');
+
+			if (!r)
+				return finish(irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+			r->Count = 1;
+			r->Objects[0] = &disk.dev;
+			my_ObfReferenceObject(&disk.dev);
+			return finish(irp, STATUS_SUCCESS, (ULONG_PTR)r);
+		}
 		return finish(irp, STATUS_SUCCESS, 0);
 	}
 	return finish(irp, STATUS_INVALID_DEVICE_REQUEST, 0);
@@ -1413,7 +1449,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
 	S(KeQuerySystemTimePrecise), S(ObReferenceObjectByHandle), S(ProbeForRead),
 	S(SeSinglePrivilegeCheck), S(ExCreateCallback), S(ExRegisterCallback),
-	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry), S(IoRaiseInformationalHardError),
+	S(ObQueryNameString), S(IoAllocateErrorLogEntry), S(IoWriteErrorLogEntry), S(IoRaiseInformationalHardError), S(IoBuildSynchronousFsdRequest), S(IoReportTargetDeviceChangeAsynchronous),
 	{ "IoFileObjectType", &file_type },
 };
 

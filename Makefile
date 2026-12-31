@@ -127,6 +127,9 @@ $(B)/xfsbitlocker.exe: win/bitlocker/xfsbitlocker.c win/bitlocker/xfsbitlocker.r
 $(B)/xfsmenu.dll: win/menu/xfsmenu.c win/menu/xfsmenu.def driver/xfsfsd_ioctl.h
 	@mkdir -p $(@D)
 	$(LUKS_CC) -shared -o $@ $< win/menu/xfsmenu.def -lole32 -luuid
+$(B)/xfsalert.exe: win/alert/xfsalert.c driver/xfsfsd_ioctl.h
+	@mkdir -p $(@D)
+	$(LUKS_CC) -municode -mwindows -o $@ $<
 NTLIB	?= /usr/x86_64-w64-mingw32/lib/libntoskrnl.a
 # Description of a volume by Windows (tests/vm)
 $(B)/win_tree.exe: tests/vm/win_tree.c
@@ -198,7 +201,7 @@ $(B)/signed/xfsfsd.sys: $(B)/xfsfsd.sys setup/sign.sh
 	bash setup/sign.sh $< $@
 setup: $(B)/xfsfmt.dll $(B)/get_volformat.exe $(B)/signed/xfsfsd.sys $(B)/xfsdefrag.exe \
 		$(B)/uxfs.dll $(B)/xfs_check.exe $(B)/xfsunlock.exe \
-		$(B)/xfsbitlocker.exe $(B)/xfsmenu.dll
+		$(B)/xfsbitlocker.exe $(B)/xfsmenu.dll $(B)/xfsalert.exe
 	$(CROSS)strip -o $(B)/signed/xfs_check.exe $(B)/xfs_check.exe
 	$(CROSS)strip -o $(B)/xfsfmt.strip $(B)/xfsfmt.dll && mv $(B)/xfsfmt.strip $(B)/xfsfmt.dll
 	makensis -V2 setup/xfs-windows.nsi

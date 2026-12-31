@@ -157,13 +157,29 @@ Disk GRAND detach; Disk GRAND attach; $l = Letter GRAND; Check 'fichier relu' (G
 Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" "${l}:") '*ChkdskEx 1 etat 0 *'
 Check 'rien apres XFS' ([Raw]::Look($raw, 321 * $MiB, 80 * $MiB)[0] -eq $sum) True; Disk GRAND detach
 
+# what Explorer hears: the medium left (c1), then came back (c0)
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Forms; using Microsoft.Win32.SafeHandles;
+public class Heard : NativeWindow {
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr RegisterDeviceNotificationW(IntPtr w, byte[] filter, int flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  static List<string> all = new List<string>();
+  protected override void WndProc(ref Message m) { if (m.Msg == 0x219 && (int)m.WParam == 0x8006 && Marshal.ReadInt32(m.LParam, 4) == 6) { var g = new byte[16]; Marshal.Copy(m.LParam + 32, g, 0, 16); lock (all) all.Add(new Guid(g).ToString()); } base.WndProc(ref m); }
+  public static string Get() { lock (all) { int left = 0, back = 0; foreach (var g in all) { if (g.StartsWith("d07433c1")) left++; if (g.StartsWith("d07433c0")) back++; } all.Clear(); return "parti " + left + ", revenu " + back; } }
+  public static void Listen(string letter) { var ready = new ManualResetEvent(false); string error = ""; var t = new Thread(() => { var w = new Heard(); w.CreateHandle(new CreateParams()); using (var h = CreateFileW(@"\\.\" + letter + ":", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+      var f = new byte[56]; f[0] = 56; f[4] = 6; BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()).CopyTo(f, 16); if (RegisterDeviceNotificationW(w.Handle, f, 0) == IntPtr.Zero) error = "erreur " + Marshal.GetLastWin32Error(); } ready.Set(); Application.Run(); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); ready.WaitOne(); if (error != "") throw new Exception(error); } }
+'@
 'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }
 foreach ($name in 'DOSSIER', 'RACINE') {
   Title "disque abime $name, signale a Windows"
-  $t = Get-Date; Disk $name attach; $l = Letter $name; $r = Get-Date; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null
+  $t = Get-Date; Disk $name attach; $l = Letter $name; [Heard]::Listen($l); $r = Get-Date; Get-ChildItem "${l}:\bad" -EA 0 | Out-Null
   Check 'etat' (State $l) abime; Start-Sleep 5; $e = Events55 $t; Check 'evenement 55, une seule fois' $e.Count 1
   "  branche $($t.ToString('HH:mm:ss.f')) ; dossier lu $($r.ToString('HH:mm:ss.f')) ; evenement 55 $($e | % { $_.TimeCreated.ToString('HH:mm:ss.f') })"
   Check 'signale en moins de 2 secondes' (!!$e -and ($e[0].TimeCreated - $r).TotalSeconds -lt 2) True
+  # the root: damaged at the mount already, Windows looks by itself
+  Check 'alerte pendant l''usage' ([Heard]::Get()) $(if ($name -eq 'DOSSIER') { 'parti 1, revenu 1' } else { 'parti 0, revenu 0' })
+  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait; Start-Sleep 2; Check 'alerte a l''ouverture de session' ([Heard]::Get()) 'parti 1, revenu 1'
+  Check 'toujours la, meme lettre' "$(Letter $name) $(State $l)" "$l abime"
   Check 'reparation par Windows (fmifs)' (Uxfs fmifs $l) '*fin 1*'; Check 'etat' (State $l) sain
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach
 }

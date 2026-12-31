@@ -50,6 +50,8 @@ LangString OTHERDLL ${LANG_ENGLISH} "Another program already installed $WINDIR\S
 LangString OTHERDLL ${LANG_FRENCH} "Un autre programme a déjà installé $WINDIR\System32\uxfs.dll : il est gardé, la fenêtre de réparation de Windows l'utilisera."
 LangString NOTASK ${LANG_ENGLISH} "The optimization task was not created (code $0)."
 LangString NOTASK ${LANG_FRENCH} "La tâche d'optimisation n'a pas été créée (code $0)."
+LangString NOALERT ${LANG_ENGLISH} "The task that reports damaged disks at logon was not created (code $0)."
+LangString NOALERT ${LANG_FRENCH} "La tâche qui signale les disques abîmés à l'ouverture de session n'a pas été créée (code $0)."
 LangString NOSTART ${LANG_ENGLISH} "The driver did not start (code $0)."
 LangString NOSTART ${LANG_FRENCH} "Le driver n'a pas démarré (code $0)."
 LangString NOSTARTBOX ${LANG_ENGLISH} "The XFS driver is installed, but did not start (code $0). Restart Windows."
@@ -185,6 +187,7 @@ Section
     File "..\build\signed\xfs_check.exe"
     File "..\build\xfsunlock.exe"
     File "..\build\xfsbitlocker.exe"
+    File "..\build\xfsalert.exe"
     File /oname=COPYING.txt "..\third_party\xfsprogs\LICENSES\GPL-2.0"
     File /oname=LICENSE-VolFormat.txt "..\third_party\volformat\LICENSE"
     File /oname=LICENSE-inih.txt "..\third_party\inih\LICENSE.txt"
@@ -256,6 +259,13 @@ Section
         ${If} $0 <> 0
             DetailPrint "$(NOTASK)"
         ${EndIf}
+        ; at logon, Windows says nothing by itself about a damaged disk that is already there
+        File "/oname=$PLUGINSDIR\alert.xml" "alert.xml"
+        nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /create /f /tn "XFS for Windows\Alert" /xml "$PLUGINSDIR\alert.xml"'
+        Pop $0
+        ${If} $0 <> 0
+            DetailPrint "$(NOALERT)"
+        ${EndIf}
         ; entries of the drives; xfsmenu.dll hides them where they are of no use
         SetOutPath $INSTDIR
         File /oname=xfsmenu.new "..\build\xfsmenu.dll"
@@ -313,6 +323,8 @@ SectionEnd
 Section "Uninstall"
     nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "XFS for Windows\Optimisation"'
     Pop $0
+    nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /delete /f /tn "XFS for Windows\Alert"'
+    Pop $0
     ReadRegStr $2 HKLM "${DRIVER}" "ImagePath"
     ${If} $2 != ""
         nsExec::ExecToLog '"$SYSDIR\sc.exe" delete xfsfsd'
@@ -348,6 +360,7 @@ Section "Uninstall"
     Delete "$INSTDIR\xfs_check.exe"
     Delete "$INSTDIR\xfsunlock.exe"
     Delete "$INSTDIR\xfsbitlocker.exe"
+    Delete "$INSTDIR\xfsalert.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
     Delete "$INSTDIR\LICENSE-inih.txt"
