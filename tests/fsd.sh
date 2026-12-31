@@ -128,7 +128,7 @@ cp sain.img v.img; truncate -s 200M v.img; fsd arbre
 sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
 # a disk that can be unplugged gets the data of a file that stays open; another one can wait
 printf '%s\n' "kept ouvert" commit >ops
-for u in "" externe; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "fichier garde ouvert, disque ${u:-interne}" || { ko "fichier garde ouvert, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -5; }; done
+for u in "" externe cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "fichier garde ouvert, disque ${u:-interne}" || { ko "fichier garde ouvert, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -5; }; done
 # the partition is smaller than XFS, by little or by much, with a journal to replay or not: nothing is
 # written. Larger: XFS keeps its size, and nothing is written after it
 cp sain.img sale.img; mount -o loop sale.img mnt; mkdir mnt/n; touch mnt/n/{1..300}; xfs_io -x -c "shutdown -f" mnt; umount mnt

@@ -73,11 +73,11 @@ start()		# the same machine each time: Windows goes on from its hibernation file
 started=0; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
-seen=0 slept=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
+seen=0 slept=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
 while [ $((SECONDS - begin)) -lt 2700 ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	[ $((SECONDS - last)) -lt 420 ] || { echo "ECHEC  plus rien depuis 7 minutes"; fail=1; break; }
-	sleep ${COUPE:+0.}2
+	sleep 0.2
 	if [ "$(grep -c 'HOTE couper' "$out/serie.log")" -gt $slept ]; then
 		slept=$((slept + 1)); kill -9 $Q; wait $Q 2>/dev/null
 		echo "==== coupure $slept ; sur le disque : $(dd if="$W/c$slept.raw" bs=1 skip=1048576 count=11 status=none | tr -c '[:print:]' .)"; start; last=$SECONDS; continue
@@ -87,9 +87,14 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 		hibernated=$((hibernated + 1)); [ $hibernated -le 5 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
 		echo "==== machine eteinte ; remise en marche dans 20 s"; sleep 20; start; last=$SECONDS; continue
 	fi
-	n=$(grep -c 'HOTE memoire' "$out/serie.log")
+	n=$(grep -c 'HOTE memoire' "$out/serie.log") what=
 	if [ "$n" -gt $seen ]; then
 		seen=$n; what=$(grep 'HOTE memoire' "$out/serie.log" | tail -1 | sed 's/.*memoire //;s/\r//')
+	elif [ $paused != $started ] && grep -aq '^sleep 0' "$out/trace$started.log"; then
+		# Windows is going to copy the memory to the disk: what will it find there?
+		paused=$started; what=hibernation; mon stop >/dev/null
+	fi
+	if [ -n "$what" ]; then
 		rm -f "$W/ram"; mon "pmemsave 0 0xc0000000 \"$W/ram\"" >/dev/null
 		for i in {1..20}; do sleep 1; [ "$(stat -c %s "$W/ram" 2>/dev/null)" != 3221225472 ] || break; done
 		python3 -I - "$W/ram" "$W/volume.key" "$what" <<-'P' || fail=1
@@ -107,6 +112,7 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 		print("OK    " if ok else "ECHEC ", f"cle dans la memoire, {sys.argv[3]} : {found} fois")
 		sys.exit(not ok)
 		P
+		[ "$what" != hibernation ] || mon cont >/dev/null
 	fi
 	if [ "$(grep -c 'HOTE veille' "$out/serie.log")" -gt $slept ] && mon "info status" | grep -q suspended; then
 		slept=$((slept + 1)); echo "==== en veille ; reveil dans 20 s"; sleep 20; mon system_wakeup >/dev/null

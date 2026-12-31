@@ -657,7 +657,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	BOOLEAN		cached = !(irp->Flags & IRP_NOCACHE);
 	BOOLEAN		through = (file->Flags & FO_WRITE_THROUGH) ||
 				  (sp->Flags & SL_WRITE_THROUGH);
-	BOOLEAN		hotplug = (vcb->flags & VCB_HOTPLUG) &&
+	BOOLEAN		quick = (vcb->flags & VCB_QUICK) &&
 				  !(sp->MinorFunction & IRP_MN_MDL);
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
@@ -671,7 +671,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
 		CcMdlWriteComplete(file, &off, irp->MdlAddress);
 		irp->MdlAddress = NULL;
-		if (vcb->flags & VCB_HOTPLUG)
+		if (vcb->flags & VCB_QUICK)
 			fcb->waiting = vcb->waiting = TRUE;
 		return STATUS_SUCCESS;
 	}
@@ -712,11 +712,11 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 			 * once and small ones within a second, even if the file stays open. The
 			 * journal follows, in background().
 			 */
-			if (cached && (through || (hotplug && len >= PAGE_SIZE &&
+			if (cached && (through || (quick && len >= PAGE_SIZE &&
 						   !(off.QuadPart & (PAGE_SIZE - 1))))) {
 				CcFlushCache(&fcb->section, &off, len, &ios);
 				status = ios.Status;
-			} else if (cached && hotplug) {
+			} else if (cached && quick) {
 				fcb->waiting = vcb->waiting = TRUE;
 			}
 		}

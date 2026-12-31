@@ -545,11 +545,11 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		if (!NT_SUCCESS(s))
 			return s;
 		check(NT_SUCCESS(write_at(&o, data, 8192, 0, FALSE)), "fichier garde ouvert");
-		check(!dirty_pages() == !!disk.hotplug, "grande ecriture, fichier garde ouvert");
+		check(!dirty_pages() == (disk.hotplug == 1), "grande ecriture, fichier garde ouvert");
 		check(NT_SUCCESS(write_at(&o, data, 100, 8192, FALSE)), "fichier garde ouvert");
 		check(dirty_pages(), "petite ecriture gardee par le cache");
 		host_thread_run();
-		check(!dirty_pages() == !!disk.hotplug, "petite ecriture, fichier garde ouvert");
+		check(!dirty_pages() == (disk.hotplug == 1), "petite ecriture, fichier garde ouvert");
 		writes = disk.writes;
 		host_thread_run();
 		check(disk.writes == writes, "rien de plus a ecrire");

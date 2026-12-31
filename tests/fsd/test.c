@@ -1045,7 +1045,7 @@ int test_main(int argc, char **argv)
 			return 2;
 		disk.writable = TRUE;
 		disk.sector = argc > 6 && argv[6][0] == '4' ? 4096 : 512;
-		disk.hotplug = argc > 7;
+		disk.hotplug = argc > 7 ? 1 + (argv[7][0] == 'c') : 0;
 		host_disk_writable(argv[5]);
 	}
 	if (host_disk_open(image_path, &disk.size)) {

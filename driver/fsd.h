@@ -115,7 +115,8 @@ struct crypt;
 #define VCB_DISMOUNTED	2
 #define VCB_REWRITTEN	4	/* written by a format tool */
 #define VCB_LOST	8	/* disk gone or changed: write nothing any more */
-#define VCB_HOTPLUG	16	/* disk that can be unplugged: write without waiting */
+#define VCB_HOTPLUG	16	/* disk that can be unplugged: write when a file is closed */
+#define VCB_QUICK	32	/* "Quick removal": and without waiting for that */
 
 struct vcb {				/* extension of the volume device */
 	struct fcb	volume;			/* open of the volume itself */

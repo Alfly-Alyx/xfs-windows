@@ -26,6 +26,7 @@ public static class Policy {
 '@
 "create vdisk file=$Files\$name.vhdx maximum=1500 type=fixed", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
 $c = (Get-PSDrive C).Name; Get-PhysicalDisk | % { $p = $_; try { $a = $_ | Get-StorageAdvancedProperty -EA Stop; "  $($p.FriendlyName) $($p.BusType) : cache du disque $($a.IsDeviceCacheEnabled), protege $($a.IsPowerProtected)" } catch { "  $($p.FriendlyName) $($p.BusType) : $_" } }
+foreach ($q in 'disablelastaccess', 'disabledeletenotify', 'memoryusage', 'mftzone') { "  $q : $((fsutil behavior query $q) -join ' / ')" }
 foreach ($fs in 'NTFS', 'exFAT', 'FAT32', 'XFS') { Title $fs
   foreach ($rule in 'disque interne', 'suppression rapide', 'meilleures performances') {
     [Policy]::Open((Number $name)); "  $rule : $([Policy]::Set($rule -ne 'disque interne', $rule -eq 'meilleures performances'))"

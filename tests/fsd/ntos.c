@@ -587,6 +587,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 
 			memset(h, 0, sizeof(*h));
 			h->DeviceHotplug = disk.hotplug;
+			h->WriteCacheEnableOverride = disk.hotplug == 2;
 			return finish(irp, STATUS_SUCCESS, sizeof(*h));
 		}
 		case IOCTL_STORAGE_QUERY_PROPERTY:

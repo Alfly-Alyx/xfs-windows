@@ -209,6 +209,8 @@ function Unplugged($what, $vhdx, $open, $close) {
   foreach ($fs in 'XFS', 'NTFS') {
     Title "disque debranche pendant l'ecriture : $what, $fs"
     & $open; if ($fs -eq 'XFS') { Format-Xfs } else { Ntfs }
+    # format.com may take BitLocker away: the reference is then not encrypted
+    if ($bitlocker) { $k = Get-BitLockerVolume V: -EA 0; "  apres le formatage : $($k.VolumeStatus) $($k.EncryptionPercentage) % $($k.ProtectionStatus)" }
     foreach ($round in 1..$(if ($fs -eq 'XFS') { 4 } else { 3 })) {
       $flush = $round -ne 3; New-Item -ItemType Directory "V:\t$round" -EA 0 | Out-Null
       $t = Get-Date; $r = [Unplug]::Run("V:\t$round", "$Files\$vhdx.vhdx", $flush, 900 + 370 * $round, 4000)

@@ -33,7 +33,7 @@ Note "avant : $resume $((bcdedit /enum all /v | Out-String) -replace '\s+', ' ')
 $efi = "$((bcdedit /enum '{current}') -match '^path')" -like '*.efi*'
 if (!$resume) { $resume = [regex]::Match("$(bcdedit /create /d 'Windows Resume' /application resume)", '\{[^}]+\}').Value; Note "cree : $resume $(bcdedit /set '{current}' resumeobject $resume)" }
 foreach ($v in 'device partition=C:', "path \Windows\system32\winresume$(if ($efi) { '.efi' } else { '.exe' })", 'filedevice partition=C:', 'filepath \hiberfil.sys') { $k, $w = $v -split ' '; Note "$k : $(bcdedit /set $resume $k $w)" }
-Note "winresume : $((Get-Item C:\Windows\System32\winresume.*).Name -join ', ') ; hiberfil : $((Get-Item C:\hiberfil.sys -Force).Length)"
+Note "winresume : $((Get-Item C:\Windows\System32\winresume.*).Name -join ', ') ; hiberfil : $((cmd /c 'dir /a C:\*.sys') -match 'sys|free' -join ' / ') ; $((fsutil file layout C:\hiberfil.sys 2>&1 | select -First 60) -join ' ' -replace '\s+', ' ')"
 Memory avant
 foreach ($how in 'hibernation', 'veille') {
   if ($how -eq 'veille' -and "$((powercfg /a) -join ' ')" -notmatch 'Standby \(S3\).*(not available|following)') { Note 'veille S3 : pas proposee par Windows' }
