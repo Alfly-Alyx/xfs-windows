@@ -12,7 +12,7 @@ contenu peut être perdu.
 | | |
 |---|---|
 | `xfsfsd.sys` | le driver : monte, lit et écrit les volumes XFS |
-| `xfsfmt.dll` | ajoute XFS à [VolFormat](https://github.com/Alfly-Alyx/VolFormat), l'utilitaire de formatage |
+| `xfsfmt.dll` | ajoute XFS à [VolFormat](https://github.com/Alfly-Alyx/VolFormat-windows), l'utilitaire de formatage |
 | `xfsdefrag.exe` | TRIM et défragmentation |
 | `uxfs.dll`, `xfs_check.exe` | vérification et réparation, pour `chkdsk` et la fenêtre de réparation |
 | `xfsunlock.exe` | demande le mot de passe d'un volume LUKS, pour le driver ([LUKS](#luks)) |
@@ -84,7 +84,7 @@ Il n'y a pas d'installateur : les fichiers se copient à la main, depuis le doss
     sc start xfsfsd
 
 4. Pour formater en XFS et utiliser `chkdsk` sur des disques XFS, installer
-   [VolFormat](https://github.com/Alfly-Alyx/VolFormat/releases) 1.1 ou plus récent, puis y ajouter XFS :
+   [VolFormat](https://github.com/Alfly-Alyx/VolFormat-windows/releases) 1.1 ou plus récent, puis y ajouter XFS :
 
     reg import "C:\Program Files\XFS for Windows\volformat.reg"
 

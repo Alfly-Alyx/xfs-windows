@@ -224,7 +224,7 @@ function Entries { "$(@($entry | ? { Test-Path $_ }).Count)" }
 function Uraw { "$((Get-Item C:\Windows\System32\uraw.dll -EA 0).VersionInfo.ProductName)" }
 Title 'chkdsk de Windows sur un volume XFS'
 Check 'sans VolFormat : ni inscription, ni uraw.dll' "$(Version) $(Entries) $(Uraw)" ' 0 '
-curl.exe -sfL --retry 5 -o vf.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.1/VolFormat-setup.exe
+curl.exe -sfL --retry 5 -o vf.exe https://github.com/Alfly-Alyx/VolFormat-windows/releases/download/v1.1/VolFormat-setup.exe
 Check 'VolFormat 1.1' (Get-FileHash vf.exe).Hash cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166; Start-Process .\vf.exe /S -Wait
 Check 'XFS dans VolFormat, commande du README' (Steps $kit 1) 0; Check 'version, inscriptions, uraw.dll' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
 $c = Get-ItemProperty $entry[1]; Check 'bibliotheque' "$($c.Library) $(Test-Path $c.Library) $($c.Signatures)" '*uxfs.dll True 0:58465342'
