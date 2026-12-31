@@ -249,22 +249,22 @@ if ($Part -eq 'chiffre') {
   # the requests of ntddvol.h about the size: their values in the SDK, and who knows them
   $h = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' -Recurse -Filter ntddvol.h -EA 0 | select -Last 1; if ($h) { $t = (Get-Content $h.FullName -Raw) -replace '\\\s*\r?\n\s*', ' '; [regex]::Matches($t, '(?m)^#define IOCTL_VOLUME_(\w*SHRINK\w*|UPDATE_PROPERTIES|BASE).*') | % { "  SDK : $($_.Value.Trim() -replace '\s+', ' ')" } }
   foreach ($f in 'ntfs', 'refs', 'fvevol', 'volmgr', 'volsnap', 'partmgr') { $x = "$env:SystemRoot\System32\drivers\$f.sys"; if (Test-Path $x) { $t = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($x)); "  $f.sys : $((0x564058, 0x56C05C, 0x560054, 0x900F0 | % { $c = [Text.Encoding]::GetEncoding(28591).GetString([BitConverter]::GetBytes([int]$_)); '{0:x} x{1}' -f $_, [regex]::Matches($t, [regex]::Escape($c)).Count }) -join ', ')" } }
-  foreach ($how in 'refus', 'agrandir', 'agrandir masque', 'agrandir annonce', 'reduire', 'reduire annonce') {
-    Title "BitLocker, $how"; $k = "B$($how -replace ' ')"; "  mode : $([Probe]::Mode(0))"; New-Ntfs $k V
-    Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -WarningAction SilentlyContinue | Out-Null
+  foreach ($how in 'refus', 'agrandir', 'agrandir deux fois', 'agrandir, tout chiffre', 'reduire', 'reduire puis agrandir') {
+    Title "BitLocker, $how"; $k = "B$($how -replace '[ ,]')"; "  mode : $([Probe]::Mode(0))"; New-Ntfs $k V
+    Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly:($how -notlike '*tout*') -WarningAction SilentlyContinue | Out-Null
     $script:key = (Add-BitLockerKeyProtector V: -RecoveryPasswordProtector -WarningAction SilentlyContinue).KeyProtector | ? RecoveryPassword | select -First 1 -Expand RecoveryPassword
     Check 'chiffre' (Wait-Full) 'FullyEncrypted On*'; Format-V; Fill-V; "  avant : $(Size $k), $(Total V), zones $(Zones)"; In-Clear AVANT; $zones = Zones; [Probe]::Log() | Out-Null
     if ($how -eq 'refus') {
       "  possible : $(Least V) sur $((Part-Of V).Size)"; "  diskpart shrink : $(Ask-Diskpart V 'shrink desired=100 minimum=50')"; Check 'taille' (Size $k) '500 Mio'; Check 'driver seul, reduire' ([Probe]::Shrink($v, 400MB)) 'preparation 50'
       "  diskpart extend : $(Ask-Diskpart V 'extend size=200')"; Trace; "  ensuite : $(Size $k), $(Total V), $(Status)"; Check 'zones' (Zones) $zones; Check 'protection' (Status) 'FullyEncrypted On*'; In-Clear REFUS; Unlocks; Drop $k; continue }
-    "  mode : $([Probe]::Mode($(if ($how -like '*annonce') { 3 } else { 1 })))"
+    "  mode : $([Probe]::Mode(1))"
     if ($how -like 'reduire*') { "  possible : $(Least V)"; "  diskpart : $(Ask-Diskpart V 'shrink desired=150 minimum=50')" }
-    elseif ($how -eq 'agrandir masque') { "  masque : $([Probe]::Hide($v))"; "  diskpart : $(Ask-Diskpart V 'extend size=300')"; Start-Sleep 3; "  $(Status)"; "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; Start-Sleep 10; "  $(Status)"; [Probe]::Show() }
-    else { "  diskpart : $(Ask-Diskpart V 'extend size=300')" }
+    if ($how -like '*deux fois') { "  diskpart : $(Ask-Diskpart V 'extend size=100')" }
+    if ($how -like '*agrandir*') { "  diskpart : $(Ask-Diskpart V 'extend size=300')"; $w = 0; while ($w -lt 140 -and (New-Object IO.DriveInfo V).TotalSize -lt (Part-Of V).Size - 80MB) { Start-Sleep 1; $w++ }; Check 'XFS suit la partition' ($w -lt 140) True; "  apres $w s" }
     Trace $true; "  apres : $(Size $k), volume $([Probe]::Length($v)), $(Fs V), $(Total V), $(Status)"; $s = Wait-Full; "  $s"
     if ($s -notlike 'Fully*') { "  manage-bde -resume : $((manage-bde -resume V: | select -Last 2) -join ' ')"; $s = Wait-Full; "  $s"; Trace $true
       Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Microsoft-Windows-BitLocker/BitLocker Management'; StartTime = $begin } -EA 0 | ? ProviderName -match 'BitLocker|FVE' | select -First 5 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" } }
-    Check 'protection' $s 'FullyEncrypted On*'; Check 'fichiers abimes' (Wrong-V) 0; "  zones $(Zones)"; if ($how -like 'reduire*') { Check 'zones' (Zones) $zones }; In-Clear APRES; Unlocks; Check 'protection' (Status) 'FullyEncrypted On*'; In-Clear ENSUITE; Drop $k }
+    Check 'protection' $s 'FullyEncrypted On*'; Check 'fichiers abimes' (Wrong-V) 0; "  zones $(Zones)"; if ($how -eq 'reduire') { Check 'zones' (Zones) $zones }; In-Clear APRES; Unlocks; Check 'protection' (Status) 'FullyEncrypted On*'; In-Clear ENSUITE; Drop $k }
 }
 if ($Part -eq 'veracrypt') {
   Install; $p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; $vc = "$env:ProgramFiles\VeraCrypt"; "  installe : $($p.ExitCode)"

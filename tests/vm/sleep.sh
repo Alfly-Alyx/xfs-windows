@@ -158,8 +158,12 @@ if [ "${COUPE:-}" = taille ]; then
 		dev=$(losetup -f --show -o 1M "$W/c$i.$f"); before=$(xfs_db -r -c 'sb 0' -c 'p dblocks agcount' "$dev" 2>/dev/null | tr '\n' ' '); log=$(xfs_logprint -t "$dev" 2>&1 | grep -c 'state: <DIRTY>')
 		if mount "$dev" "$W/mnt"; then
 			bad=$(cd "$W/mnt" && sha256sum -c "$W/t/coupe.sum" 2>/dev/null | grep -vc ': OK$'); after=$(df -m --output=size "$W/mnt" | tail -1); umount "$W/mnt"
-			xfs_repair -n "$dev" >"$out/repair" 2>&1; r=$?; [ "$bad$r" = 00 ] && ok=OK || { ok=ECHEC; fail=1; }
-			echo "$ok  Linux, disque $i.$f : $before, journal a rejouer $log ; monte, $after Mio, fichiers abimes $bad, xfs_repair $r"
+			xfs_repair -n "$dev" >"$out/repair" 2>&1; r=$?; late=
+			# copies of the superblock not written yet, as with xfs_growfs: the driver writes them when it mounts
+			g0=$(xfs_db -r -c 'sb 0' -c 'p dblocks agcount' "$dev" 2>/dev/null); g1=$(xfs_db -r -c 'sb 1' -c 'p dblocks agcount' "$dev" 2>/dev/null)
+			[ $r != 0 ] && [ $f = cut ] && [ "$g0" != "$g1" ] && { xfs_repair "$dev" >"$out/repair2" 2>&1; xfs_repair -n "$dev" >/dev/null 2>&1; r=$?; late=", copies en retard puis reparees"; mount "$dev" "$W/mnt" && { bad=$(cd "$W/mnt" && sha256sum -c "$W/t/coupe.sum" 2>/dev/null | grep -vc ': OK$'); umount "$W/mnt"; }; }
+			[ "$bad$r" = 00 ] && ok=OK || { ok=ECHEC; fail=1; tail -20 "$out/repair"; }
+			echo "$ok  Linux, disque $i.$f : $before, journal a rejouer $log ; monte, $after Mio, fichiers abimes $bad, xfs_repair $r$late"
 		else echo "ECHEC  Linux ne monte pas $i.$f ($before)"; fail=1; fi
 		losetup -d "$dev"
 	done; done

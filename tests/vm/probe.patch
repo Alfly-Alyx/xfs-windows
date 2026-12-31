@@ -19,10 +19,10 @@ index 0b3a262..89d55d6 100644
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
  			disk_write(vcb->target, buf, len, off)));
 diff --git a/driver/main.c b/driver/main.c
-index e37de1d..9ab94c1 100644
+index 6e62848..8c88f4b 100644
 --- a/driver/main.c
 +++ b/driver/main.c
-@@ -231,10 +231,146 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -238,10 +238,146 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -170,7 +170,7 @@ index e37de1d..9ab94c1 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -242,13 +378,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -249,13 +385,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -189,7 +189,7 @@ index e37de1d..9ab94c1 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -329,6 +469,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -337,6 +477,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -220,7 +220,7 @@ index 0c544fc..4bc2c01 100644
  		status = set_mask(vcb, TRUE);
  		if (NT_SUCCESS(status))
 diff --git a/driver/resize.c b/driver/resize.c
-index 1333900..1baa4a5 100644
+index 9aa0145..1774ca2 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,28 @@
@@ -252,7 +252,7 @@ index 1333900..1baa4a5 100644
  
  /* --- Who asks --- */
  
-@@ -293,9 +315,8 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
+@@ -317,9 +339,8 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
  
  	if (!has_bitlocker(vcb))
  		return STATUS_SUCCESS;
@@ -264,16 +264,34 @@ index 1333900..1baa4a5 100644
  	/* they can have changed since the mount */
  	if (!find_areas(vcb) || !vcb->nr_areas)
  		return STATUS_NOT_SUPPORTED;
-@@ -334,6 +355,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -384,6 +405,7 @@ grow_later(struct vcb *vcb)
+ 		return;
+ 	late = KeQueryInterruptTime() - vcb->grow_since > PROOF_TIME;
+ 	status = proof(vcb, vcb->proven, to, FALSE, &changed);
++	probe_note(changed ? "place chiffree" : "place pas encore chiffree", status, to);
+ 	if (NT_SUCCESS(status) && changed)
+ 		status = commit(vcb, TRUE);
+ 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+@@ -398,6 +420,7 @@ grow_later(struct vcb *vcb)
+ 		vcb->grow_to = 0;
+ 		trace("not larger under BitLocker", status);
+ 	}
++	probe_note("XFS agrandi", status, vcb->info.total_blocks);
+ 	ExReleaseResourceLite(&vcb->lock);
+ }
+ 
+@@ -442,7 +465,10 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+ 	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
++	probe_note(later ? "agrandir plus tard" : "agrandir", status, vcb->grow_to);
  	ExReleaseResourceLite(&vcb->lock);
 +	if (NT_SUCCESS(status))
 +		probe_size(vcb, 0);
  	return status;
  }
  
-@@ -377,6 +400,7 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
+@@ -486,6 +512,7 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
  	BOOLEAN			more = TRUE;
  	NTSTATUS		status;
  
@@ -281,7 +299,7 @@ index 1333900..1baa4a5 100644
  	do {
  		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
  		job.busy = FALSE;
-@@ -444,10 +468,8 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
+@@ -557,10 +584,8 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
  	*bytes = max(job.least, (vcb->info.total_blocks / 100) * vcb->info.block_size);
  	for (i = 0; i < vcb->nr_areas; i++)
  		*bytes = max(*bytes, vcb->areas[i].off + vcb->areas[i].len);
