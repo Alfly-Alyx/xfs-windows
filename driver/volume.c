@@ -976,7 +976,7 @@ probe_ntfs_data(struct vcb *vcb, PIRP irp, ULONG max)
 	RtlZeroMemory(d, sizeof(*d));
 	d->VolumeSerialNumber.QuadPart = vcb->vpb->SerialNumber;
 	d->NumberSectors.QuadPart = vcb->size / vcb->sector;
-	d->TotalClusters.QuadPart = vcb->info.total_blocks;
+	d->TotalClusters.QuadPart = vcb->size / vcb->info.block_size;
 	d->FreeClusters.QuadPart = vcb->info.free_blocks;
 	d->BytesPerSector = vcb->sector;
 	d->BytesPerCluster = vcb->info.block_size;

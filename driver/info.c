@@ -225,11 +225,12 @@ fsd_query_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
  * they even ask. This program only gets that name; all others see XFS.
  */
 static BOOLEAN
-is_cmd(PIRP irp)
+is_program(PIRP irp, PCWSTR program)
 {
-	UNICODE_STRING	cmd = RTL_CONSTANT_STRING(L"\\cmd.exe"), end, *name;
+	UNICODE_STRING	cmd, end, *name;
 	BOOLEAN		yes = FALSE;
 
+	RtlInitUnicodeString(&cmd, program);
 	if (irp->RequestorMode == KernelMode ||
 	    !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name)))
 		return FALSE;
@@ -288,8 +289,10 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		head = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
 		if (max < head)
 			return STATUS_INFO_LENGTH_MISMATCH;
-		fs_name = is_cmd(irp) || (probe_mode & 2) ? L"NTFS" :
-				probe_mode & 8 ? L"ReFS" : L"XFS";
+		/* 64: the other name is only for the service of Disk Management */
+		fs_name = is_program(irp, L"\\cmd.exe") ? L"NTFS" :
+			  (probe_mode & 64) && !is_program(irp, L"\\vds.exe") ? L"XFS" :
+			  probe_mode & 2 ? L"NTFS" : probe_mode & 8 ? L"ReFS" : L"XFS";
 		len = (ULONG)(wcslen(fs_name) * sizeof(WCHAR));
 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
 			FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |

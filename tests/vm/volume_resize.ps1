@@ -166,7 +166,7 @@ function Menu($label, $key) {
   [Manager]::Clear(); Start-Process diskmgmt.msc | Out-Null; Start-Sleep 5; $m = Get-Process mmc -EA 0 | select -First 1
   if (!$m) { '  menu : pas de fenetre'; Picture sansfenetre; return }
   $r = [Manager]::Open($m.Id, $label); "  $r"; Picture "menu$((++$script:pictures))"
-  if ($key -and $r -match "$key[^,]* = actif") { [Windows.Forms.SendKeys]::SendWait($(if ($key -eq 'Extend') { 'x' } else { 'h' })); "  assistant $key : $([Manager]::Wizard($m.Id, '30'))"; Picture "fin$key$($script:pictures)" }
+  if ($key -and $r -match "$key[^,]* = actif") { [Windows.Forms.SendKeys]::SendWait($(if ($key -eq 'Extend') { 'x' } else { 'h{ENTER}' })); "  assistant $key : $([Manager]::Wizard($m.Id, '30'))"; Picture "fin$key$($script:pictures)" }
   else { [Windows.Forms.SendKeys]::SendWait('{ESC}') }
   Get-Process mmc -EA 0 | Stop-Process -Force; Start-Sleep 1 }
 function Picture($name) { $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; $g = [Drawing.Graphics]::FromImage($b)
@@ -253,6 +253,17 @@ if ($Part -eq 'fenetre') {
   foreach ($a in 'diskpart', 'Resize-Partition') { $k = "R$a"; $l = New-Copy $k; "  possible : $([Probe]::Least("\\.\${l}:") / 1MB) Mio"; [Probe]::Log() | Out-Null
     "  $a : $(if ($a -eq 'diskpart') { Ask-Diskpart $l 'shrink desired=30 minimum=20' } else { try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" } })"; Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"; $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
   Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -EA 0 | ? ProviderName -match 'efrag' | select -First 4 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
+}
+# another name for the service of Disk Management only (64), and shrinking with a bitmap that reaches the end
+if ($Part -eq 'nom') {
+  $script:pictures = 0; New-Ntfs NT N; Title 'NTFS, pour comparer'; Menu 'TEMOIN' Shrink; "  NTFS apres l'assistant : $(Size NT)"; Drop NT; Install
+  function After($k, $l) { Trace; "  apres : $(Size $k), $(Total $l), $(Files $l)"; $l = Again $k; "  rebranche : $(Size $k), $(Total $l), $(Files $l), $(State $l) ; $(Check-Volume $l)"; Drop $k }
+  foreach ($c in @(88, 'Extend'), @(86, 'Extend'), @(86, 'Shrink')) { $mode, $what = $c; Title "fenetre, mode $mode, $what"; $k = "Q$mode$what"; "  mode : $([Probe]::Mode($mode))"; $l = New-Copy $k; [Probe]::Log() | Out-Null
+    "  nom pour les autres programmes : $((New-Object IO.DriveInfo $l).DriveFormat), Get-Volume $(Fs $l) ; possible : $([Probe]::Least("\\.\${l}:") / 1MB) Mio"; Menu "(${l}:)" $what; After $k $l }
+  foreach ($c in @(86, 'diskpart'), @(88, 'diskpart extend'), @(22, 'Resize-Partition')) { $mode, $a = $c; Title "$a, mode $mode"; $k = "R$($a -replace ' ')"; "  mode : $([Probe]::Mode($mode))"; $l = New-Copy $k; [Probe]::Log() | Out-Null
+    if ($a -eq 'diskpart') { "  querymax : $(Ask-Diskpart $l 'shrink querymax')" }
+    "  $a : $(if ($a -eq 'diskpart') { Ask-Diskpart $l 'shrink desired=30 minimum=20' } elseif ($a -eq 'diskpart extend') { Ask-Diskpart $l 'extend size=200' } else { try { Resize-Partition -DriveLetter $l -Size 465MB -EA Stop; 'accepte' } catch { "refuse : $_" } })"; After $k $l }
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $begin } -EA 0 | ? ProviderName -match 'efrag' | select -First 8 | % { "  journal $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" }
 }
 if ($Part -eq 'coupures') {
   Install; "  mode : $([Probe]::Mode(16))"
