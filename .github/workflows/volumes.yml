@@ -22,7 +22,7 @@ jobs:
     needs: build
     strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -30,6 +30,6 @@ jobs:
       - shell: powershell
         run: |
           curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
-          $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } 'volumes/activate' { 'volume_activate' } default { 'volumes' } }
+          $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } 'volumes/activate' { 'volume_activate' } 'volumes/speed' { 'speed' } default { 'volumes' } }
           $more = @{}; if ($env:GITHUB_REF_NAME -eq 'volumes/unplug') { $more.Unplug = $true }
           & ./tests/vm/watch.ps1 "$pwd\tests\vm\$test.ps1" -Files $pwd\files -VeraCrypt $pwd\vc.msi @more

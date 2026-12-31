@@ -1,7 +1,7 @@
 # watch.ps1 test.ps1 ... : runs a test in another process and shows its output. When nothing comes
 # for some minutes, says which threads of the kernel wait in xfsfsd (offsets of xfsfsd-debug.sys):
 # without this, a test that never ends leaves no log at all.
-param($Test, $Files, $VeraCrypt, $Silence = 420, $Longest = 2300, [switch]$Unplug)
+param($Test, $Files, $VeraCrypt, $Silence = 420, $Longest = 3000, [switch]$Unplug)
 $ProgressPreference = 'SilentlyContinue'; $out = "$pwd\sortie-essai.txt"; New-Item $out -Force | Out-Null
 $p = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$Test`" -Files `"$Files`" -VeraCrypt `"$VeraCrypt`" $(if ($Unplug) { '-Unplug' })" -RedirectStandardOutput $out -NoNewWindow -PassThru; $h = $p.Handle
 $f = New-Object IO.StreamReader ([IO.File]::Open($out, 'Open', 'Read', 'ReadWrite, Delete')), ([Console]::OutputEncoding)

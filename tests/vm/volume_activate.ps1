@@ -58,7 +58,7 @@ foreach ($used in 'oui', 'non') {
 # almost full, then without any free block: BitLocker needs some room for its own files
 foreach ($left in 12, 0) {
   Title "volume rempli, $left Mio libres"; Make "PLEIN$left"; $g = New-Object Random 9; $b = New-Object byte[] 1MB; $i = 0
-  while ((New-Object IO.DriveInfo V).AvailableFreeSpace -gt $left * 1MB) { $g.NextBytes($b); $f = "V:\plein$($i++)"; try { [IO.File]::WriteAllBytes($f, $b) } catch { Remove-Item $f -EA 0; break }; $sums[$f] = Sha $f }
+  while ((New-Object IO.DriveInfo V).AvailableFreeSpace -gt $left * 1MB) { $g.NextBytes($b); $i++; $f = "V:\plein$i"; try { [IO.File]::WriteAllBytes($f, $b) } catch { Remove-Item $f -EA 0; break }; $sums[$f] = Sha $f }
   if (!$left) { $b = New-Object byte[] 4096; try { foreach ($k in 1..5000) { $g.NextBytes($b); $f = "V:\petit$k"; [IO.File]::WriteAllBytes($f, $b); $sums[$f] = Sha $f } } catch { $sums.Remove($f); Remove-Item $f -EA 0 } }
   "  libre : $((New-Object IO.DriveInfo V).AvailableFreeSpace) octets, $($sums.Count) fichiers"; Write-VolumeCache V
   $p = Start-Exe (Command non 0); $h = $p.Handle; $u = $p.WaitForExit(180000); "  code $($p.ExitCode) ; $(Get-Content sortie.txt) ; $(Finish)"
