@@ -44,6 +44,12 @@ disk_command(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
 	    program_of(irp) != RESIZER_NONE)
 		return STATUS_NOT_SUPPORTED;
+	/* between the two requests of FSCTL_SHRINK_VOLUME: never less than what the files need */
+	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_VOLUME_PREPARE_FOR_SHRINK &&
+	    (!irp->AssociatedIrp.SystemBuffer ||
+	     sp->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONGLONG) || !vcb->shrink_to ||
+	     *(PULONGLONG)irp->AssociatedIrp.SystemBuffer < vcb->shrink_to))
+		return STATUS_INVALID_PARAMETER;
 	if (vcb->crypt)
 		switch (sp->Parameters.DeviceIoControl.IoControlCode) {
 		case IOCTL_DISK_GET_LENGTH_INFO:

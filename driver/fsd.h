@@ -379,6 +379,9 @@ void	trim_freed(struct vcb *vcb);		/* without locks */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
 /* resize.c */
+#ifndef IOCTL_VOLUME_PREPARE_FOR_SHRINK
+#define IOCTL_VOLUME_PREPARE_FOR_SHRINK	0x56C05C	/* ntddvol.h: the new size, in bytes */
+#endif
 enum resizer { RESIZER_NONE, RESIZER_DISKS, RESIZER_DEFRAG, RESIZER_VERACRYPT };
 enum resizer program_of(PIRP irp);	/* a program that resizes volumes, */
 enum resizer resizer_of(PIRP irp);	/* and that is doing it now: it only knows NTFS */

@@ -80,11 +80,13 @@ resizer_of(PIRP irp)
 {
 	struct vcb	*vcb = SP(irp)->DeviceObject->DeviceExtension;
 	enum resizer	who = program_of(irp);
-	ULONGLONG	now = KeQueryInterruptTime();
+	ULONGLONG	now;
 
-	if (who == RESIZER_NONE ||
-	    (who == RESIZER_DEFRAG && !vcb->shrinking &&
-	     (!vcb->resizer_seen || now - vcb->resizer_seen > RESIZER_TIME)))
+	if (who == RESIZER_NONE)
+		return who;
+	now = KeQueryInterruptTime();
+	if (who == RESIZER_DEFRAG && !vcb->shrinking &&
+	    (!vcb->resizer_seen || now - vcb->resizer_seen > RESIZER_TIME))
 		return RESIZER_NONE;
 	vcb->resizer_seen = now;
 	return who;
