@@ -31,6 +31,10 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
   débranché sans être éjecté, le montage suivant, sous Windows ou sous Linux, rejoue le
   journal : le système de fichiers reste cohérent. Comme avec NTFS, ce qu'un programme
   n'avait pas encore enregistré est perdu.
+- Quand un disque refuse une écriture, Windows dit quel fichier est concerné. Le volume reste alors
+  lisible, mais plus aucune modification n'est enregistrée jusqu'à ce que le disque soit rebranché, ou
+  que Windows redémarre : un disque qui refuse une écriture peut aussi en avoir perdu d'autres. Un défaut
+  à un seul endroit du disque ne concerne que le fichier qui s'y trouve.
 - La règle de suppression du Gestionnaire de périphériques est suivie. Avec « Suppression rapide »,
   choix par défaut des disques USB, une grande écriture va aussitôt sur le disque et une petite en
   une seconde environ, comme avec FAT, et tout est écrit à la fermeture du fichier. Avec
@@ -205,16 +209,11 @@ reconnaissent pas ce disque : ne le formatez pas, rebranchez-le à un PC qui a X
 
 Avec une commande à la place de la fenêtre : `xfsbitlocker.exe X: manage-bde -on X: -pw`.
 
-**Problèmes connus.** Observés dans une machine virtuelle avec Windows Server 2022, quand le courant est
-coupé *pendant que BitLocker chiffre* :
-
-- Windows peut rester bloqué sur son logo au démarrage suivant (4 fois sur 16). Après un redémarrage forcé
-  du PC, Windows démarre, le disque est reconnu et aucun fichier n'a été abîmé.
-- Activer à nouveau BitLocker juste après une telle coupure peut échouer (2 fois sur 8 au dernier essai), et
-  le volume ne s'ouvre alors plus avant un redémarrage de Windows. Ensuite, il a été relu et aucun fichier
-  n'était abîmé.
-
-Les causes ne sont pas encore connues.
+**Problème connu.** Après une coupure de courant *pendant que BitLocker chiffre*, activer à nouveau
+BitLocker peut échouer, et le volume ne s'ouvre alors plus avant un redémarrage de Windows. Ensuite, il a
+été relu et aucun fichier n'était abîmé. Observé 2 fois sur 8 dans un essai sur une machine virtuelle avec
+Windows Server 2022, et plus dans les 15 essais suivants : la cause n'est pas connue. Le blocage de Windows
+au démarrage après une telle coupure, dans les premières versions, est corrigé.
 
 Gardez donc une sauvegarde, branchez un PC portable au secteur, et ne coupez pas le courant avant la fin
 du chiffrement. Débrancher le disque à ce moment n'a pas provoqué ce problème dans nos essais.

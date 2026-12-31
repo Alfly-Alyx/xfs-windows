@@ -291,8 +291,6 @@ do_bitmap(void *arg)
 	}
 }
 
-extern ULONG probe_mode;
-
 static NTSTATUS
 get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
@@ -304,9 +302,6 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	struct bitmap_job	job = { .vcb = vcb };
 	NTSTATUS		status;
 
-	/* study: Windows shrinks from the bitmap, which must reach the end of the volume */
-	if (probe_mode & 4)
-		total = vcb->size / vcb->info.block_size;
 	status = read_input(irp, sp, &in, sizeof(in));
 	if (!NT_SUCCESS(status))
 		return status;

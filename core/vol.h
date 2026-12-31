@@ -37,7 +37,8 @@ int xc_log_counters(struct xc_vol *vol);
 
 /* Public functions that change the volume. */
 #define CHANGE(vol, call) \
-	(!(vol)->journal.on ? ((vol)->dead ? -EIO : -EROFS) : GUARD(vol, call))
+	(!(vol)->journal.on ? ((vol)->dead ? -EIO : -EROFS) : \
+	 (vol)->journal.refused ? -EIO : GUARD(vol, call))
 
 /* End of an operation (change.c). dirty: an error condemns the volume. */
 int xc_op_done(struct xc_vol *vol, bool dirty, int error);

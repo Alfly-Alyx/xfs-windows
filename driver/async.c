@@ -69,7 +69,7 @@ transferred(PDEVICE_OBJECT dev, PIRP irp, PVOID context)
 			return STATUS_MORE_PROCESSING_REQUIRED;
 		}
 	}
-	finish(l, status);
+	finish(l, l->writing ? write_result(l->vcb, status) : status);
 	return STATUS_MORE_PROCESSING_REQUIRED;
 }
 

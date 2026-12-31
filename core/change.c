@@ -28,7 +28,8 @@ xc_op_done(
 	bool			dirty,
 	int			error)
 {
-	if (error && dirty)
+	/* the disk refused the journal: what is in memory is right, and can still be read */
+	if (error && dirty && !(vol->journal.refused && error == vol->journal.error))
 		xc_kill_vol(vol);
 	else if (!error && vol->journal.error)
 		error = vol->journal.error;
@@ -503,6 +504,44 @@ do_allocate(
 }
 
 static NOINLINE int
+do_take_back(
+	struct xc_inode		*xip,
+	uint64_t		off,
+	uint64_t		len,
+	uint64_t		size)
+{
+	struct xfs_inode	*ip = XI(xip);
+	struct xfs_mount	*mp = ip->i_mount;
+	struct xc_vol		*vol = VOL(xip);
+	xfs_fileoff_t		first = XFS_B_TO_FSBT(mp, off);
+	xfs_filblks_t		count = XFS_B_TO_FSB(mp, len);
+	bool			freed = vol->journal.freed;
+	struct xfs_trans	*tp;
+	int			done, error;
+
+	do {
+		error = libxfs_trans_alloc(mp, &M_RES(mp)->tr_write,
+				XFS_DIOSTRAT_SPACE_RES(mp, 0), 0,
+				XFS_TRANS_RESERVE, &tp);
+		if (error)
+			return error;
+		libxfs_trans_ijoin(tp, ip, 0);
+		done = 1;
+		if (count)
+			error = libxfs_bunmapi(tp, ip, first, count, 0, 2, &done);
+		if (error)
+			return xc_op_cancel(vol, tp, error);
+		if (size < (uint64_t)ip->i_disk_size)
+			ip->i_disk_size = size;
+		libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
+		error = xc_op_done(vol, true, libxfs_trans_commit(tp));
+	} while (!error && !done);
+	/* these blocks were free in the last batch already: others can take them right away */
+	vol->journal.freed = freed;
+	return error;
+}
+
+static NOINLINE int
 do_truncate(
 	struct xc_inode		*xip,
 	uint64_t		size)
@@ -831,7 +870,7 @@ int
 xc_writable(
 	struct xc_vol		*vol)
 {
-	return !vol->dead && vol->journal.on;
+	return !vol->dead && vol->journal.on && !vol->journal.refused;
 }
 
 int
@@ -926,6 +965,16 @@ xc_allocate(
 	uint64_t		len)
 {
 	return CHANGE(VOL(ip), FIRST(fixed(ip), do_allocate(ip, off, len)));
+}
+
+int
+xc_take_back(
+	struct xc_inode		*ip,
+	uint64_t		off,
+	uint64_t		len,
+	uint64_t		size)
+{
+	return CHANGE(VOL(ip), FIRST(fixed(ip), do_take_back(ip, off, len, size)));
 }
 
 int

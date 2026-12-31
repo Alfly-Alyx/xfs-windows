@@ -126,8 +126,37 @@ cp sain.img v.img; xfs_db -x -c 'sb 0' -c 'write -d features_incompat 0x800b' v.
 sain && ok "fonction inconnue : rien a reparer" || ko "fonction inconnue (code $code)"
 cp sain.img v.img; truncate -s 200M v.img; fsd arbre
 sain && ok "volume tronque : rien a reparer" || ko "volume tronque (code $code)"
+# what other programs attached to a file is still there after Windows changed its attributes
+marks() { python3 - "$@" <<'FIN'
+import os, sys
+want = {"user.un": b"bonjour", "user.grand": b"z" * 3000, "trusted.t": b"secret"}
+for p in sys.argv[2:]:
+    for k, v in want.items():
+        if sys.argv[1] == "set":
+            os.setxattr(p, k, v)
+        elif os.getxattr(p, k) != v:
+            sys.exit(f"{p} : {k}")
+    if sys.argv[1] != "set":
+        os.getxattr(p, "user.DOSATTRIB")
+FIN
+}
+cp sain.img v.img; mount -o loop v.img mnt; echo x >mnt/marque; mkdir mnt/marques; marks set mnt/marque mnt/marques; umount mnt
+printf 'attr marque 2\nattr marques 2\nattr marque 6\nwrite marque 0 5000 7 c\nmv marque ailleurs\ncommit\nremount\nattr ailleurs 3\n' >ops
+fsd ecrire ops trace 512; mount -o loop v.img mnt
+[ $code = 0 ] && marks get mnt/ailleurs mnt/marques && ok "attributs etendus des autres programmes : intacts" || ko "attributs etendus des autres programmes (code $code)"
+umount mnt
+# a name given through a link to a directory
+cp sain.img v.img; mount -o loop v.img mnt; mkdir -p mnt/vrai/sous; echo un >mnt/un; echo deux >mnt/deux; ln -s vrai mnt/passage; ln -s ../vrai/sous mnt/vrai/bas; umount mnt
+printf 'mv un passage/a\nlink deux passage/b\nmv deux vrai/bas/c\nmv vrai/a passage/d\ncommit\n' >ops
+fsd ecrire ops trace 512; mount -o loop v.img mnt
+[ $code = 0 ] && [ "$(cat mnt/vrai/d mnt/vrai/b mnt/vrai/sous/c 2>/dev/null | tr '\n' ' ')" = "un deux deux " ] && [ ! -e mnt/un ] && [ ! -e mnt/deux ] && ok "renommer et lier a travers un lien" || { ko "renommer et lier a travers un lien (code $code)"; ls -R mnt/vrai | head; grep -av '^[HF] ' win.log | head -5; }
+umount mnt
 # a disk that can be unplugged gets the data of a file that stays open; another one can wait
 echo "broken perdu" >ops; cp sain.img v.img; fsd ecrire ops trace 512 externe; [ $code = 0 ] && ok "ecriture refusee par le disque : Windows previent" || { ko "ecriture refusee par le disque (code $code)"; grep -av '^[HF] ' win.log | head -5; }
+for what in "" media; do
+	echo "denied refuse $what" >ops; cp sain.img v.img; fsd ecrire ops trace 512 externe
+	[ $code = 0 ] && ok "ajout refuse par le disque ${what:+(defaut du disque)}: aucun ancien contenu" || { ko "ajout refuse par le disque $what (code $code)"; grep -av '^[HF] ' win.log | head -12; }
+done
 echo "lost perdu" >ops
 for u in "" cache; do cp sain.img v.img; fsd ecrire ops trace 512 $u; [ $code = 0 ] && ok "copie puis ecriture refusee, disque ${u:-interne} : dit a chaque moment" || { ko "copie puis ecriture refusee, disque ${u:-interne} (code $code)"; grep -av '^[HF] ' win.log | head -8; }; done
 printf '%s\n' "kept ouvert" commit >ops

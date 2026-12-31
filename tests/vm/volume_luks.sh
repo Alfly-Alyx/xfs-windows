@@ -3,6 +3,8 @@
 # volume_luks.sh directory: LUKS disks for tests/vm/volume_luks.ps1, made by cryptsetup and by the
 # XFS of Linux. As root. NAME.vhdx, and NAME.sum: the content of its files.
 set -eu
+# a program of the machine can look at a disk that has just appeared
+umount() { local i; for i in 1 2 3 4 5; do command umount "$@" && return; sleep 1; done; return 1; }
 out=$(cd "$1" && pwd); T=$(mktemp -d); k=/dev/mapper/xfs$$
 trap 'umount "$T/m" 2>/dev/null || :; cryptsetup close "${k##*/}" 2>/dev/null || :; rm -rf "${T:?}"' EXIT; mkdir "$T/m"
 printf 'essai \303\251\342\202\254 long' >"$out/luks.key"

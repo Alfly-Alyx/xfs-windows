@@ -28,7 +28,7 @@ write_for_core(void *ctx, const void *buf, uint32_t len, uint64_t off)
 	NTSTATUS	status;
 
 	/* locked: a repair tool is at work, and the core is closed */
-	if (vcb->flags & (VCB_LOST | VCB_LOCKED))
+	if (vcb->suspect || (vcb->flags & (VCB_LOST | VCB_LOCKED)))
 		return 1;
 	status = vol_write(vcb, (PVOID)buf, len, off);
 	if (status == STATUS_VERIFY_REQUIRED && same_disk(vcb))
@@ -186,7 +186,33 @@ struct store_job {
 	NTSTATUS	status;
 };
 
-/* Give blocks to a part of the file, and fill them. */
+/* On the disk, or negative */
+static LONGLONG
+place(struct fcb *fcb, ULONGLONG off)
+{
+	struct extent	*e = find_extent(fcb, off);
+
+	return !e ? XC_HOLE : e->disk < 0 ? e->disk : e->disk + (LONGLONG)(off - e->off);
+}
+
+/*
+ * How much from off (first byte of a block) is of the same kind: without a place on the disk, or
+ * in a single piece. After a failure, do_store() can then undo it as a whole.
+ */
+static ULONG
+same_kind(struct fcb *fcb, ULONGLONG off, ULONG len)
+{
+	struct extent	*e = find_extent(fcb, off);
+	ULONGLONG	at = off;
+
+	if (e && e->disk >= 0)
+		return (ULONG)min(e->off + e->len - off, len);
+	while (at < off + len && (e = find_extent(fcb, at)) && e->disk < 0)
+		at = e->off + e->len;
+	return e ? (ULONG)min(at - off, len) : len;
+}
+
+/* Give blocks to a part of the file of a single kind, and fill them. */
 static void
 do_store(void *arg)
 {
@@ -201,6 +227,8 @@ do_store(void *arg)
 	struct extent		*e;
 	LONG64			promised;
 	NTSTATUS		status;
+	ULONGLONG		size = fcb->disk_size;
+	LONGLONG		was = place(fcb, first);
 	int			error;
 
 	job->status = STATUS_VOLUME_DISMOUNTED;
@@ -227,7 +255,6 @@ do_store(void *arg)
 		fcb->mapped = FALSE;		/* an error is better than wrong data */
 		job->status = status;
 	}
-	InterlockedAdd64(&vcb->reserved, count_blocks(fcb, first, end, DELAYED) - promised);
 	for (pos = first; pos < end && fcb->mapped; pos = stop) {
 		e = find_extent(fcb, pos);
 		if (!e)
@@ -238,6 +265,13 @@ do_store(void *arg)
 				   e->disk + (pos - e->off)))
 			job->status = STATUS_IO_DEVICE_ERROR;
 	}
+	if (job->status == STATUS_IO_DEVICE_ERROR && fcb->mapped) {
+		/* the new blocks still have the content of a deleted file: give them back */
+		if (xc_take_back(fcb->ip, first, place(fcb, first) == was ? 0 : end - first, size) ||
+		    !NT_SUCCESS(map_load(fcb, fcb->ip, first, ROUND_UP(job->valid, bs))))
+			fcb->mapped = FALSE;
+	}
+	InterlockedAdd64(&vcb->reserved, count_blocks(fcb, first, end, DELAYED) - promised);
 	refresh_stat(fcb);
 	update_free(vcb);
 }
@@ -247,7 +281,7 @@ static NTSTATUS
 store(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len, ULONGLONG valid)
 {
 	ULONG			bs = fcb->vcb->info.block_size;
-	ULONG			chunk = max(CHUNK, bs), at, run;
+	ULONG			chunk = max(CHUNK, bs), at, run, skip;
 	struct store_job	job = { .fcb = fcb };
 	PUCHAR			data;
 	NTSTATUS		status = STATUS_SUCCESS;
@@ -264,7 +298,9 @@ store(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len, ULONGLONG valid)
 		chunk /= 2;
 	}
 	for (at = 0; at < len && NT_SUCCESS(status); at += run) {
-		run = (ULONG)min(len - at, chunk - ((off + at) & (bs - 1)));
+		skip = (ULONG)((off + at) & (bs - 1));
+		run = min(len - at, chunk - skip);
+		run = same_kind(fcb, off + at - skip, skip + run) - skip;
 		job.data = data + at;
 		job.off = off + at;
 		job.len = run;
@@ -643,8 +679,17 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 		}
 		done = NT_SUCCESS(status);
 	} __finally {
-		if (!done && end > old)
+		if (!done && end > old) {
 			shrink_back(fcb, file, old);
+			/* what was already added on the disk */
+			ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
+			ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
+			map_cut(fcb, ROUND_UP(old, fcb->vcb->info.block_size));
+			if (fcb->disk_size > old)
+				run_size_job(do_resize, fcb, old);
+			ExReleaseResourceLite(&fcb->map_lock);
+			ExReleaseResourceLite(&fcb->paging);
+		}
 	}
 	return status;
 }

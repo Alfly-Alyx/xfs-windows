@@ -151,6 +151,11 @@ int xc_rename(struct xc_inode *from, const char *name, unsigned int len,
  */
 int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len);
 int xc_truncate(struct xc_inode *ip, uint64_t size);
+/*
+ * After xc_allocate(), before any other changing call: the disk refused the content. This part
+ * of the file has no blocks any more, and the size goes back to size if it is larger.
+ */
+int xc_take_back(struct xc_inode *ip, uint64_t off, uint64_t len, uint64_t size);
 
 int xc_symlink(struct xc_inode *dir, const char *name, unsigned int len,
 		const char *target, const struct xc_owner *owner,

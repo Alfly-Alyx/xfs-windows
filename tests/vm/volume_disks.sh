@@ -5,6 +5,8 @@
 #   PETIT, GRAND: the partition is smaller, larger than XFS, with a journal to replay;
 #   linux.img: an empty XFS made by Linux
 set -eu
+# a program of the machine can look at a disk that has just appeared
+umount() { local i; for i in 1 2 3 4 5; do command umount "$@" && return; sleep 1; done; return 1; }
 out=$(cd "$1" && pwd); T=$(mktemp -d); trap 'umount "$T/m" 2>/dev/null || :; rm -rf "${T:?}"' EXIT; mkdir "$T/m"
 for n in DOSSIER RACINE LUKS PETIT GRAND; do
 	truncate -s 320M "$T/f"; mkfs.xfs -q -L $n "$T/f"; mount -o loop "$T/f" "$T/m"

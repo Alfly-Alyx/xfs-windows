@@ -407,6 +407,10 @@ def cut(base, trace, opsfile, log, work, seed, tries):
     if "REPRISE" in os.environ:     # half of the cuts around the changes of the mask
         near = [i + d for i in places if trace[i][0] == b"W" and not trace[i][1] for d in (0, 1)]
         cuts = sorted(r.sample(near, min(len(near), tries // 2)) + cuts[::2])
+    refused = [i for i, e in enumerate(trace) if e[0] == b"X"]
+    if refused:                     # half of the cuts soon after the disk accepts writes again
+        near = [i for x in refused for i in [i for i in places if i > x][:80]]
+        cuts = sorted([r.choice(near) + 1 for _ in cuts[::2]] + cuts[1::2])
     for c in cuts:
         last = max((i for i in range(c) if trace[i][0] == b"F"), default=-1) + 1
         for k, off, data in trace[done:last]:
@@ -429,7 +433,10 @@ def cut(base, trace, opsfile, log, work, seed, tries):
         later.__dict__.update(t=dict(m.t), f={k: [bytearray(v[0]), *v[1:]] for k, v in m.f.items()}, n=m.n, line=m.line)
         for i in range(low, high):
             inodes = [later.t.get(p) for p in ops[i].split()[1:3]]
-            ps = later.apply(ops[i])
+            try:
+                ps = later.apply(ops[i])
+            except KeyError:        # an operation before it was refused
+                ps = ops[i].split()[1:3]
             touched.update(ps)
             touched.update(p for p, v in m.t.items() if isinstance(v, int) and v in inodes)
         safe = [p for p in m.t if not any(p == q or p.startswith(q + "/") for q in touched)]

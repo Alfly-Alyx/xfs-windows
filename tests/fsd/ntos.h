@@ -19,6 +19,9 @@ struct disk {
 	BOOLEAN		gone;		/* disk unplugged */
 	BOOLEAN		writable, hotplug;
 	ULONG		broken;		/* the next writes that it refuses */
+	ULONG		before;		/* writes accepted before those */
+	BOOLEAN		media;		/* with an error of the medium */
+	BOOLEAN		flaky;		/* it has refused, and accepted again */
 	LONG		refs;
 	ULONG		reads, writes;
 	uint64_t	written, trimmed;

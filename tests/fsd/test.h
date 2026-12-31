@@ -25,6 +25,7 @@ NTSTATUS list(struct open *o, int class, const WCHAR *pattern, UCHAR flags, PVOI
 NTSTATUS fsctl(struct open *o, ULONG code, PVOID buf, ULONG len, ULONG *got);
 NTSTATUS pnp(UCHAR minor);
 void shut_down(void);
+void unpool(PVOID p);
 void check_clean(const char *when);
 
 void write_test(const char *ops);		/* write.c */
