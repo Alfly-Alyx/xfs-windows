@@ -130,16 +130,19 @@ using System; using System.IO; using System.Runtime.InteropServices; using Syste
 public static class Move {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string a, string b, uint f);
   public static int Try(string a, string b) { return MoveFileExW(a, b, 0) ? 0 : Marshal.GetLastWin32Error(); }
-  // two directories go below each other at the same moment: never both; returns "rounds, moved, both, lost"
+  public static string Codes = "";
+  // two directories go below each other at nearly the same moment: never both; returns "rounds, moved, both, lost"
   public static string Cross(string top, int rounds) {
-    int moved = 0, both = 0, lost = 0;
+    int moved = 0, both = 0, lost = 0; var codes = new System.Collections.Generic.SortedDictionary<string, int>(); var late = new Random(5);
     for (int i = 0; i < rounds; i++) {
-      string r = top + @"\c" + i, a = r + @"\a", b = r + @"\b"; int x = -1, y = -1;
+      string r = top + @"\c" + i, a = r + @"\a", b = r + @"\b"; int x = -1, y = -1, wait = i % 4 == 0 ? 0 : late.Next(40000);
       foreach (var d in new[] { a, b }) { Directory.CreateDirectory(d + @"\s"); File.WriteAllText(d + @"\s\f", "x"); }
       using (var go = new Barrier(2)) {
-        var t = new Thread(() => { go.SignalAndWait(); x = Try(a, b + @"\s\a"); }); t.Start(); go.SignalAndWait(); y = Try(b, a + @"\s\b"); t.Join(); }
+        var t = new Thread(() => { go.SignalAndWait(); x = Try(a, b + @"\s\a"); }); t.Start(); go.SignalAndWait(); Thread.SpinWait(wait); y = Try(b, a + @"\s\b"); t.Join(); }
+      string c = x + "/" + y; codes[c] = codes.ContainsKey(c) ? codes[c] + 1 : 1;
       if (x == 0 || y == 0) moved++; if (x == 0 && y == 0) both++;
       if (Directory.GetFiles(r, "f", SearchOption.AllDirectories).Length != 2) lost++; }
+    Codes = ""; foreach (var c in codes) Codes += " " + c.Key + " x" + c.Value;
     return rounds + ", " + (moved > 0 ? "deplaces" : "aucun") + ", " + both + ", " + lost; } }
 '@
 function Moves($top) {
@@ -150,12 +153,45 @@ function Moves($top) {
   "fichiers = $(@('Haut\f', 'Haut\sous\f', 'Haut\sous\bas\f' | ? { Test-Path "$top\$_" }).Count)"
   "permis, bas vers Haut = $([Move]::Try("$top\Haut\sous\bas", "$top\Haut\bas"))"; "permis, Haut vers vide = $([Move]::Try("$top\Haut", "$top\vide\Haut"))"
   "refuse, vide vers vide\Haut\sous = $([Move]::Try("$top\vide", "$top\vide\Haut\sous\vide"))"; "fichiers ensuite = $(@('Haut\f', 'Haut\sous\f', 'Haut\bas\f' | ? { Test-Path "$top\vide\$_" }).Count)"
-  "croises = $([Move]::Cross($top, 400))" }
+  "croises = $([Move]::Cross($top, 400))"; Write-Host "  croises, codes :$([Move]::Codes)" }
 "create vdisk file=$Files\DANS.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
 $ntfs = @(Moves 'V:\essai'); $ntfs | % { "  NTFS, $_" }
 Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' DANS 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
 $xfs = @(Moves 'V:\essai'); for ($i = 0; $i -lt $ntfs.Count; $i++) { $a, $b = $xfs[$i] -split ' = '; Check $a $b ($ntfs[$i] -split ' = ')[1] }
 Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk DANS detach
+
+Title 'vidages et demontages du volume pendant que des fichiers sont crees, renommes et supprimes'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading; using Microsoft.Win32.SafeHandles;
+public static class Busy {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr v);
+  static bool Same(byte[] b, int w, int n) { if (b.Length != 1 + n * 977 % 90000) return false; foreach (var x in b) if (x != (byte)(n * 7 + w)) return false; return true; }
+  static volatile bool stop;
+  // returns "files, refused, wrong"; dismount: the errors of the files are expected then
+  public static string Run(string volume, string top, int seconds, bool dismount, out int turns) {
+    int files = 0, errors = 0, wrong = 0; stop = false; turns = 0; var t = new Thread[4];
+    for (int k = 0; k < t.Length; k++) { int w = k; t[k] = new Thread(() => {
+      string d = top + @"\w" + w; int n = 0;
+      for (; !stop; n++) try {
+          Directory.CreateDirectory(d); var b = new byte[1 + n * 977 % 90000]; for (int i = 0; i < b.Length; i++) b[i] = (byte)(n * 7 + w);
+          File.WriteAllBytes(d + @"\t" + n, b); File.Move(d + @"\t" + n, d + @"\f" + n); Interlocked.Increment(ref files);
+          if (n >= 50) { if (!dismount && !Same(File.ReadAllBytes(d + @"\f" + (n - 50)), w, n - 50)) Interlocked.Increment(ref wrong); File.Delete(d + @"\f" + (n - 50)); }
+        } catch (Exception) { Interlocked.Increment(ref errors); Thread.Sleep(5); }
+      if (!dismount) for (int i = Math.Max(0, n - 50); i < n; i++) if (!Same(File.ReadAllBytes(d + @"\f" + i), w, i)) Interlocked.Increment(ref wrong); }); t[k].Start(); }
+    for (var end = DateTime.Now.AddSeconds(seconds); DateTime.Now < end; ) {
+      int n; bool ok;
+      using (var v = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) ok = dismount ? DeviceIoControl(v, 0x90020, null, 0, null, 0, out n, IntPtr.Zero) : FlushFileBuffers(v);
+      if (ok) turns++; if (dismount) Thread.Sleep(300); }
+    stop = true; foreach (var x in t) x.Join();
+    return files + ", " + errors + ", " + wrong; } }
+'@
+"create vdisk file=$Files\VIDE.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' VIDE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
+$n = 0; Check 'vidages : fichiers, refus, faux' ([Busy]::Run('V:', 'V:\vidages', 45, $false, [ref]$n)) '*, 0, 0'; Check 'vidages, nombre' ($n -gt 20) True; "  $n vidages"
+$n = 0; "  demontages : fichiers, refus : $([Busy]::Run('V:', 'V:\demontages', 20, $true, [ref]$n))"; Check 'demontages, nombre' ($n -gt 10) True; "  $n demontages"
+Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk VIDE detach
 
 Title 'peripheriques gardes en memoire apres le demontage'
 # mounts and dismounts several times; returns the number of devices that stay

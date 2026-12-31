@@ -2,7 +2,7 @@
 param($Files, $VeraCrypt)
 . $PSScriptRoot\volume_tools.ps1
 $linux = @{ MBR = '83'; GPT = '0FC63DAF-8483-4772-8E79-3D69D8477DE4' }
-function Diskpart { $args | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { Write-Host "  diskpart : $o" } }
+function Diskpart { $args | Set-Content dp.txt; $o = diskpart.exe /s dp.txt; if ($LASTEXITCODE) { Write-Host "  diskpart : $o" } }
 function Attach($name) { Disk $name attach | Out-Host; Start-Sleep 5; Now $name }
 function Detach($name) { Disk $name detach | Out-Host; Start-Sleep 3 }
 function Now($name) { "$((Get-Partition -DiskNumber (Number $name) -EA 0 | ? DriveLetter | select -First 1).DriveLetter)" }
