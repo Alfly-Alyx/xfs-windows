@@ -544,6 +544,14 @@ static NTSTATUS mask(int what)
 
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text);
 
+static void number(char *at, ULONG n)
+{
+	int	i;
+
+	for (i = 3; i >= 0; i--, n /= 10)
+		at[i] = (char)('0' + n % 10);
+}
+
 /*
  * "during file operation...": the file is moved in eight steps by a defragmenter that does not
  * look again, and the operation comes after the third one. The volume must not look damaged.
@@ -720,6 +728,30 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		}
 	} else if (!strcmp(op, "move")) {
 		s = move_some(a);
+	} else if (!strcmp(op, "absent")) {		/* opens that fail keep nothing, even before a dismount */
+		static const char	*names[] = { "absent####", "a/absent####", "absent####/b", "f/absent####" };
+		LONG			mine, core;
+		ULONG			i, n;
+		char			name[40];
+
+		for (n = 0; n < 2; n++) {		/* the first time, directories are read */
+			mine = pools;
+			core = pools_core;
+			for (i = 0; i < 2000; i++) {
+				strcpy(name, names[i % 4]);
+				number(strchr(name, '#'), n * 2000 + i);
+				if (NT_SUCCESS(open_as(&o, name, access, i & 4 ? FILE_OPEN : FILE_OVERWRITE, 0)))
+					check(FALSE, "fichier absent");
+			}
+			for (i = 0; i < 500; i++) {	/* present, but refused */
+				if (NT_SUCCESS(open_as(&o, i & 1 ? "a" : "f", access, i & 2 ? FILE_CREATE : FILE_OPEN,
+						       i & 1 ? FILE_NON_DIRECTORY_FILE : FILE_DIRECTORY_FILE)))
+					check(FALSE, "ouverture refusee");
+			}
+		}
+		host_printf("# 2500 ouvertures refusees : %d blocs, libxfs %d de plus\n", pools - mine, pools_core - core);
+		check(pools == mine && pools_core == core, "ouvertures refusees : memoire gardee");
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "memory")) {		/* tests/fsd.sh compares them */
 		run_background();
 		host_printf("# memoire : %d blocs, libxfs %d hors tampons, %d en tout, %d Kio\n", pools, pools_beside_buffers(),
