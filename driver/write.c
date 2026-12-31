@@ -657,7 +657,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	BOOLEAN		cached = !(irp->Flags & IRP_NOCACHE);
 	BOOLEAN		through = (file->Flags & FO_WRITE_THROUGH) ||
 				  (sp->Flags & SL_WRITE_THROUGH);
-	BOOLEAN		quick = (vcb->flags & VCB_QUICK) &&
+	BOOLEAN		quick = (vcb->flags & VCB_HOTPLUG) &&
 				  !(sp->MinorFunction & IRP_MN_MDL);
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
@@ -671,7 +671,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
 		CcMdlWriteComplete(file, &off, irp->MdlAddress);
 		irp->MdlAddress = NULL;
-		if (vcb->flags & VCB_QUICK)
+		if (vcb->flags & VCB_HOTPLUG)
 			fcb->waiting = vcb->waiting = TRUE;
 		return STATUS_SUCCESS;
 	}
@@ -853,12 +853,16 @@ NTSTATUS
 commit(struct vcb *vcb, BOOLEAN to_disk)
 {
 	struct commit_job	job = { vcb, 0 };
-	NTSTATUS		status = core_run(do_commit, &job);
+	NTSTATUS		status;
+
+	STAT_BEGIN(begun);
+	status = core_run(do_commit, &job);
 
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
 	if (NT_SUCCESS(status) && to_disk && !(vcb->flags & (VCB_LOST | VCB_DISMOUNTED)))
 		status = vol_flush(vcb);
+	STAT_END(STAT_COMMIT, begun);
 	return status;
 }
 
@@ -1018,6 +1022,7 @@ background(PVOID arg)
 		delete_unused_vcbs();
 		FsRtlExitFileSystem();
 		trace(NULL, 0);
+		stat_save();
 	}
 }
 

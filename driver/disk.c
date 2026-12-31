@@ -155,19 +155,21 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
  * Requests to the disk of a mounted volume. When the disk leaves, fsd_pnp() refuses new ones
  * and waits for the end of the others: the drivers of the disk are unloaded right after.
  */
-#define FOR_VOLUME(call)						\
+#define FOR_VOLUME(what, call)						\
 	NTSTATUS	status;						\
 									\
+	STAT_BEGIN(begun);						\
 	if (!ExAcquireRundownProtection(&vcb->disk_use))		\
 		return STATUS_NO_SUCH_DEVICE;				\
 	status = call;							\
 	ExReleaseRundownProtection(&vcb->disk_use);			\
+	STAT_END(what, begun);						\
 	return status
 
 NTSTATUS
 vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
-	FOR_VOLUME(vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
+	FOR_VOLUME(STAT_READ, vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
 			vcb->masked && off < MASK_SIZE ? mask_read(vcb, buf, len, off) :
 			disk_read(vcb->target, sector, buf, len, off));
 }
@@ -214,7 +216,7 @@ NTSTATUS
 vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
 	ULONG_PTR *done)
 {
-	FOR_VOLUME(vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
+	FOR_VOLUME(major == IRP_MJ_READ ? STAT_READ : STAT_WRITE, vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
 			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
 			disk_mdl(vcb->target, major, mdl, skip, len, off, done));
 }
@@ -222,13 +224,13 @@ vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG
 NTSTATUS
 vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG out_len)
 {
-	FOR_VOLUME(disk_ioctl(vcb->target, code, in, in_len, out, out_len));
+	FOR_VOLUME(STAT_IOCTL, disk_ioctl(vcb->target, code, in, in_len, out, out_len));
 }
 
 NTSTATUS
 vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 {
-	FOR_VOLUME(vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+	FOR_VOLUME(STAT_WRITE, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
 			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
 			disk_write(vcb->target, buf, len, off));
 }
@@ -236,7 +238,7 @@ vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 NTSTATUS
 vol_flush(struct vcb *vcb)
 {
-	FOR_VOLUME(disk_flush(vcb->target));
+	FOR_VOLUME(STAT_FLUSH, disk_flush(vcb->target));
 }
 
 /* The I/O manager frees irp->MdlAddress at the end of the request. */

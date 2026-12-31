@@ -191,6 +191,10 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 	BOOLEAN		sent = FALSE;
 	NTSTATUS	status;
 
+	STAT_BEGIN(begun);
+#ifdef XFSWIN_STATS
+	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
+#endif
 	FsRtlEnterFileSystem();
 	irp->IoStatus.Information = 0;
 	__try {
@@ -206,6 +210,7 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 				  IO_NO_INCREMENT);
 	}
 	FsRtlExitFileSystem();
+	STAT_END(what, begun);
 	return status;
 }
 

@@ -143,7 +143,7 @@ $(B)/obj/tests/fsd/host.o: tests/fsd/host.c tests/fsd/host.h
 $(filter $(B)/sys/tests/fsd/%.o,$(FSD_TEST)): tests/fsd/ntos.h tests/fsd/host.h tests/fsd/test.h
 $(patsubst %.c,$(B)/sys/%.o,$(DRV_SRC) tests/fsd/ntos.c tests/fsd/test.c tests/fsd/write.c): $(B)/sys/%.o: %.c
 	@mkdir -p $(@D)
-	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) $(if $(TRACE),-DXFSWIN_TRACE) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
+	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) $(if $(TRACE),-DXFSWIN_TRACE) $(if $(STATS),-DXFSWIN_STATS) -D_AMD64_ -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A000000 \
 		-isystem $(MINGW_INC)/ddk -Icore -Iluks -DLUKS_KERNEL -MMD -c -o $@ $<
 $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)

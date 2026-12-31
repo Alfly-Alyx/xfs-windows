@@ -21,10 +21,14 @@ core_run(void (*fn)(void *), void *arg)
 	struct call	c = { fn, arg };
 	NTSTATUS	status;
 
+	STAT_BEGIN(asked);
 	KeEnterCriticalRegion();
 	ExAcquireResourceExclusiveLite(&global.core, TRUE);
+	STAT_END(STAT_CORE_WAIT, asked);
+	STAT_BEGIN(begun);
 	/* libxfs is made for larger stacks than the one of Windows */
 	status = KeExpandKernelStackAndCallout(on_big_stack, &c, MAXIMUM_EXPANSION_SIZE);
+	STAT_END(STAT_CORE, begun);
 	ExReleaseResourceLite(&global.core);
 	KeLeaveCriticalRegion();
 	return status;

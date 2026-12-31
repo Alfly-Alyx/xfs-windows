@@ -30,9 +30,9 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
   filesystem stays consistent. As with NTFS, what a program had not saved yet is lost.
 - The removal policy of the Device Manager is followed. With "Quick removal", the default for
   USB disks, a large write goes to the disk at once and a small one within about a second, as
-  with FAT, and everything is written when the file is closed. With "Better performance", files
-  that stay open can wait in the memory, but XFS still writes everything when a file is closed:
-  this is safer than NTFS and FAT, and slower.
+  with FAT, and everything is written when the file is closed. With "Better performance",
+  XFS writes later, as NTFS and FAT do: this is faster, but the disk must be ejected. Unplugged
+  without that, the filesystem stays consistent, but the last files can be lost.
 - Symbolic links, junctions, hard links and shortcuts work. A junction or a link to
   another drive is stored as a symbolic link, with an extended attribute
   (`user.xfsfsd.reparse`) that keeps its exact form for Windows.

@@ -115,8 +115,7 @@ struct crypt;
 #define VCB_DISMOUNTED	2
 #define VCB_REWRITTEN	4	/* written by a format tool */
 #define VCB_LOST	8	/* disk gone or changed: write nothing any more */
-#define VCB_HOTPLUG	16	/* disk that can be unplugged: write when a file is closed */
-#define VCB_QUICK	32	/* "Quick removal": and without waiting for that */
+#define VCB_HOTPLUG	16	/* disk that can be unplugged: write without waiting */
 
 struct vcb {				/* extension of the volume device */
 	struct fcb	volume;			/* open of the volume itself */
@@ -375,6 +374,21 @@ trace(const char *what, ULONG code)
 }
 #else
 #define trace(what, code)	((void)0)
+#endif
+
+/* stats.c: 0 to 27, the requests of Windows; then: */
+enum { STAT_CORE_WAIT = 28, STAT_CORE, STAT_COMMIT, STAT_READ, STAT_WRITE, STAT_FLUSH, STAT_IOCTL,
+	STAT_PAGING, STAT_COUNT };
+#ifdef XFSWIN_STATS
+ULONGLONG stat_now(void);
+void	stat_add(ULONG what, ULONGLONG since);
+void	stat_save(void);
+#define STAT_BEGIN(name)	ULONGLONG name = stat_now()
+#define STAT_END(what, name)	stat_add(what, name)
+#else
+#define STAT_BEGIN(name)	((void)0)
+#define STAT_END(what, name)	((void)0)
+#define stat_save()		((void)0)
 #endif
 
 /* automount.c */

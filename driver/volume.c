@@ -305,23 +305,20 @@ can_write(struct vcb *vcb, const UCHAR *super)
 }
 
 /*
- * A USB key or an external disk can leave at any time. With "Better performance" in the Device
- * Manager, files that stay open can wait in the cache, as on an internal disk.
+ * A USB key or an external disk can leave at any time, except with "Better performance" in the
+ * Device Manager: Windows then asks to eject it, and NTFS and FAT write as on an internal disk.
  */
-static ULONG
+static BOOLEAN
 can_vanish(struct vcb *vcb)
 {
 	STORAGE_HOTPLUG_INFO	info;
-	ULONG			flags = 0;
 
-	RtlZeroMemory(&info, sizeof(info));
 	if (!NT_SUCCESS(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &info,
 				  sizeof(info))))
-		RtlZeroMemory(&info, sizeof(info));
-	if ((vcb->target->Characteristics & FILE_REMOVABLE_MEDIA) || info.MediaRemovable ||
-	    info.MediaHotplug || info.DeviceHotplug)
-		flags = VCB_HOTPLUG | (info.WriteCacheEnableOverride ? 0 : VCB_QUICK);
-	return flags;
+		return !!(vcb->target->Characteristics & FILE_REMOVABLE_MEDIA);
+	return !info.WriteCacheEnableOverride &&
+	       ((vcb->target->Characteristics & FILE_REMOVABLE_MEDIA) || info.MediaRemovable ||
+		info.MediaHotplug || info.DeviceHotplug);
 }
 
 struct disk_part {
@@ -433,7 +430,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InitializeListHead(&vcb->link);
 	vcb->writable = can_write(vcb, super);
 	vcb->exposed = vcb->writable && !find_areas(vcb);
-	vcb->flags |= can_vanish(vcb);
+	if (can_vanish(vcb))
+		vcb->flags |= VCB_HOTPLUG;
 	vcb->has_trim = !crypt && disk_has_trim(target);
 	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
