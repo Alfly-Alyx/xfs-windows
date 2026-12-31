@@ -198,10 +198,12 @@ With a command instead of the window: `xfsbitlocker.exe X: manage-bde -on X: -pw
 **Known problems.** Seen in a virtual machine with Windows Server 2022, when the power is cut *while
 BitLocker is encrypting*:
 
-- Windows can stop on its logo at the next start (3 times out of 7). After the PC is restarted by force,
+- Windows can stop on its logo at the next start (4 times out of 16). After the PC is restarted by force,
   Windows starts, the disk is recognized and no file was damaged.
-- Once, turning BitLocker on again just after such a cut failed, and the volume could not be opened at the
-  end of the test. The cause is not known yet.
+- Turning BitLocker on again just after such a cut can fail (2 times out of 8 in the last test), and the volume
+  then can't be opened until Windows restarts. After it, the volume was read again and no file was damaged.
+
+The causes are not known yet.
 
 So keep a backup, plug in a laptop, and do not cut the power until the encryption is over. Unplugging the
 disk at that moment did not cause this in our tests.

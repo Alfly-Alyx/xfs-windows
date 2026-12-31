@@ -208,10 +208,13 @@ Avec une commande à la place de la fenêtre : `xfsbitlocker.exe X: manage-bde -
 **Problèmes connus.** Observés dans une machine virtuelle avec Windows Server 2022, quand le courant est
 coupé *pendant que BitLocker chiffre* :
 
-- Windows peut rester bloqué sur son logo au démarrage suivant (3 fois sur 7). Après un redémarrage forcé
+- Windows peut rester bloqué sur son logo au démarrage suivant (4 fois sur 16). Après un redémarrage forcé
   du PC, Windows démarre, le disque est reconnu et aucun fichier n'a été abîmé.
-- Une fois, activer à nouveau BitLocker juste après une telle coupure a échoué, et le volume ne pouvait
-  plus être ouvert à la fin de l'essai. La cause n'est pas encore connue.
+- Activer à nouveau BitLocker juste après une telle coupure peut échouer (2 fois sur 8 au dernier essai), et
+  le volume ne s'ouvre alors plus avant un redémarrage de Windows. Ensuite, il a été relu et aucun fichier
+  n'était abîmé.
+
+Les causes ne sont pas encore connues.
 
 Gardez donc une sauvegarde, branchez un PC portable au secteur, et ne coupez pas le courant avant la fin
 du chiffrement. Débrancher le disque à ce moment n'a pas provoqué ce problème dans nos essais.
