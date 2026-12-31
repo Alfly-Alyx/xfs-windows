@@ -930,8 +930,10 @@ probe_resize(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		vcb->shrink_to = 0;
 		goto out;
 	}
+	vcb->probe_slow = !!(probe_mode & 32);
 	if (NT_SUCCESS(status))
 		status = core_run(do_resize, &job);
+	vcb->probe_slow = FALSE;
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
 	if (NT_SUCCESS(status)) {

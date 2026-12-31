@@ -204,9 +204,16 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG 
 	FOR_VOLUME(disk_ioctl(vcb->target, code, in, in_len, out, out_len));
 }
 
+/* study, 32: a resize waits before each write, so that the disk can leave in the middle */
+extern ULONG probe_mode;
+
 NTSTATUS
 vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 {
+	LARGE_INTEGER	wait = { .QuadPart = -400000 };
+
+	if (vcb->probe_slow)
+		KeDelayExecutionThread(KernelMode, FALSE, &wait);
 	FOR_VOLUME(vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
 			disk_write(vcb->target, buf, len, off));
 }
