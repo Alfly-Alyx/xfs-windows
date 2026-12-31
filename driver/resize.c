@@ -538,9 +538,10 @@ cut(struct vcb *vcb)
 		status = run(do_shrink, &job);
 		if (NT_SUCCESS(status))
 			status = commit(vcb, TRUE);
-		if (NT_SUCCESS(status))
+		if (NT_SUCCESS(status)) {
 			vcb->proven = job.bytes;
 			new_size(vcb, job.bytes);
+		}
 	}
 	ExReleaseResourceLite(&vcb->lock);
 	return status;
