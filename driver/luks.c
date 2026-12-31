@@ -422,6 +422,7 @@ lock_all(void)
 			release_vcb(found);
 		}
 	} while (found);
+	trace("keys erased", 0);
 }
 
 static VOID NTAPI

@@ -90,7 +90,7 @@ while [ $((SECONDS - begin)) -lt 2700 ]; do
 	n=$(grep -c 'HOTE memoire' "$out/serie.log") what=
 	if [ "$n" -gt $seen ]; then
 		seen=$n; what=$(grep 'HOTE memoire' "$out/serie.log" | tail -1 | sed 's/.*memoire //;s/\r//')
-	elif [ $paused != $started ] && grep -aq '^sleep 0' "$out/trace$started.log"; then
+	elif [ $paused != $started ] && grep -aq 'keys erased' "$out/trace$started.log"; then
 		# Windows is going to copy the memory to the disk: what will it find there?
 		paused=$started; what=hibernation; mon stop >/dev/null
 	fi
