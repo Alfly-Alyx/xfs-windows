@@ -246,18 +246,11 @@ if ($Part -eq 'chiffre') {
   function Unlocks { Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2; Check 'mot de passe' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
     Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
     Drop $k; Disk $k attach | Out-Host; Start-Sleep 3; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'rebranche, cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'; "  $(Status), $(Fs V), $(Total V)"; Check 'verification' (Check-Volume V) $sound }
-  # the requests of ntddvol.h about the size: their values in the SDK, and who knows them
-  $h = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' -Recurse -Filter ntddvol.h -EA 0 | select -Last 1; if ($h) { $t = (Get-Content $h.FullName -Raw) -replace '\\\s*\r?\n\s*', ' '; [regex]::Matches($t, '(?m)^#define IOCTL_VOLUME_(\w*SHRINK\w*|UPDATE_PROPERTIES|BASE).*') | % { "  SDK : $($_.Value.Trim() -replace '\s+', ' ')" } }
-  foreach ($f in 'ntfs', 'refs', 'fvevol', 'volmgr', 'volsnap', 'partmgr') { $x = "$env:SystemRoot\System32\drivers\$f.sys"; if (Test-Path $x) { $t = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($x)); "  $f.sys : $((0x564058, 0x56C05C, 0x560054, 0x900F0 | % { $c = [Text.Encoding]::GetEncoding(28591).GetString([BitConverter]::GetBytes([int]$_)); '{0:x} x{1}' -f $_, [regex]::Matches($t, [regex]::Escape($c)).Count }) -join ', ')" } }
-  foreach ($how in 'refus', 'agrandir', 'agrandir deux fois', 'agrandir, tout chiffre', 'reduire', 'reduire puis agrandir') {
-    Title "BitLocker, $how"; $k = "B$($how -replace '[ ,]')"; "  mode : $([Probe]::Mode(0))"; New-Ntfs $k V
+  foreach ($how in 'agrandir', 'agrandir deux fois', 'agrandir, tout chiffre', 'reduire', 'reduire puis agrandir') {
+    Title "BitLocker, $how"; $k = "B$($how -replace '[ ,]')"; New-Ntfs $k V
     Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly:($how -notlike '*tout*') -WarningAction SilentlyContinue | Out-Null
     $script:key = (Add-BitLockerKeyProtector V: -RecoveryPasswordProtector -WarningAction SilentlyContinue).KeyProtector | ? RecoveryPassword | select -First 1 -Expand RecoveryPassword
     Check 'chiffre' (Wait-Full) 'FullyEncrypted On*'; Format-V; Fill-V; "  avant : $(Size $k), $(Total V), zones $(Zones)"; In-Clear AVANT; $zones = Zones; [Probe]::Log() | Out-Null
-    if ($how -eq 'refus') {
-      "  possible : $(Least V) sur $((Part-Of V).Size)"; "  diskpart shrink : $(Ask-Diskpart V 'shrink desired=100 minimum=50')"; Check 'taille' (Size $k) '500 Mio'; Check 'driver seul, reduire' ([Probe]::Shrink($v, 400MB)) 'preparation 50'
-      "  diskpart extend : $(Ask-Diskpart V 'extend size=200')"; Trace; "  ensuite : $(Size $k), $(Total V), $(Status)"; Check 'zones' (Zones) $zones; Check 'protection' (Status) 'FullyEncrypted On*'; In-Clear REFUS; Unlocks; Drop $k; continue }
-    "  mode : $([Probe]::Mode(1))"
     if ($how -like 'reduire*') { "  possible : $(Least V)"; "  diskpart : $(Ask-Diskpart V 'shrink desired=150 minimum=50')" }
     if ($how -like '*deux fois') { "  diskpart : $(Ask-Diskpart V 'extend size=100')" }
     if ($how -like '*agrandir*') { "  diskpart : $(Ask-Diskpart V 'extend size=300')"; $w = 0; while ($w -lt 140 -and (New-Object IO.DriveInfo V).TotalSize -lt (Part-Of V).Size - 80MB) { Start-Sleep 1; $w++ }; Check 'XFS suit la partition' ($w -lt 140) True; "  apres $w s" }

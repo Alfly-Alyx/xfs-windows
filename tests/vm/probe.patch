@@ -19,7 +19,7 @@ index 0b3a262..89d55d6 100644
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
  			disk_write(vcb->target, buf, len, off)));
 diff --git a/driver/main.c b/driver/main.c
-index 6e62848..8c88f4b 100644
+index 6e62848..096132c 100644
 --- a/driver/main.c
 +++ b/driver/main.c
 @@ -238,10 +238,146 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
@@ -31,7 +31,7 @@ index 6e62848..8c88f4b 100644
 +static char		*probe_text;
 +static ULONG		probe_len;
 +static FAST_MUTEX	probe_lock;
-+ULONG			probe_mode;		/* 1: allow BitLocker; 2: tell it about the size; the rest / 256: ms before each write */
++ULONG			probe_mode;		/* / 256: ms before each write */
 +#define PROBE_MAX	(256 << 10)
 +#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
 +#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -198,81 +198,27 @@ index 6e62848..8c88f4b 100644
  	read_settings(registry);
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
-diff --git a/driver/mask.c b/driver/mask.c
-index 0c544fc..4bc2c01 100644
---- a/driver/mask.c
-+++ b/driver/mask.c
-@@ -9,6 +9,7 @@
-  */
- #include "fsd.h"
- #include "xfsfsd_ioctl.h"
-+extern ULONG probe_mode;
- 
- #define SUPER_AT	92			/* 84 bytes of NTFS fields, then our mark */
- #define SUPER_LEN	416			/* the rest of the sector must be zeros */
-@@ -172,7 +173,7 @@ mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG o
- 		if (vcb->mask_owner || (vcb->flags & VCB_LOCKED))
- 			return STATUS_SHARING_VIOLATION;
- 		/* now: BitLocker can have left since the mount */
--		if (has_bitlocker(vcb))
-+		if (!(probe_mode & 1) && has_bitlocker(vcb))
- 			return STATUS_OBJECT_NAME_COLLISION;
- 		status = set_mask(vcb, TRUE);
- 		if (NT_SUCCESS(status))
 diff --git a/driver/resize.c b/driver/resize.c
-index 9aa0145..1774ca2 100644
+index 3da9874..69614f5 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
-@@ -8,6 +8,28 @@
+@@ -8,6 +8,7 @@
   * nobody else, get the name NTFS, and the few numbers of NTFS that they compute with.
   */
  #include "fsd.h"
-+extern ULONG probe_mode;
 +void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
-+
-+/* 2: the requests of ntddvol.h, that nobody documents; does BitLocker answer? */
-+static void
-+probe_size(struct vcb *vcb, ULONGLONG size)
-+{
-+	ULONGLONG	least = 0;
-+	NTSTATUS	status;
-+
-+	if (!(probe_mode & 2))
-+		return;
-+	if (!size) {
-+		status = disk_ioctl(vcb->target, 0x560054, NULL, 0, NULL, 0);
-+		probe_note("UPDATE_PROPERTIES", status, vcb->size);
-+		return;
-+	}
-+	status = disk_ioctl(vcb->target, 0x564058, NULL, 0, &least, sizeof(least));
-+	probe_note("QUERY_MINIMUM_SHRINK_SIZE", status, least);
-+	status = disk_ioctl(vcb->target, 0x56C05C, &size, sizeof(size), NULL, 0);
-+	probe_note("PREPARE_FOR_SHRINK", status, size);
-+}
  
  /* --- Who asks --- */
  
-@@ -317,9 +339,8 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
- 
- 	if (!has_bitlocker(vcb))
- 		return STATUS_SUCCESS;
--#ifndef BITLOCKER_RESIZE
--	return STATUS_NOT_SUPPORTED;
--#endif
-+	if (!(probe_mode & 1))
-+		return STATUS_NOT_SUPPORTED;
- 	/* they can have changed since the mount */
- 	if (!find_areas(vcb) || !vcb->nr_areas)
- 		return STATUS_NOT_SUPPORTED;
-@@ -384,6 +405,7 @@ grow_later(struct vcb *vcb)
- 		return;
- 	late = KeQueryInterruptTime() - vcb->grow_since > PROOF_TIME;
+@@ -382,6 +383,7 @@ grow_later(struct vcb *vcb)
+ 	KeQuerySystemTimePrecise(&now);
+ 	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
 +	probe_note(changed ? "place chiffree" : "place pas encore chiffree", status, to);
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -398,6 +420,7 @@ grow_later(struct vcb *vcb)
+@@ -396,6 +398,7 @@ grow_later(struct vcb *vcb)
  		vcb->grow_to = 0;
  		trace("not larger under BitLocker", status);
  	}
@@ -280,34 +226,11 @@ index 9aa0145..1774ca2 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -442,7 +465,10 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -440,6 +443,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
 +	probe_note(later ? "agrandir plus tard" : "agrandir", status, vcb->grow_to);
  	ExReleaseResourceLite(&vcb->lock);
-+	if (NT_SUCCESS(status))
-+		probe_size(vcb, 0);
  	return status;
  }
- 
-@@ -486,6 +512,7 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
- 	BOOLEAN			more = TRUE;
- 	NTSTATUS		status;
- 
-+	probe_size(vcb, bytes);
- 	do {
- 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
- 		job.busy = FALSE;
-@@ -557,10 +584,8 @@ smallest_size(struct vcb *vcb, ULONGLONG *bytes)
- 	*bytes = max(job.least, (vcb->info.total_blocks / 100) * vcb->info.block_size);
- 	for (i = 0; i < vcb->nr_areas; i++)
- 		*bytes = max(*bytes, vcb->areas[i].off + vcb->areas[i].len);
--#ifndef BITLOCKER_RESIZE
--	if (has_bitlocker(vcb))
-+	if (!(probe_mode & 1) && has_bitlocker(vcb))
- 		*bytes = vcb->size;		/* see bitlocker_allows() */
--#endif
- 	return status;
- }
- 
