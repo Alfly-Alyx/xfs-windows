@@ -95,7 +95,7 @@ $l2 = "$(Attach LVM2)"; $p = Start-Process $exe "${l2}:" -PassThru; Start-Sleep 
 
 Title 'desinstallation, volume deverrouille'
 Check 'deverrouille' (Luks "/stdin ${l}:") '0 *'
-Check 'desinstallation, commandes du README' (Steps $xfs 2) 0; Check 'sans redemarrer : installation refusee' (Steps $xfs 0) '*1072*'; Check 'retire a nouveau' (Steps $xfs 2) '*'
+Check 'desinstallation, commandes du README' (Steps $kit 2) 0; Check 'sans redemarrer : installation refusee' (Steps $kit 0) '*1072*'; Check 'retire a nouveau' (Steps $kit 2) '*'
 Check 'menus retires' @('Drive\shell\XFSUnlock', 'Drive\shell\XFSLock', 'Drive\shell\XFSBitLocker', 'CLSID\{4D1C3A60-7B0E-4E0B-9C55-0E1B7A5F58F1}', 'CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\XFSUnlock' | ? { Test-Path -LiteralPath "HKLM:\Software\Classes\$_" }).Count 0
 Disk LARGON detach
 Title 'fin'
