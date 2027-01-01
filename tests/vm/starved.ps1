@@ -48,7 +48,7 @@ public class Starved {
     foreach (var x in t) x.Join(); return s; }
 }
 '@
-function Faults($chance) { if ($chance) { $o = verifier /volatile /faults $chance; if (!$script:told) { $script:told = $true; $o | ? { $_ -match '\S' } | Out-Host } } else { verifier /volatile /flags 0x0 | Out-Null }; Start-Sleep 1 }
+function Faults($chance) { if (!$script:can) { return }; if ($chance) { $o = verifier /volatile /faults $chance; if (!$script:told) { $script:told = $true; $o | ? { $_ -match '\S' } | Out-Host } } else { verifier /volatile /flags 0x0 | Out-Null }; Start-Sleep 1 }
 # an error of the flush means that something is still not on the disk; "ok" means that nothing is left
 function Flushed($l = 'V') { foreach ($i in 1..200) { try { Write-VolumeCache $l -EA Stop; return "ok" } catch { $e = "$_"; Start-Sleep -Milliseconds 20 } }; $e }
 function Injected { "$((verifier /query | ? { $_ -match 'MODULE|ail|njected|ttempt' -and $_ -notmatch '\[' }) -replace '\s+', ' ' -join ' ; ')" }
@@ -70,6 +70,9 @@ foreach ($seed in 1..4) { Title "sans refus, $(if ($seed -eq 4) { 'NTFS' } else 
   Check 'fichiers faux avant demontage' "$(@($s | % { $_.Check() }) -join ' ; ')" ''; Disk $disk detach
   Check 'remonte' (Seen $disk $l) True; Check 'fichiers faux apres demontage' "$(@($s | % { $_.Check() }) -join ' ; ')" '' }
 Disk NTFS detach
+# Windows Server 2025: "not supported in volatile mode", and the new way (/dif 3 /now) needs a restart for this one
+$can = "$(verifier /volatile /faults 100)" -notmatch 'not supported'; verifier /volatile /flags 0x0 | Out-Null
+if (!$can) { '  ce Windows ne sait refuser la memoire qu''apres un redemarrage : la suite se fait sans refus' }
 foreach ($chance in 100, 600, 2500) { Title "refus : $chance sur 10000"
   Faults $chance; $s = [Starved]::Run('V:', $chance, 4, 1500)
   "  $(($s | measure Done -Sum).Sum) operations, $(($s | measure Refusals -Sum).Sum) refus vus par les programmes ; $(Injected)"

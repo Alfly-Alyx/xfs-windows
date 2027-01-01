@@ -2,7 +2,8 @@
 # other volume loses nothing, and Windows goes on. Driver Verifier puts the memory of the driver in its
 # special pool: a use of memory already freed stops Windows at once (see tests/two_volumes.c).
 param($Files, $VeraCrypt)
-verifier /volatile /flags 0x9 /adddriver xfsfsd.sys | Out-Host
+$o = verifier /volatile /flags 0x9 /adddriver xfsfsd.sys; $o | Out-Host
+if ("$o" -match 'not supported') { verifier /dif 1 4 /now /driver xfsfsd.sys | Out-Host }	# Windows Server 2025
 . $PSScriptRoot\volume_tools.ps1
 $dir = "$env:ProgramFiles\XFS for Windows"
 Add-Type -TypeDefinition @'

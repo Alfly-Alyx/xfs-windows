@@ -670,15 +670,20 @@ shrink_back(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 }
 
 /*
- * Grow, in the cache only. The new part must read as zeros: only the end of the last block
- * can contain something else.
+ * Grow, in the cache only. What lies between the old end and `start`, where new data begins, must
+ * read as zeros: only the end of the last block or page can contain something else.
  */
 static NTSTATUS
-extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
+extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size)
 {
+	static const UCHAR	zeros[PAGE_SIZE];
 	ULONGLONG	old = fcb->header.FileSize.QuadPart;
-	LARGE_INTEGER	from, to;
-	struct extent	*e = NULL;
+	ULONGLONG	end = min(start, ROUND_UP(old, max(fcb->vcb->info.block_size, PAGE_SIZE)));
+	LARGE_INTEGER	at = { .QuadPart = old };
+	struct extent	*e;
+	IO_STATUS_BLOCK	ios = { 0 };
+	BOOLEAN		clean = FALSE, on_disk = FALSE;
+	ULONG		run;
 	NTSTATUS	status;
 
 	if (!fcb->trimmed) {
@@ -687,24 +692,34 @@ extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 			return status;
 		fcb->trimmed = TRUE;
 	}
-	from.QuadPart = old;
-	to.QuadPart = min(size, ROUND_UP(old, max(fcb->vcb->info.block_size, PAGE_SIZE)));
-	if (from.QuadPart < to.QuadPart) {
+	if (old < end) {
 		ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
 		e = find_extent(fcb, old);
-		if (e && e->disk == XC_HOLE)
-			e = NULL;
+		on_disk = e && e->disk >= 0;
+		clean = (e && e->disk != XC_HOLE) || fcb->section.DataSectionObject;
 		ExReleaseResourceLite(&fcb->map_lock);
 	}
 	set_sizes(fcb, size);
 	status = STATUS_SUCCESS;
 	__try {
-		if (e && !file->PrivateCacheMap)
+		if (clean && !file->PrivateCacheMap)
 			start_cache(fcb, file);
 		if (CcIsFileCached(file))
 			CcSetFileSizes(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize);
-		if (e)
-			CcZeroData(file, &from, &to, TRUE);
+		/*
+		 * Not CcZeroData(): it is made for what was never written, and Windows Server 2022
+		 * and 2025 sometimes leave the old content in the page.
+		 */
+		for (; clean && at.QuadPart < (LONGLONG)end; at.QuadPart += run) {
+			run = (ULONG)min(end - at.QuadPart, PAGE_SIZE - (at.QuadPart & (PAGE_SIZE - 1)));
+			CcCopyWrite(file, &at, run, TRUE, (PVOID)zeros);
+		}
+		/* before the journal says that the file is longer: the power can fail in between */
+		if (on_disk) {
+			at.QuadPart = old;
+			CcFlushCache(&fcb->section, &at, (ULONG)(end - old), &ios);
+			status = ios.Status;
+		}
 	} __except (expected(GetExceptionCode())) {
 		status = GetExceptionCode();
 	}
@@ -725,7 +740,7 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	if (size > MAXLONGLONG - (1LL << 32))
 		return STATUS_INVALID_PARAMETER;
 	if (size > old) {
-		status = extend(fcb, file, size);
+		status = extend(fcb, file, size, size);
 		if (!NT_SUCCESS(status))
 			return status;
 		ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
@@ -819,7 +834,7 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 		return status;
 	status = reserve(fcb, off.QuadPart, len);
 	if (NT_SUCCESS(status) && end > old)
-		status = extend(fcb, file, end);
+		status = extend(fcb, file, off.QuadPart, end);
 	if (!NT_SUCCESS(status)) {
 		release_copies(fcb);
 		return status;

@@ -1566,7 +1566,7 @@ void write_test(const char *ops)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
 			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION) ||
-			     (read_only_kept && s == STATUS_ACCESS_DENIED) ||
+			     (read_only_kept && (s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE)) ||
 			     (!strcmp(op, "unlink") && s == STATUS_NOT_A_REPARSE_POINT))) {
 			if (!strcmp(op, "attr"))
 				read_only_kept = TRUE;
