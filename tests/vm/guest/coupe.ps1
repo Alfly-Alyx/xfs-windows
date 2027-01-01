@@ -28,7 +28,7 @@ if (!$step) {
   Note "BitLocker : $((Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools).ExitCode)"
   . C:\t\install.ps1; $r = Steps 'C:\t\XFS for Windows' 0; Verdict ($r -eq 0) "installation, commandes du README : $r"
   Restart-Computer -Force; exit }
-function Find($n) { $script:d = Get-Disk | ? { "$($_.SerialNumber)" -like "*COUPE$n*" }
+function Find($n) { $script:d = Get-Disk | ? { "$($_.SerialNumber)" -match "COUPE$n\b" }
   foreach ($i in 1..20) { $script:l = (Get-Partition -DiskNumber $d.Number -EA 0 | select -First 1).DriveLetter; if ("$l" -match '[A-Z]') { return }; Start-Sleep 1 } }
 function First { $h = [IO.File]::Open("\\.\PhysicalDrive$($d.Number)", 'Open', 'Read', 'ReadWrite'); try { $h.Position = 1MB; $b = New-Object byte[] 512; $null = $h.Read($b, 0, 512)
     switch -Regex ([Text.Encoding]::ASCII.GetString($b, 0, 11)) { '^XFSB' { 'XFSB' } '-FVE-FS-$' { 'BitLocker' } 'NTFS    $' { 'masque' } default { "inconnu $([BitConverter]::ToString($b, 0, 16))" } } } finally { $h.Close() } }
