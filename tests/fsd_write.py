@@ -411,11 +411,14 @@ def too_long(top):
     return out
 
 
+OLD = b"ANCIENNE-DONNEE\n"     # MOTIF=1: all over the disk before mkfs
+
+
 def sha(b):
     return hashlib.sha1(b).hexdigest()
 
 
-def read_tree(top):
+def read_tree(top, old):
     res = {}
     for d, ds, fs in os.walk(top):
         rel = os.path.relpath(d, top)
@@ -430,6 +433,8 @@ def read_tree(top):
             else:
                 with open(p, "rb") as f:
                     b = f.read()
+                if OLD in b:
+                    old.append(f"{rel + x} : ancien contenu du disque a {b.index(OLD)} sur {len(b)}")
                 try:
                     dos = int(os.getxattr(p, "user.DOSATTRIB"), 16)
                 except OSError:
@@ -496,7 +501,7 @@ def check(img, opsfile, logfile):
     if x.returncode:
         bad.append("montage : " + x.stdout)
     else:
-        tree = read_tree(mnt)
+        tree = read_tree(mnt, bad)
         bad += too_long(mnt)
         run("umount", mnt)
         bad += [f"{p} : en trop" for p in tree if p not in m.t and p != "bourrage"]
@@ -620,9 +625,9 @@ def cut(base, trace, opsfile, log, work, seed, tries):
         elif x.returncode:
             wrong = ["montage : " + x.stdout]
         else:
-            tree = read_tree(mnt)
+            tree = read_tree(mnt, wrong)
             run("umount", mnt)
-            wrong = differences(m, tree, safe, False) + repair(img)
+            wrong += differences(m, tree, safe, False) + repair(img)
         kept += len(safe)
         if wrong:
             bad += 1

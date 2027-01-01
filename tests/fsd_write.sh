@@ -10,6 +10,7 @@
 # MORCEAUX=n: instead, n files in very many pieces, cut shorter and deleted while others take their blocks.
 # PLEINS=n: instead, n times to the last free block, directories and files being created there.
 # With PLEINS, also large writes waiting in the cache when the free blocks are all apart.
+# MOTIF=1: the disk is full of a mark before mkfs; no file may ever show it, after a cut either.
 # GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -64,6 +65,7 @@ one()	# seed sector external free-space mkfs options
 	bs=$(grep -o 'size=1024' <<<"$*" | head -1); bs=${bs#size=}
 	[ -z "$left" ] || [ -n "${OPS:-}" ] || left=$((left + 2048 * ${bs:-4096}))
 	truncate -s ${TAILLE:-1G} base.img
+	[ -z "${MOTIF:-}" ] || yes ANCIENNE-DONNEE | head -c ${TAILLE:-1G} >base.img
 	mkfs.xfs -q "$@" base.img && mount -o loop base.img mnt || return 1
 	PLEIN=$left $P prepare ops mnt; code=$?; umount mnt; [ $code = 0 ] || return 1
 	cp --sparse=always base.img v.img
