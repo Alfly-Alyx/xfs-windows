@@ -1,8 +1,100 @@
+diff --git a/core/journal.c b/core/journal.c
+index 55bede0..101ebef 100644
+--- a/core/journal.c
++++ b/core/journal.c
+@@ -4,6 +4,8 @@
+  * xfs_buf_item.c). The principle is in journal.h.
+  */
+ #include "xfs_log_recover.h"
++#include <stdio.h>
++int xc_kill_vol(void *vol);
+ #include "disk.h"
+ #include "journal.h"
+ #include "xfs_ag_resv.h"
+@@ -78,6 +80,8 @@ fail(
+ 	struct journal		*j,
+ 	int			error)
+ {
++	if (error && !j->error)
++		fprintf(stderr, "JOURNAL %d from %lx", error, (long)((char *)__builtin_return_address(0) - (char *)xc_kill_vol));
+ 	if (!j->error)
+ 		j->error = error;
+ }
+diff --git a/core/resize.c b/core/resize.c
+index 69f3ae1..eca65a4 100644
+--- a/core/resize.c
++++ b/core/resize.c
+@@ -172,7 +172,7 @@ do_resize(
+ 		if (error == -ENOSPC) {
+ 			/* what the preparation changed is right: keep it */
+ 			error = xfs_trans_commit(tp);
+-			return error ? xc_op_done(vol, true, error) : -ENOSPC;
++			return error ? (fprintf(stderr, "GROW step 1, %d", error), xc_op_done(vol, true, error)) : -ENOSPC;
+ 		}
+ 		if (error)
+ 			return xc_op_cancel(vol, tp, error);
+@@ -184,7 +184,7 @@ do_resize(
+ 			error = xfs_trans_alloc(mp, &M_RES(mp)->tr_growdata, 0, 0, 0, &tp);
+ 		if (error) {
+ 			xfs_perag_put(pag);
+-			return xc_op_done(vol, true, error);
++			return (fprintf(stderr, "GROW step 2, %d", error), xc_op_done(vol, true, error));
+ 		}
+ 		mp->m_maxagi = maxagi;
+ 	}
+@@ -198,7 +198,7 @@ do_resize(
+ 			error = xfs_ag_extend_space(pag, tp, rest);
+ 		xfs_perag_put(pag);
+ 		if (error)
+-			return xc_op_done(vol, true, error);
++			return (fprintf(stderr, "GROW step 3, %d", error), xc_op_done(vol, true, error));
+ 		if (id.nfree)
+ 			xfs_trans_mod_sb(tp, XFS_TRANS_SB_FDBLOCKS, id.nfree);
+ 	}
+@@ -211,7 +211,7 @@ do_resize(
+ 	if (!error)
+ 		error = xc_write_copies(vol, old);
+ 	if (error)
+-		return xc_op_done(vol, true, error);
++		return (fprintf(stderr, "GROW step 4, %d", error), xc_op_done(vol, true, error));
+ 
+ 	if (sb->sb_imax_pct)
+ 		M_IGEO(mp)->maxicount = XFS_FSB_TO_INO(mp,
+@@ -222,7 +222,7 @@ do_resize(
+ 		error = xfs_ag_resv_init(pag, NULL);
+ 		xfs_perag_put(pag);
+ 		if (error && error != -ENOSPC)
+-			return xc_op_done(vol, true, error);
++			return (fprintf(stderr, "GROW step 5, %d", error), xc_op_done(vol, true, error));
+ 	}
+ 	return 0;
+ }
+diff --git a/core/xfs_core.c b/core/xfs_core.c
+index 56d16dd..f7c9e3f 100644
+--- a/core/xfs_core.c
++++ b/core/xfs_core.c
+@@ -110,6 +110,7 @@ int
+ xc_kill_vol(
+ 	struct xc_vol		*vol)
+ {
++	fprintf(stderr, "KILL by %lx assert %d memory %d journal %d", (long)((char *)__builtin_return_address(0) - (char *)xc_kill_vol), assert_failed, xc_no_memory, vol->journal.error);
+ 	if (assert_failed)
+ 		xc_disk_damaged(vol->xi.data.fd);
+ 	assert_failed = false;
+@@ -123,6 +124,8 @@ xc_checked(
+ 	struct xc_vol		*vol,
+ 	int			error)
+ {
++	if (error < 0 && error != -ENOENT && error != -ENOSPC && error != -EBUSY && error != -EINVAL)
++		fprintf(stderr, "ERROR %d from %lx", error, (long)((char *)__builtin_return_address(0) - (char *)xc_kill_vol));
+ 	if (xc_error(error) == XC_CORRUPT)
+ 		xc_disk_damaged(vol->xi.data.fd);
+ 	return error;
 diff --git a/driver/disk.c b/driver/disk.c
-index 54fdf7a..3d1b5e2 100644
+index 9ee8965..b505299 100644
 --- a/driver/disk.c
 +++ b/driver/disk.c
-@@ -357,9 +357,15 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
+@@ -469,9 +469,15 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
  	FOR_VOLUME(STAT_IOCTL, disk_ioctl(vcb->target, code, in, in_len, out, out_len));
  }
  
@@ -18,8 +110,22 @@ index 54fdf7a..3d1b5e2 100644
  	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
  			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
+diff --git a/driver/krt.c b/driver/krt.c
+index ceadb7f..1336204 100644
+--- a/driver/krt.c
++++ b/driver/krt.c
+@@ -242,6 +242,9 @@ int __mingw_vfprintf(FILE *f, const char *fmt, va_list ap)
+ 	UNREFERENCED_PARAMETER(f);
+ 	_vsnprintf(line, sizeof(line) - 1, fmt, ap);
+ 	line[sizeof(line) - 1] = '\0';
++	for (const char *c = line; *c; c++)
++		__asm__ volatile("outb %0, $0xe9" : : "a"((unsigned char)*c));
++	__asm__ volatile("outb %0, $0xe9" : : "a"((unsigned char)'\n'));
+ 	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
+ 		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
+ 		   "xfsfsd: %s\n", line);
 diff --git a/driver/main.c b/driver/main.c
-index 6e62848..803442e 100644
+index f0e5464..817ca87 100644
 --- a/driver/main.c
 +++ b/driver/main.c
 @@ -238,10 +238,154 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
@@ -197,7 +303,7 @@ index 6e62848..803442e 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -337,6 +485,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -338,6 +486,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -207,7 +313,7 @@ index 6e62848..803442e 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index b1095e8..adc3aa9 100644
+index 0c569a2..27e1d05 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@
@@ -219,7 +325,7 @@ index b1095e8..adc3aa9 100644
  
  /* --- Who asks --- */
  
-@@ -401,6 +403,9 @@ grow_later(struct vcb *vcb)
+@@ -417,6 +419,9 @@ grow_later(struct vcb *vcb)
  	KeQuerySystemTimePrecise(&now);
  	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
@@ -229,7 +335,7 @@ index b1095e8..adc3aa9 100644
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -415,6 +420,7 @@ grow_later(struct vcb *vcb)
+@@ -435,6 +440,7 @@ grow_later(struct vcb *vcb)
  		vcb->grow_to = 0;
  		trace("not larger under BitLocker", status);
  	}
@@ -237,20 +343,40 @@ index b1095e8..adc3aa9 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -450,7 +456,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
- 		vcb->proven = max(min(vcb->size, vcb->coded), vcb->info.size);
- 		trace("encrypted, MiB", (ULONG)(vcb->coded >> 20));
+@@ -472,6 +478,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
--	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb);
-+	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb) && !(probe_mode & 4);
+ 	if (NT_SUCCESS(status) && job.disk > vcb->proven)
+ 		status = has_bitlocker(vcb, &later);
++	if (probe_mode & 4)
++		later = FALSE;
  	if (NT_SUCCESS(status) && vcb->shrinking)
  		core_run(do_end, vcb);
  	if (later) {
-@@ -467,6 +473,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -488,6 +496,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
 +	probe_note(later ? "agrandir plus tard" : "agrandir", status, vcb->grow_to);
  	ExReleaseResourceLite(&vcb->lock);
+ 	return status;
+ }
+diff --git a/driver/write.c b/driver/write.c
+index ae66e29..bdef9db 100644
+--- a/driver/write.c
++++ b/driver/write.c
+@@ -1244,7 +1244,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+ 	NTSTATUS		status;
+ 
+ 	STAT_BEGIN(begun);
+-	trace("commit", (ULONG)(ULONG_PTR)vcb);
+ 	status = core_run(do_commit, &job);
+ 
+ 	if (NT_SUCCESS(status))
+@@ -1254,7 +1253,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+ 	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
+ 	    !InterlockedExchange(&vcb->told_lost, 1))
+ 		tell_lost(vcb, NULL);
+-	trace("commit, end", status);
+ 	STAT_END(STAT_COMMIT, begun);
  	return status;
  }

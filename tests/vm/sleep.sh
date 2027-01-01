@@ -160,6 +160,8 @@ kill $T
 grep -ao 'xfsfsd+0x[0-9a-f]*' "$out/serie.log" | sort -u | while read -r a; do
 	echo "$a : $(llvm-symbolizer --obj=build/xfsfsd-debug.sys --functions=linkage --basenames $((0x140000000 + ${a#*+} - 1)) | grep . | paste -sd' ')"
 done
+k=$((0x$(llvm-nm build/xfsfsd-debug.sys | awk '/ xc_kill_vol$/ { print $1 }')))
+grep -ahoE '(by|from) [0-9a-f]+' "$out"/trace*.log | sort | uniq -c | while read -r n w a; do v=$((0x$a)); [ $v -lt $((1 << 31)) ] || v=$((v - (1 << 32))); echo "$n x $w $a : $(llvm-symbolizer --obj=build/xfsfsd-debug.sys --functions=linkage --basenames $((k + v - 1)) | grep . | paste -sd' ')"; done
 for i in $(seq $started); do echo "==== trace du driver, demarrage $i"; tr -d '\r' <"$out/trace$i.log" | grep -av '^commit\|^LUKS on\|^LUKS volume, no key 0* *$' | sed 's/^LUKS volume, no key 0* *//' | tail -c 14000; echo; done
 echo "==== fin, $((SECONDS - begin)) s"
 [ "$(sha256sum <"$W/luks.raw")" = "$sum" ] && echo "OK     rien n'est ecrit sur le disque LUKS" || { echo "ECHEC  disque LUKS modifie"; fail=1; }
