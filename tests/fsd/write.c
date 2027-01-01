@@ -969,7 +969,7 @@ static NTSTATUS stranger(const char *how)
 {
 	static UCHAR	sector[4096], kept[4096];
 	struct open	o, other, v;
-	ULONG		n = disk.sector, writes, trims = 0, got;
+	ULONG		n = disk.sector, writes, trims = 0, got, i;
 	uint64_t	at = 0;
 	NTSTATUS	s;
 	BOOLEAN		swap = !strncmp(how, "swap-", 5);	/* only the disk knows, at the next request */
@@ -1005,9 +1005,11 @@ static NTSTATUS stranger(const char *how)
 		at = !strcmp(how, "after") ? disk.log_next : !strcmp(how, "before") ? disk.log_last : 0;
 		check(!host_disk_read(kept, n, at), "lu");
 		memcpy(sector, kept, n);
-		if (!strcmp(how, "after"))		/* another system went on with the journal */
+		if (!strcmp(how, "after")) {		/* another system went on with the journal */
 			check(!host_disk_read(sector, n, disk.log_last), "lu");
-		else if (!strcmp(how, "before"))	/* an older copy of the disk */
+			if (at == disk.log_from)	/* from its start: one more turn */
+				for (i = 7; i > 3 && !++sector[i]; i--) ;
+		} else if (!strcmp(how, "before"))	/* an older copy of the disk */
 			memset(sector, 0, n);
 		else if (!same)
 			sector[200]++;
