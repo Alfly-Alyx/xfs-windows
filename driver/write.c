@@ -1359,8 +1359,14 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !(fcb = FCB(sp->FileObject)))
 		return STATUS_SUCCESS;
-	if (fcb->kind == FCB_VOLUME && (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED)))
+	if (fcb->kind == FCB_VOLUME && (vcb->flags & (VCB_LOCKED | VCB_DISMOUNTED))) {
+		/* something was not written before the end: say it once */
+		if ((vcb->flags & VCB_LOST) || vcb->unsaved) {
+			vcb->unsaved = FALSE;
+			return STATUS_VOLUME_DISMOUNTED;
+		}
 		return vol_flush(vcb);		/* after a format */
+	}
 	if (!vcb->writable)
 		return STATUS_SUCCESS;
 	status = check_volume(vcb);

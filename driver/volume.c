@@ -598,6 +598,7 @@ dismount(struct vcb *vcb)
 	KIRQL		irql;
 	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
 	ULONG		i;
+	NTSTATUS	status = STATUS_SUCCESS;
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
@@ -607,12 +608,13 @@ dismount(struct vcb *vcb)
 	 */
 	vcb->closing = TRUE;
 	/* the last moment when Windows can be told that something could not be written */
-	for (i = 0; i < 20 && flush_volume(vcb, FALSE) == STATUS_INSUFFICIENT_RESOURCES; i++)
+	for (i = 0; i < 20 && (status = flush_volume(vcb, FALSE)) == STATUS_INSUFFICIENT_RESOURCES; i++)
 		KeDelayExecutionThread(KernelMode, FALSE, &pause);
 	if (i == 20)
-		flush_volume(vcb, TRUE);
-	if (vcb->dirty)
-		commit(vcb, FALSE);
+		status = flush_volume(vcb, TRUE);
+	if (vcb->dirty && !NT_SUCCESS(commit(vcb, FALSE)))
+		status = STATUS_UNEXPECTED_IO_ERROR;
+	vcb->unsaved = !NT_SUCCESS(status);
 	IoAcquireVpbSpinLock(&irql);
 	vcb->flags |= VCB_DISMOUNTED;
 	if (real->Vpb == vcb->vpb) {
