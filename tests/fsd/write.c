@@ -382,7 +382,7 @@ static NTSTATUS trim_volume(ULONGLONG min)
 /* Move a part of a file to a free place, like a defragmenter. */
 static NTSTATUS move_some(const char *path)
 {
-	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[(1 << 17) + 64]; } map;
 	static union { STARTING_VCN_INPUT_BUFFER in; RETRIEVAL_POINTERS_BUFFER p; UCHAR room[1 << 16]; } a;
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;
@@ -884,7 +884,7 @@ static NTSTATUS hold_through(const char *op, ULONGLONG mib)
  */
 static NTSTATUS during(const char *path, const char *text)
 {
-	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[(1 << 17) + 64]; } map;
 	static char	op[20], a[5000], b[5000];
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;
