@@ -1,6 +1,6 @@
 # BitLocker turned on again and again while a program writes and flushes without end: no activation may
-# fail, and every file must be read again, at once and once the disk was connected again. Before the
-# driver stopped writing to the first sectors at that time, a few activations out of a hundred failed.
+# fail, and every file must be read again, at once and once the disk was connected again. The failures
+# that sleep.sh saw under QEMU (3 of 33) never came here, with or without what holds the first sectors back.
 #   -Rounds: how many
 param($Files, $VeraCrypt, $Rounds = 20)
 . $PSScriptRoot\volume_tools.ps1
@@ -30,7 +30,7 @@ foreach ($i in 1..$Rounds) { $n = 'OCCUPE'; $since = Get-Date
   Start-Sleep 2; $w.Stop(); $s = "$((Get-BitLockerVolume V: -EA 0).VolumeStatus)"; $now = $w.Wrong()
   Disk $n detach; Start-Sleep 1; Disk $n attach; foreach ($k in 1..20) { $v = Get-BitLockerVolume V: -EA 0; if ($v) { break }; Start-Sleep -Milliseconds 500 }; if ("$($v.LockStatus)" -eq 'Locked') { Unlock bitlocker V | Out-Null; Start-Sleep 1 }
   $after = $w.Wrong(); $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since } -EA 0 | ? { $_.Id -in 24668, 50, 55 -or $_.ProviderName -eq 'disk' } | group { "$($_.ProviderName) $($_.Id)" } | % { "$($_.Name) x$($_.Count)" }) -join ', '
-  $bad = !$done -or $p.ExitCode -or $s -notlike '*ncrypt*' -or $w.Error; if ($bad) { $failed++ }; if ($now -notlike '0 faux*' -or $after -notlike '0 faux*') { $wrong++ }
+  $ko = !$done -or $p.ExitCode -or $s -notlike '*ncrypt*' -or $w.Error; if ($ko) { $failed++ }; if ($now -notlike '0 faux*' -or $after -notlike '0 faux*') { $wrong++ }
   "  tour $i : code $($p.ExitCode), $s, $($w.Count) fichiers, $now, rebranche $after ; $($w.Error) ; $e"
   Disk $n detach; Start-Sleep 1; Remove-Item $Files\$n.vhdx -Force }
 Check 'activations echouees' $failed 0; Check 'tours avec un fichier faux' $wrong 0
