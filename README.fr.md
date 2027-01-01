@@ -153,7 +153,8 @@ Limites :
   par exemple certains programmes de sauvegarde, peut les prendre pour de nouveaux fichiers.
 - BitLocker : la taille change pendant que le volume est déverrouillé, et la protection reste active. Pour agrandir, XFS
   attend d'abord que BitLocker ait déclaré chiffrée la place ajoutée, une seconde en général. Si ce n'est pas fait après
-  deux minutes, XFS garde sa taille dans la partition agrandie et rien n'est perdu. Après une coupure de courant,
+  deux minutes, XFS garde sa taille dans la partition agrandie et rien n'est perdu. Pendant cette attente, réduire le
+  volume est refusé (« The requested resource is in use ») : recommencer ensuite. Après une coupure de courant,
   déverrouiller le volume : s'il a encore son ancienne taille, `extend filesystem` dans `diskpart` termine l'opération.
 - PowerShell : `Resize-Partition` répond « Not Supported » et ne change rien. Utiliser la Gestion des disques ou `diskpart`.
 - Les volumes LUKS sont en lecture seule : leur taille ne change pas.

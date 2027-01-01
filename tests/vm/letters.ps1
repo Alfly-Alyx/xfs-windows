@@ -43,37 +43,52 @@ function Follow($name) {
   Forget; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
   Forget; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
 
+# Windows Server 2025 does not always keep the letter given again by hand to such a partition.
+# What the mount manager itself knows of the volume, and what it answers when it is told again about it.
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;
+public static class Manager {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int il, byte[] o, int ol, out int r, IntPtr v);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, uint l);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool DefineDosDeviceW(uint f, string n, string t);
+  public static string Target(string n) { var b = new StringBuilder(500); return QueryDosDeviceW(n, b, 500) == 0 ? "rien" : b.ToString(); }
+  public static bool Remove(string n) { return DefineDosDeviceW(2, n, null); }
+  static int Ask(string path, uint access, uint code, byte[] i, byte[] o) { int r;
+    using (var h = CreateFileW(path, access, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+      if (h.IsInvalid || !DeviceIoControl(h, code, i, i == null ? 0 : i.Length, o, o == null ? 0 : o.Length, out r, IntPtr.Zero)) return -Marshal.GetLastWin32Error(); }
+    return r; }
+  public static string Device(int disk, int part) { var o = new byte[1000]; int r = Ask(@"\\.\GLOBALROOT\Device\Harddisk" + disk + @"\Partition" + part, 0, 0x4D0008, null, o);
+    return r < 0 ? "erreur " + -r : Encoding.Unicode.GetString(o, 2, BitConverter.ToUInt16(o, 0)); }
+  public static string Points(string device) { var n = Encoding.Unicode.GetBytes(device); var i = new byte[24 + n.Length]; var o = new byte[65536];
+    BitConverter.GetBytes(24).CopyTo(i, 16); BitConverter.GetBytes((ushort)n.Length).CopyTo(i, 20); n.CopyTo(i, 24);
+    int r = Ask(@"\\.\MountPointManager", 0, 0x6D0008, i, o); if (r < 0) return "inconnu, erreur " + -r;
+    var s = new StringBuilder(); for (int k = 0; k < BitConverter.ToInt32(o, 4); k++) s.Append(Encoding.Unicode.GetString(o, BitConverter.ToInt32(o, 8 + 24 * k), BitConverter.ToUInt16(o, 12 + 24 * k)) + " "); return s.ToString().Trim(); }
+  public static int Arrived(string device) { var n = Encoding.Unicode.GetBytes(device); var i = new byte[2 + n.Length]; BitConverter.GetBytes((ushort)n.Length).CopyTo(i, 0); n.CopyTo(i, 2);
+    return Ask(@"\\.\MountPointManager", 0x80000000, 0x6D402C, i, null); } }
+'@
+function Part { Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1 }
+function Points { $p = Part; $d = [Manager]::Device((Number $name), $p.PartitionNumber); "$d : $([Manager]::Points($d))" }
+# every other round waits before the disk is removed
+function Given($name, $rounds) { Title "$name : lettre retiree, puis remise a la main"; $lost = 0
+  $l = Attach $name; "  au debut : <$l> $(Points)"; if (!$l) { $l = 'R'; Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; "  donnee a la main : $(Now $name) $(Seen $l) ; $(Points) ; $wrong" }
+  foreach ($i in 1..$rounds) {
+    mountvol "${l}:" /D; if ([Manager]::Target("${l}:") -ne 'rien') { "    lien retire : $([Manager]::Remove("${l}:"))" }
+    Start-Sleep 1; $a = Points; if ($i % 2) { Update-HostStorageCache; Start-Sleep 5 }; Detach $name; $none = Attach $name
+    "  tour $i, sans lettre : $a ; rebranche : <$none> $(Points) ; $(Kept)"
+    Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1
+    "    remise : $(Now $name) $(Seen $l) $(Test-Path "${l}:\garde") ; $(Points) ; $(Kept) ; $wrong"
+    Detach $name; $back = Attach $name; "    rebranche : <$back> $(Points) ; $([Manager]::Target("${l}:"))"
+    if ($back -ne $l) { $lost++; $d = [Manager]::Device((Number $name), (Part).PartitionNumber); "    annonce a la main : $([Manager]::Arrived($d)) ; $(Points) ; $(Now $name)" } }
+  Detach $name; if ($name -like 'NTFS*') { "  NTFS, type Linux : perdue $lost fois sur $rounds" } else { Check "$name, lettre perdue" $lost 0 } }
+
 $dir = "$env:ProgramFiles\XFS for Windows"
-Title 'preparation'; Make PRIS MBR NTFS
+Title 'preparation'; Make PRIS MBR NTFS; Make NTFSMBRLin MBR NTFS 83; Make XFSMBRLin MBR XFS 83; mountvol /E
+Given 'XFSMBRLin' 6; Given 'NTFSMBRLin' 3; Disk XFSMBRLin detach | Out-Null; Remove-Item $Files\XFSMBRLin.vhdx; Forget
 foreach ($style in 'MBR', 'GPT') {
   Title "$style, NTFS"; Make "NTFS$style" $style NTFS; $ntfs = @(Follow "NTFS$style"); $ntfs | % { "  $_" }
   foreach ($type in 'Linux', 'Windows') {
     Title "$style, XFS, partition de type $type"; $name = "XFS$style$($type.Substring(0, 3))"; Make $name $style XFS $(if ($type -eq 'Linux') { $linux[$style] }); $xfs = @(Follow $name)
     for ($i = 0; $i -lt [Math]::Max($ntfs.Count, $xfs.Count); $i++) { $a, $b = "$($xfs[$i])" -split ' = '; Check "$style $type, $a" "$b" (("$($ntfs[$i])" -split ' = ')[1]) } } }
-# Windows Server 2025 did not always keep the letter given again to such a partition: who forgets it?
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices; using System.Text;
-public static class Dos {
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, uint l);
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool DefineDosDeviceW(uint f, string n, string t);
-  public static string Target(string n) { var b = new StringBuilder(500); return QueryDosDeviceW(n, b, 500) == 0 ? "rien" : b.ToString(); }
-  public static bool Remove(string n) { return DefineDosDeviceW(2, n, null); } }
-'@
-function Part { Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1 }
-function Guid_ { (Part).AccessPaths | ? { $_ -like '\\?\*' } | select -First 1 }
-Title 'MBR, partition de type Linux : lettre remise de quatre facons'
-$name = 'XFSMBRLin'; $l = Attach $name; $lost = @{}
-foreach ($i in 0..15) { $how = ('cache ancien', 'cache relu', 'mountvol', 'diskpart')[$i % 4]
-  mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $wrong = ''; $p = Part; $paths = "$($p.AccessPaths)"
-  switch ($how) {
-    'cache ancien' { Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong }
-    'cache relu' { Update-HostStorageCache; Start-Sleep 1; $p = Part; $paths += " puis $($p.AccessPaths)"; Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong }
-    'mountvol' { Update-HostStorageCache; Start-Sleep 1; $g = Guid_; $wrong = "$(mountvol "${l}:" $g)" }
-    'diskpart' { "select disk $(Number $name)", 'select partition 1', "assign letter=$l" | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { $wrong = "$($o | select -Last 3)" } } }
-  Start-Sleep 1; $k = Kept; $now = "$(Now $name) $(Seen $l) $(Test-Path "${l}:\garde")"; $dos = [Dos]::Target("${l}:"); Detach $name; $left = [Dos]::Target("${l}:"); $back = Attach $name
-  "  tour $i, $how : sans lettre <$none> chemins <$paths>, remise $now, $dos, garde <$k>, retire $left, revenu <$back> ; $wrong"
-  if ($back -ne $l) { $lost[$how]++
-    if ([Dos]::Target("${l}:") -ne 'rien') { "    lien retire : $([Dos]::Remove("${l}:"))" }
-    Update-HostStorageCache; Start-Sleep 2; $g = Guid_; "    remise par mountvol, $g : $(mountvol "${l}:" $g) $(Seen $l)" } }
-foreach ($how in 'mountvol', 'diskpart', 'cache relu', 'cache ancien') { Check "lettre perdue, $how" ([int]$lost[$how]) 0 }; Detach $name
+Given 'XFSMBRLin' 4
 ''; "echecs : $script:bad"; exit $script:bad
