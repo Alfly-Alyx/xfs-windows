@@ -249,10 +249,19 @@ void
 xfs_free_perag(
 	struct xfs_mount	*mp)
 {
+	xfs_free_perag_from(mp, 0);
+}
+
+/* XFS for Windows: only the last ones, when the volume shrinks */
+void
+xfs_free_perag_from(
+	struct xfs_mount	*mp,
+	xfs_agnumber_t		first)
+{
 	struct xfs_perag	*pag;
 	xfs_agnumber_t		agno;
 
-	for (agno = 0; agno < mp->m_sb.sb_agcount; agno++) {
+	for (agno = first; agno < mp->m_sb.sb_agcount; agno++) {
 		spin_lock(&mp->m_perag_lock);
 		pag = radix_tree_delete(&mp->m_perag_tree, agno);
 		spin_unlock(&mp->m_perag_lock);

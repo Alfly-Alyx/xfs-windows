@@ -17,7 +17,7 @@ cd "$T" || exit 1
 pass=0 fail=0
 fsd()	# test [4 KiB sectors]
 {
-	env -i LANG=C.UTF-8 PATH="$PATH" ${BITLOCKER:+BITLOCKER="$BITLOCKER"} ${TOGO:+TOGO="$TOGO"} HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all \
+	env -i LANG=C.UTF-8 PATH="$PATH" ${BITLOCKER:+BITLOCKER="$BITLOCKER"} ${TOGO:+TOGO="$TOGO"} HOME="$HOME" XDG_RUNTIME_DIR="$T/xdg" WINEDEBUG=-all ${GARDE_MEMOIRE:+GARDE_MEMOIRE=1} \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-120} "$WINE" fsd_test.exe xfsfsd.sys v.img "$@" >win.raw 2>err
 	code=$?
 	tr -d '\r' <win.raw >win.log
@@ -296,6 +296,26 @@ cp v.img zones.img
 { for i in {1..12}; do echo "write f$i 0 25000000 $i n"; done; echo commit; echo remount; echo "hash f1"; } >ops
 zones; r=$code; n=$(grep -ac "BitLocker, read-only" win.log); mount -o loop v.img mnt; u=$(du -sm mnt | cut -f1); umount mnt
 [ "$n" = 0 ] && ! grep -aq "ecriture dans une zone" win.log && [ "$u" -gt 200 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "BitLocker, zones reservees : $u Mio ecrits, zones intactes" || ko "BitLocker, zones reservees (code $r, $u Mio)"
+# BitLocker encrypts what was added to the partition after the request: XFS writes nothing there before that
+cp zones.img v.img; truncate -s 700M v.img
+{ printf '%s\n' "room 300" remount "write a 0 90000000 1 n" "room 500" "size 500" "grown 500 no" "write b 0 30000000 2 n" commit "grown 500 no" "coded 300" "grown 500"
+	for i in {1..15}; do echo "write f$i 0 19000000 $i n"; done; printf '%s\n' commit remount "hash a" "hash f1" "hash f15" "size 320" "rm a 0" "rm b 0"
+	for i in {5..15}; do echo "rm f$i 0"; done; printf '%s\n' commit "size 320" "room 320" remount "room 700" "size 700" "coded 320" "grown 700" remount "hash f1"; } >ops
+zones; r=$code; mount -o loop v.img mnt; u=$(df -m --output=size mnt | tail -1); umount mnt; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && [ "$u" -gt 550 ] && ok "BitLocker, agrandir une fois la place chiffree :$u Mio" || { ko "BitLocker, agrandir (code $r, $u Mio)"; grep -a "^T " win.log; head -5 repair; }
+# the same after a power cut: BitLocker comes back with a part of the partition not encrypted yet, or all of it
+cp zones.img v.img; truncate -s 700M v.img
+printf '%s\n' "room 300" "room 500" "raw 300" remount "write a 0 90000000 1 n" "size 500" "grown 500 no" commit "grown 500 no" "coded 300" "grown 500" \
+	"write b 0 190000000 2 n" commit remount "hash a" "hash b" "room 700" "coded 500" remount "size 700" "grown 700" remount "hash b" >ops
+zones; r=$code; mount -o loop v.img mnt; u=$(df -m --output=size mnt | tail -1); umount mnt; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && [ "$u" -gt 550 ] && ok "BitLocker, agrandir apres une coupure :$u Mio" || { ko "BitLocker, agrandir apres une coupure (code $r, $u Mio)"; grep -a "^T " win.log; head -5 repair; }
+# the copies of BitLocker are late: what it has encrypted is seen on the disk, and XFS keeps its end
+cp zones.img v.img; truncate -s 700M v.img
+{ echo "room 300"; for i in 1 2 3; do echo "write a$i 0 70000000 $i n"; done; printf '%s\n' commit "room 500" "size 500" "coded 300" "grown 500"; for i in 4 5 6 7; do echo "write a$i 0 60000000 $i n"; done
+	printf '%s\n' commit "lag 300" "room 700" "size 700" "grown 700 no" commit "lag 300" "grown 700" commit remount; for i in {1..7}; do echo "hash a$i"; done; } >ops
+zones; r=$code; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && ok "BitLocker, copies en retard" || { ko "BitLocker, copies en retard (code $r)"; grep -a "^T " win.log; head -5 repair; }
+# files and directories that stay open while the size changes, and while the volume is dismounted
+rm -f v.img; truncate -s 700M v.img; mkfs.xfs -q -d agcount=7 v.img
+printf '%s\n' "held 500" remount "held 320" remount "held 690" remount "held 310" commit "dropped 0" "held 600" "held 210" remount >ops
+fsd ecrire ops trace 512; n=$(grep -a "^# tenus" win.log | awk '{ n += $4 } END { print n }'); xfs_repair -n v.img >repair 2>&1 && [ $code = 0 ] && [ "${n:-0}" -gt 9 ] && ok "fichiers et dossiers gardes ouverts, $n numeros d'inode changes" || { ko "fichiers et dossiers gardes ouverts (code $code, $n)"; head -5 repair; }
 # BitLocker moves its places into files of its own: only Windows can change them, and they count as reserved
 S=System~Volume~Information P=$S/FVE2.{e40ad34d}.1
 { printf '%s\n' "mkdir $S" "create autre" kernel "write $P 0 65536 1 t" "pin $P"

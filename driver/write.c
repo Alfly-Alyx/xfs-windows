@@ -1435,8 +1435,11 @@ finish_closes(void)
 	struct ccb	*ccb;
 	struct vcb	*vcb;
 	BOOLEAN		last;
+	LARGE_INTEGER	begun, now;
 
-	while ((ccb = next_close())) {
+	KeQuerySystemTimePrecise(&begun);
+	now = begun;
+	while ((ULONGLONG)(now.QuadPart - begun.QuadPart) < 10000000 && (ccb = next_close())) {
 		vcb = ccb->fcb->vcb;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		finish_close(ccb);
@@ -1444,7 +1447,11 @@ finish_closes(void)
 		ExReleaseResourceLite(&vcb->lock);
 		if (last)
 			try_delete_vcb(vcb, 0);
+		KeQuerySystemTimePrecise(&now);
 	}
+	/* programs can close without end: the rest right after the other tasks */
+	if (!IsListEmpty(&global.closes))
+		KeSetEvent(&global.wake, IO_NO_INCREMENT, FALSE);
 }
 
 /*
@@ -1521,16 +1528,20 @@ commit_all(void)
 static void
 trim_all(void)
 {
+	static ULONG	turn;
 	PLIST_ENTRY	e;
 	struct vcb	*vcb, *found;
 
+	/* once per volume: programs can free blocks without end, and the rest of the task waits */
+	turn++;
 	do {
 		found = NULL;
 		ExAcquireResourceSharedLite(&global.lock, TRUE);
 		for (e = global.vcbs.Flink; e != &global.vcbs && !found; e = e->Flink) {
 			vcb = CONTAINING_RECORD(e, struct vcb, link);
-			if (!vcb->freed)
+			if (!vcb->freed || vcb->trim_turn == turn)
 				continue;
+			vcb->trim_turn = turn;
 			vcb->freed = FALSE;
 			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 			if (vcb->trim_on_delete && !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED))) {
@@ -1542,6 +1553,35 @@ trim_all(void)
 		ExReleaseResourceLite(&global.lock);
 		if (found) {
 			trim_freed(found);
+			release_vcb(found);
+		}
+	} while (found);
+}
+
+static void
+grow_all(void)
+{
+	static ULONG	turn;
+	PLIST_ENTRY	e;
+	struct vcb	*vcb, *found;
+
+	turn++;
+	do {
+		found = NULL;
+		ExAcquireResourceSharedLite(&global.lock, TRUE);
+		for (e = global.vcbs.Flink; e != &global.vcbs && !found; e = e->Flink) {
+			vcb = CONTAINING_RECORD(e, struct vcb, link);
+			if (!vcb->grow_to || vcb->grow_turn == turn)
+				continue;
+			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+			vcb->grow_turn = turn;
+			vcb->opens++;
+			found = vcb;
+			ExReleaseResourceLite(&vcb->lock);
+		}
+		ExReleaseResourceLite(&global.lock);
+		if (found) {
+			grow_later(found);
 			release_vcb(found);
 		}
 	} while (found);
@@ -1559,6 +1599,7 @@ background(PVOID arg)
 		finish_closes();
 		commit_all();
 		trim_all();
+		grow_all();
 		delete_unused_vcbs();
 		FsRtlExitFileSystem();
 		trace(NULL, 0);

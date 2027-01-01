@@ -169,8 +169,8 @@ xfs_trans_dup(
 }
 
 /* xfsfsd: see m_promised */
-static int64_t
-promised_to_others(
+int64_t
+xfs_trans_promised(
 	struct xfs_mount	*mp)
 {
 	int64_t			promised = mp->m_promised ? *mp->m_promised : 0;
@@ -225,7 +225,7 @@ xfs_trans_reserve(
 		}
 		if (!reserve && tp->t_mountp->m_withhold &&
 		    (int64_t)tp->t_mountp->m_sb.sb_fdblocks <
-		    tp->t_mountp->m_withheld + promised_to_others(tp->t_mountp) +
+		    tp->t_mountp->m_withheld + xfs_trans_promised(tp->t_mountp) +
 		    tp->t_mountp->m_alloc_set_aside + (int64_t)blocks) {
 			tp->t_mountp->m_full = true;
 			return -ENOSPC;

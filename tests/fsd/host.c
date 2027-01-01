@@ -16,14 +16,61 @@ static FILE	*trace, *lines;
  * Each block ends against a forbidden page: any overflow stops the test. Small blocks go
  * through a heap, with a mark at the end (see ntos.c).
  */
+/* GARDE_MEMOIRE=1: each block ends with its page and is never used again: any late access is caught */
+static int	guard = -1;
+
+static LONG CALLBACK late_access(EXCEPTION_POINTERS *x)
+{
+	MEMORY_BASIC_INFORMATION	m;
+	void				*at;
+
+	if (x->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+		return EXCEPTION_CONTINUE_SEARCH;
+	at = (void *)x->ExceptionRecord->ExceptionInformation[1];
+	if (!VirtualQuery(at, &m, sizeof(m)) || m.State != MEM_RESERVE)
+		return EXCEPTION_CONTINUE_SEARCH;
+	printf("ERREUR GRAVE memoire deja liberee, ou apres la fin d'un bloc : %p, par %p\n", at, x->ExceptionRecord->ExceptionAddress);
+	fflush(stdout);
+	ExitProcess(3);
+}
+
 void *host_alloc(size_t size)
 {
-	return HeapAlloc(GetProcessHeap(), 0, size);
+	size_t	all = (size + 15) & ~(size_t)15, pages = (all + 4095) & ~(size_t)4095;
+	static char	*next, *end;
+	char	*base;
+
+	if (guard < 0) {
+		guard = getenv("GARDE_MEMOIRE") != NULL;
+		if (guard)
+			AddVectoredExceptionHandler(1, late_access);
+	}
+	if (!guard)
+		return HeapAlloc(GetProcessHeap(), 0, size);
+	if (next + pages + 4096 > end) {
+		next = VirtualAlloc(NULL, 64ULL << 30, MEM_RESERVE, PAGE_READWRITE);
+		end = next ? next + (64ULL << 30) : NULL;
+	}
+	base = next;
+	if (!base || !VirtualAlloc(base, pages, MEM_COMMIT, PAGE_READWRITE)) {
+		printf("ERREUR GRAVE plus de memoire sous surveillance\n");
+		fflush(stdout);
+		ExitProcess(3);
+	}
+	next += pages + 4096;
+	return base + pages - all;
 }
 
 void host_free(void *p)
 {
-	HeapFree(GetProcessHeap(), 0, p);
+	MEMORY_BASIC_INFORMATION	m;
+
+	if (!guard) {
+		HeapFree(GetProcessHeap(), 0, p);
+		return;
+	}
+	VirtualQuery(p, &m, sizeof(m));		/* up to the forbidden page */
+	VirtualFree(m.BaseAddress, m.RegionSize, MEM_DECOMMIT);
 }
 
 int host_disk_open(const char *path, uint64_t *size)
@@ -64,7 +111,8 @@ int host_disk_write(const void *buf, uint32_t len, uint64_t off)
 	DWORD		n;
 
 	host_trace('W', off, buf, len);
-	return !WriteFile(image, buf, len, &n, &at) || n != len;
+	if (!WriteFile(image, buf, len, &n, &at) || n != len) { printf("# HOTE ecriture refusee, erreur %lu\n", GetLastError()); return 1; }
+	return 0;
 }
 
 void host_disk_writable(const char *path)

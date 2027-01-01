@@ -115,6 +115,11 @@ do_trim_begin(void *arg)
 	if (!vcb->vol || !vcb->writable)
 		return;
 	/* what the journal on the disk still believes in use must not be erased */
+	job->error = 0;
+	if (vcb->shrinking) {		/* these blocks can receive the journal at any time */
+		job->off = job->end;
+		return;
+	}
 	job->error = xc_commit(vcb->vol);
 	if (!job->error)
 		vcb->dirty = FALSE;	/* otherwise, commit() will tell */
@@ -197,25 +202,52 @@ do_take_freed(void *arg)
 		job->nr = xc_freed(vcb->vol, job->list);
 }
 
-/* Tell the disk what was just freed and still is. Without locks; the caller keeps vcb. */
+static void
+do_trim_later(void *arg)
+{
+	struct trim_job	*job = arg;
+	struct vcb	*vcb = job->vcb;
+
+	if (job->i >= job->nr || !vcb->vol)
+		return;
+	job->list[job->i].off = job->off;
+	job->list[job->i].len = job->end - job->off;
+	xc_freed_later(vcb->vol, job->list + job->i, job->nr - job->i);
+	vcb->freed = TRUE;
+}
+
+/*
+ * Tell the disk what was just freed and still is. Without locks; the caller keeps vcb. Each request
+ * can wait for the programs: after a second the rest is for the next time, like flush_waiting().
+ */
 void
 trim_freed(struct vcb *vcb)
 {
 	struct trim_job	*job;
 	NTSTATUS	status = STATUS_SUCCESS;
+	LARGE_INTEGER	begun, now;
 
 	job = fsd_alloc(sizeof(*job));
 	if (!job)
 		return;
 	job->vcb = vcb;
 	core_run(do_take_freed, job);
+	KeQuerySystemTimePrecise(&begun);
+	now = begun;
 	/* on a damaged volume, a block in use can be listed as free */
 	for (; job->i < job->nr && NT_SUCCESS(status) && vcb->trim_on_delete && !vcb->damaged &&
 	       !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED)); job->i++) {
 		job->off = job->list[job->i].off;
 		job->end = job->off + job->list[job->i].len;
-		while (job->off < job->end && NT_SUCCESS(status))
+		while (job->off < job->end && NT_SUCCESS(status) &&
+		       (ULONGLONG)(now.QuadPart - begun.QuadPart) < 10000000) {
 			status = trim_step(job);
+			KeQuerySystemTimePrecise(&now);
+		}
+		if (NT_SUCCESS(status) && job->off < job->end) {
+			core_run(do_trim_later, job);
+			break;
+		}
 	}
 	/* a disk that refuses will always refuse */
 	if (!NT_SUCCESS(job->batch.status) && job->batch.status != STATUS_VERIFY_REQUIRED)
@@ -329,12 +361,27 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
 	ULONG			max = sp->Parameters.FileSystemControl.OutputBufferLength;
 	ULONG			head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), size;
-	ULONGLONG		total = vcb->info.size / vcb->info.block_size, left;
+	ULONGLONG		total = vcb->info.size / vcb->info.block_size, left, b;
 	STARTING_LCN_INPUT_BUFFER in;
 	VOLUME_BITMAP_BUFFER	*out;
 	struct bitmap_job	job = { .vcb = vcb };
+	BOOLEAN			shrink = resizer_of(irp) != RESIZER_NONE;
+	ULONGLONG		least = total;
 	NTSTATUS		status;
 
+	total = max(total, vcb->grow_to / vcb->info.block_size);	/* BitLocker asks: all free */
+	/*
+	 * Windows computes how much a volume can shrink from its last block in use, and only moves the
+	 * files of NTFS. It gets a volume where everything is already at the start, up to the smallest
+	 * size: resize.c does the rest. Not the truth, so nothing is moved or erased for this service.
+	 */
+	if (shrink) {
+		status = smallest_size(vcb, &least);
+		if (!NT_SUCCESS(status))
+			return status;
+		total = vcb->size / vcb->info.block_size;
+		least = ROUND_UP(least, vcb->info.block_size) / vcb->info.block_size;
+	}
 	status = read_input(irp, sp, &in, sizeof(in));
 	if (!NT_SUCCESS(status))
 		return status;
@@ -354,11 +401,20 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	out->BitmapSize.QuadPart = left;
 	RtlFillMemory(out->Buffer, size, 0xff);
 	job.bits = out->Buffer;
-	status = core_run(do_bitmap, &job);
+	status = shrink ? STATUS_SUCCESS : core_run(do_bitmap, &job);
 	if (NT_SUCCESS(status))
 		status = core_status(job.error);
-	if (NT_SUCCESS(status))
+	if (NT_SUCCESS(status)) {
+		for (b = max(least, job.first) - job.first; b < job.count; b++) {
+			if (!(b & 7) && job.count - b >= 8) {
+				job.bits[b / 8] = 0;
+				b += 7;
+			} else {
+				job.bits[b / 8] &= ~(1 << (b & 7));
+			}
+		}
 		status = write_output(irp, out, head + size);
+	}
 	fsd_free(out);
 	return NT_SUCCESS(status) && job.count < left ? STATUS_BUFFER_OVERFLOW : status;
 }
@@ -376,7 +432,7 @@ get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	BOOLEAN				more = FALSE;
 	NTSTATUS			status;
 
-	if (fcb->kind != FCB_FILE)
+	if (fcb->kind != FCB_FILE && fcb->kind != FCB_VOLUME)
 		return STATUS_INVALID_PARAMETER;
 	status = read_input(irp, sp, &in, sizeof(in));
 	if (!NT_SUCCESS(status))
@@ -385,6 +441,14 @@ get_pointers(struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_BUFFER_TOO_SMALL;
 	if (in.StartingVcn.QuadPart < 0 || in.StartingVcn.QuadPart > MAXLONGLONG / bs)
 		return STATUS_INVALID_PARAMETER;
+	if (fcb->kind == FCB_VOLUME) {
+		/* one piece, the volume itself: BitLocker asks before it encrypts what was added */
+		RETRIEVAL_POINTERS_BUFFER	whole = { .ExtentCount = 1 };
+
+		whole.Extents[0].NextVcn.QuadPart = fcb->vcb->size / bs;
+		return in.StartingVcn.QuadPart < whole.Extents[0].NextVcn.QuadPart ?
+				write_output(irp, &whole, sizeof(whole)) : STATUS_END_OF_FILE;
+	}
 	status = load_map(fcb);
 	if (!NT_SUCCESS(status))
 		return status;
@@ -583,6 +647,8 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	/* Windows only gives this access to the volume to administrators */
 	if (!file->ReadAccess && !file->WriteAccess)
 		return STATUS_ACCESS_DENIED;
+	if (code == FSCTL_MOVE_FILE && program_of(irp) != RESIZER_NONE)
+		return STATUS_NOT_SUPPORTED;		/* see get_bitmap() */
 	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;
 	if (code != FSCTL_GET_VOLUME_BITMAP && vcb->damaged)

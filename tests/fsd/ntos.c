@@ -628,6 +628,9 @@ static BOOLEAN bitlocker(uint64_t *place, ULONG *len)
 	return TRUE;
 }
 
+uint64_t bitlocker_coded = 1ULL << 40;		/* what BitLocker says that it has encrypted */
+uint64_t bitlocker_real = 1ULL << 40;		/* what it encrypts */
+
 static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 {
 	uint64_t	place[4] = { 0 };
@@ -641,6 +644,10 @@ static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 	memset(buf, 0xDB, len);
 	if (!bitlocker(place, &size) || len < 512)
 		return;
+	if (off - PARTITION >= (LONGLONG)bitlocker_real) {
+		check(!host_disk_read(buf, len, off - PARTITION), "lecture du disque");
+		return;
+	}
 	if (off == PARTITION && getenv("TOGO")) {
 		memcpy(buf, "\xeb\x58\x90MSWIN4.1", 11);
 		memcpy(buf + 510, "\x55\xaa", 2);
@@ -651,9 +658,11 @@ static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 	} else if (off == PARTITION) {
 		memcpy(buf + 3, "-FVE-FS-", 8);
 		memcpy(buf + 176, place, 24);
-	} else if (off == (LONGLONG)(PARTITION + place[0])) {
+	} else if (off == (LONGLONG)(PARTITION + place[0]) || off == (LONGLONG)(PARTITION + place[1]) ||
+		   off == (LONGLONG)(PARTITION + place[2])) {
 		memcpy(buf, "-FVE-FS-", 8);
 		buf[10] = 2;
+		memcpy(buf + 16, &bitlocker_coded, 8);
 		size /= 512;
 		memcpy(buf + 28, &size, 4);
 		memcpy(buf + 56, &place[3], 8);
@@ -1545,6 +1554,9 @@ VOID NTAPI my_IoRemoveShareAccess(PFILE_OBJECT f, PSHARE_ACCESS x)
 }
 PEPROCESS NTAPI my_IoGetCurrentProcess(VOID) { return NULL; }
 PEPROCESS NTAPI my_IoGetRequestorProcess(PIRP i) { (void)i; return NULL; }
+PACCESS_TOKEN NTAPI my_PsReferencePrimaryToken(PEPROCESS p) { return p; }
+void NTAPI my_PsDereferencePrimaryToken(PACCESS_TOKEN t) { (void)t; }
+NTSTATUS NTAPI my_SeQueryInformationToken(PACCESS_TOKEN t, TOKEN_INFORMATION_CLASS c, PVOID *i) { (void)t; (void)c; (void)i; return STATUS_NOT_SUPPORTED; }
 NTSTATUS NTAPI my_SeLocateProcessImageName(PEPROCESS p, PUNICODE_STRING *n) { (void)p; (void)n; return STATUS_NOT_SUPPORTED; }
 VOID NTAPI my_ProbeForWrite(PVOID p, SIZE_T l, ULONG a) { (void)p; (void)l; (void)a; }
 ULONG __cdecl my_DbgPrintEx(ULONG id, ULONG level, PCSTR fmt, ...)
@@ -1646,7 +1658,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlIsNtstatusExpected), S(FsRtlNotifyInitializeSync), S(FsRtlNotifyUninitializeSync),
 	S(FsRtlNotifyFullChangeDirectory), S(FsRtlNotifyCleanup), S(FsRtlNotifyVolumeEvent),
 	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
-	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName),
+	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName), S(PsReferencePrimaryToken), S(PsDereferencePrimaryToken), S(SeQueryInformationToken),
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(CcMdlWriteAbort), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),

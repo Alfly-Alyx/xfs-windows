@@ -2322,7 +2322,7 @@ xfs_alloc_space_available(
 			  reservation - min_free - args->minleft);
 	/* XFS for Windows: free, but not now */
 	if (libxfs_held_count_hook)
-		available -= (int)libxfs_held_count_hook(args->mp, pag->pag_agno);
+		available -= (int)libxfs_held_count_hook(args);
 	if (available < (int)max(args->total, alloc_len))
 		return false;
 
@@ -3255,7 +3255,8 @@ xfs_alloc_vextent_check_args(
 	args->fsbno = NULLFSBLOCK;
 
 	*minimum_agno = 0;
-	if (args->tp->t_highest_agno != NULLAGNUMBER)
+	/* XFS for Windows: a single thread changes a volume, no order to follow between groups */
+	if (!libxfs_held_count_hook && args->tp->t_highest_agno != NULLAGNUMBER)
 		*minimum_agno = args->tp->t_highest_agno;
 
 	/*
@@ -3492,6 +3493,7 @@ xfs_alloc_vextent_iterate_ags(
 	struct xfs_mount	*mp = args->mp;
 	xfs_agnumber_t		restart_agno = minimum_agno;
 	xfs_agnumber_t		agno;
+	xfs_extlen_t		maxlen = args->maxlen;
 	int			error = 0;
 
 	if (alloc_flags & XFS_ALLOC_FLAG_TRYLOCK)
@@ -3518,6 +3520,12 @@ restart:
 		} else {
 			args->agbno = 0;
 			error = xfs_alloc_ag_vextent_size(args, alloc_flags);
+		}
+		/* XFS for Windows: what is free can be held (libxfs_held_hook); another group, then */
+		if (!error && args->agbno == NULLAGBLOCK && libxfs_held_hook) {
+			args->agbp = NULL;
+			args->maxlen = maxlen;
+			continue;
 		}
 		break;
 	}

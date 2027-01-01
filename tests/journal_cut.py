@@ -12,6 +12,7 @@ than the last finished batch, and xfs_repair must find nothing. --nous: replay
 first with core/, itself cut every other time.
 """
 import hashlib
+import json
 import os
 import random
 import stat
@@ -124,7 +125,7 @@ class Model:
                     d[a[1] + p[len(a[0]):]] = d.pop(p)
         elif op == "xattr" and t[a[0]] == DIR:
             self.x[a[0]] = a[1]
-        elif op != "commit":
+        elif op not in ("commit", "resize"):
             size, parts, mode, attr = self.f[t[a[0]]]
             if op == "write":
                 off, n, seed = map(int, a[1:])
@@ -209,6 +210,10 @@ def run(*cmd):
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
 
+def geometry(img, group):
+    return run("xfs_db", "-r", "-c", f"sb {group}", "-c", "p dblocks agcount logstart", img).stdout
+
+
 def cut(base, trace, opsfile, work, seed, tries, ours):
     r = random.Random(seed)
     trace = read_trace(trace)
@@ -219,7 +224,12 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
     img, mnt = work + "/coupe.img", work + "/mnt"
     os.makedirs(mnt, exist_ok=True)
     places = [i for i, e in enumerate(trace) if e[0] in b"WF"]
-    bad = replays = 0
+    if os.environ.get("CIBLE"):         # only during the operations of this kind
+        lines = {n + 1 for n, x in enumerate(ops) if x.split()[0] == os.environ["CIBLE"]}
+        marks = {e[1]: i for i, e in enumerate(trace) if e[0] in b"CO"}
+        places = [i for i in places if any(marks[n - 1] < i <= marks[n] + 40 for n in lines)]
+        print(len(places), "places")
+    bad = replays = late = 0
     # cumulative: go through the trace only once
     cuts = sorted(r.choice(places) + 1 for _ in range(tries))
     subprocess.check_call(["cp", "--sparse=always", base, work + "/cumul.img"])
@@ -237,7 +247,7 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
             for k, off, data in trace[last:c]:
                 if k != b"W":
                     continue
-                unit = sector
+                unit = int(os.environ.get("DECHIRE", sector))
                 for i in range(0, len(data), unit):
                     if r.random() < keep:
                         os.pwrite(f.fileno(), data[i:i + unit], off + i)
@@ -263,12 +273,9 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
                 what += f", puis {c2}/{len(t2)} du rejeu"
                 x = run(*ours, img)
             if x.returncode:
-                print("ECHEC", what, f"rejeu par core, retour {x.returncode:#x} :", x.stdout[-300:],
-                      open(os.path.dirname(ours[0]) + "/err", errors="replace").read()[-600:])
+                print("ECHEC", what, f"rejeu par core, retour {x.returncode:#x} :", x.stdout[-300:])
                 if again and os.path.exists(work + "/second.img"):
                     os.rename(work + "/second.img", f"{work}/echec{c}.img")
-                    if os.environ.get("GARDE"):
-                        run("cp", "--sparse=always", f"{work}/echec{c}.img", os.environ["GARDE"])
                     print("   le meme disque, de nouveau :", run("cp", "--sparse=always", f"{work}/echec{c}.img", img).returncode,
                           f"retour {run(*ours, img).returncode:#x}")
                 bad += 1
@@ -294,6 +301,11 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
             m.apply(ops[at])
             at += 1
         x = run("xfs_repair", "-n", img)
+        if x.returncode and not ours and "NOUS" in os.environ and geometry(img, 0) != geometry(img, 1):
+            # copies of the superblock not written yet, as with xfs_growfs; core/ does it when it mounts
+            run(*json.loads(os.environ["NOUS"]), img)
+            late += 1
+            x = run("xfs_repair", "-n", img)
         if found is None or x.returncode:
             bad += 1
             os.rename(img, f"{work}/echec{c}.img")
@@ -305,7 +317,8 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
                 print("   " + "\n   ".join([l for l in x.stdout.splitlines() if "Phase" not in l and " - " not in l][:8]))
             if bad > 5:
                 break
-    print(f"{tries} coupures, {bad} echecs" + (f", {replays} rejeux par core" if ours else ""))
+    print(f"{tries} coupures, {bad} echecs" + (f", {replays} rejeux par core" if ours else "") +
+          (f", {late} avec des copies en retard" if late else ""))
     return bad
 
 

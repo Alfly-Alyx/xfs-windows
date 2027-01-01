@@ -172,11 +172,20 @@ struct vcb {				/* extension of the volume device */
 	PUCHAR		super;			/* first sector, and room to compare it with the disk */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
+	ULONGLONG	coded;			/* it says that it has encrypted up to there */
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
 	BOOLEAN		masked;			/* the first sector has a mask; see mask.c */
 	PFILE_OBJECT	mask_owner;
 	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
 	struct dirindex	*indexes;		/* under the core lock */
+	BOOLEAN		shrinking;		/* resize.c: no TRIM; under the core lock */
+	ULONGLONG	resizer_seen;		/* time of the last request of a program of resizer_of() */
+	ULONGLONG	shrink_to;		/* ready for this size, in bytes; vcb->lock */
+	ULONGLONG	proven;			/* BitLocker, if any, encrypts up to there; see grow_later() */
+	ULONGLONG	grow_to;		/* waiting for that, */
+	LARGE_INTEGER	grow_since;
+	ULONG		grow_turn;
+	ULONG		trim_turn;
 };
 
 struct global {
@@ -228,6 +237,7 @@ NTSTATUS core_status(int error);
 /* bitlocker.c */
 BOOLEAN	find_areas(struct vcb *vcb);
 BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
+NTSTATUS read_under_bitlocker(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS	has_bitlocker(struct vcb *vcb, BOOLEAN *yes);
 NTSTATUS	seen(NTSTATUS status, BOOLEAN *no_memory);
 
@@ -411,6 +421,17 @@ NTSTATUS load_map(struct fcb *fcb);		/* create.c */
 BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
 void	trim_freed(struct vcb *vcb);		/* without locks */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
+
+/* resize.c */
+#ifndef IOCTL_VOLUME_PREPARE_FOR_SHRINK
+#define IOCTL_VOLUME_PREPARE_FOR_SHRINK	0x56C05C	/* ntddvol.h: the new size, in bytes */
+#endif
+enum resizer { RESIZER_NONE, RESIZER_DISKS, RESIZER_DEFRAG, RESIZER_VERACRYPT };
+enum resizer program_of(PIRP irp);	/* a program that resizes volumes, */
+enum resizer resizer_of(PIRP irp);	/* and that is doing it now: it only knows NTFS */
+void	grow_later(struct vcb *vcb);		/* without locks */
+NTSTATUS smallest_size(struct vcb *vcb, ULONGLONG *bytes);
+NTSTATUS resize_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
 /*
  * Only in the builds of tests/vm (make TRACE=1): what the driver does, on the debug port of
