@@ -607,6 +607,10 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		goto out;
 	}
 	if (rename && fcb->kind == FCB_DIR) {
+		if (job->r.to == fcb->st.ino) {		/* right below itself: NTFS has its own answer */
+			status = STATUS_INVALID_PARAMETER;
+			goto out;
+		}
 		if (open_below(vcb, &name->path)) {
 			status = STATUS_ACCESS_DENIED;
 			goto out;

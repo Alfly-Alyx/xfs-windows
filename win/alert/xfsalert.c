@@ -2,7 +2,8 @@
 /*
  * xfsalert: when a user logs on, the driver tells Windows again about the damaged XFS volumes that
  * are already there, and Windows offers to repair them. Started by a scheduled task, as SYSTEM.
- * Windows only listens once Explorer runs, for some seconds. /NOW: without waiting.
+ * Windows only listens once Explorer runs, for some seconds. /NOW: without waiting, and the exit code
+ * tells what was found: XFS volumes, plus 256 for each one that the driver told Windows about.
  */
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -49,7 +50,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 	LONGLONG	t;
 	HANDLE		h;
 	DWORD		n;
-	int		i;
+	int		i, found = 0;
 
 	(void)self; (void)before; (void)show;
 	SetErrorMode(SEM_FAILCRITICALERRORS);
@@ -65,13 +66,15 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 		if ((n != DRIVE_FIXED && n != DRIVE_REMOVABLE) ||
 		    !GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 32) || lstrcmpW(fs, L"XFS"))
 			continue;
+		found++;
 		dev[4] = root[0];
 		h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 		if (h == INVALID_HANDLE_VALUE)
 			continue;
 		/* the driver refuses if the volume is healthy */
-		DeviceIoControl(h, FSCTL_XFSWIN_ALERT, NULL, 0, NULL, 0, &n, NULL);
+		if (DeviceIoControl(h, FSCTL_XFSWIN_ALERT, NULL, 0, NULL, 0, &n, NULL))
+			found += 256;
 		CloseHandle(h);
 	}
-	return 0;
+	return lstrcmpiW(line, L"/NOW") ? 0 : found;
 }
