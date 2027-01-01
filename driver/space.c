@@ -329,7 +329,7 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
 	ULONG			max = sp->Parameters.FileSystemControl.OutputBufferLength;
 	ULONG			head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), size;
-	ULONGLONG		total = vcb->info.total_blocks, left;
+	ULONGLONG		total = vcb->info.size / vcb->info.block_size, left;
 	STARTING_LCN_INPUT_BUFFER in;
 	VOLUME_BITMAP_BUFFER	*out;
 	struct bitmap_job	job = { .vcb = vcb };
@@ -544,7 +544,7 @@ move_file(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_INVALID_PARAMETER;
 	if (in->StartingVcn.QuadPart < 0 || in->StartingLcn.QuadPart < 0 || !in->ClusterCount ||
 	    (ULONGLONG)in->StartingVcn.QuadPart > MAXLONGLONG / bs - in->ClusterCount ||
-	    (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.total_blocks)
+	    (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.size / bs)
 		return STATUS_INVALID_PARAMETER;
 	status = ObReferenceObjectByHandle(in->FileHandle, 0, *__imp_IoFileObjectType,
 					   irp->RequestorMode, (PVOID *)&file, NULL);

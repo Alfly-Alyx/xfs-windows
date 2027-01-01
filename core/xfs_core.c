@@ -638,6 +638,7 @@ xc_get_info(
 	info->block_size = sb->sb_blocksize;
 	info->sector_size = sb->sb_sectsize;
 	info->total_blocks = sb->sb_dblocks - sb->sb_logblocks;
+	info->size = (uint64_t)sb->sb_dblocks << sb->sb_blocklog;
 	info->free_blocks = sb->sb_fdblocks < info->total_blocks ?
 			sb->sb_fdblocks : info->total_blocks;
 	info->free_blocks -= hidden < (int64_t)info->free_blocks ?

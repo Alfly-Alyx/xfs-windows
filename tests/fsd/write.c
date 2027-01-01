@@ -418,10 +418,20 @@ static NTSTATUS trim_volume(ULONGLONG min)
 	return s;
 }
 
+/* BitLocker takes what is not in the map for free blocks: one bit for each block of the disk. */
+static BOOLEAN whole_map(const VOLUME_BITMAP_BUFFER *b)
+{
+	ULONG	bs = 512;
+
+	while (bs < 65536 && disk.size / bs != (ULONGLONG)b->BitmapSize.QuadPart)
+		bs *= 2;
+	return disk.size / bs == (ULONGLONG)b->BitmapSize.QuadPart;
+}
+
 /* Move a part of a file to a free place, like a defragmenter. */
 static NTSTATUS move_some(const char *path)
 {
-	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 19]; } map;
 	static union { STARTING_VCN_INPUT_BUFFER in; RETRIEVAL_POINTERS_BUFFER p; UCHAR room[1 << 16]; } a;
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;
@@ -440,6 +450,7 @@ static NTSTATUS move_some(const char *path)
 	if (NT_SUCCESS(s))
 		s = fsctl(&vol, FSCTL_GET_VOLUME_BITMAP, &map, sizeof(map), NULL);
 	check(NT_SUCCESS(s), "carte du volume");
+	check(!NT_SUCCESS(s) || whole_map(&map.b), "carte du volume entiere");
 	n = rnd(4) ? 1 << 30 : 1 + rnd(40);
 	for (i = 0; NT_SUCCESS(s) && i < map.b.BitmapSize.QuadPart && best < 1000; i++) {
 		free = map.b.Buffer[i / 8] >> (i & 7) & 1 ? 0 : free + 1;
@@ -654,7 +665,7 @@ static void number(char *at, ULONG n)
  */
 static NTSTATUS during(const char *path, const char *text)
 {
-	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 17]; } map;
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 19]; } map;
 	static char	op[20], a[5000], b[5000];
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;

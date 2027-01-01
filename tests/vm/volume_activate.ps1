@@ -56,12 +56,15 @@ foreach ($used in 'oui', 'non') {
 }
 
 # almost full, then without any free block: BitLocker needs some room for its own files
-foreach ($left in 12, 0) {
-  Title "volume rempli, $left Mio libres"; Make "PLEIN$left"; $g = New-Object Random 9; $b = New-Object byte[] 1MB; $i = 0
+# the end of the volume too: blocks that the driver forgot in its map would be taken for free ones
+foreach ($case in '12 oui', '12 non', '0 non') { $left, $used = $case -split ' '; $left = [int]$left
+  Title "volume rempli, $left Mio libres, espace utilise seulement : $used"; Make "PLEIN$left$used"; $g = New-Object Random 9; $b = New-Object byte[] 1MB; $i = 0
   while ((New-Object IO.DriveInfo V).AvailableFreeSpace -gt $left * 1MB) { $g.NextBytes($b); $i++; $f = "V:\plein$i"; try { [IO.File]::WriteAllBytes($f, $b) } catch { Remove-Item $f -EA 0; break }; $sums[$f] = Sha $f }
   if (!$left) { $b = New-Object byte[] 4096; try { foreach ($k in 1..5000) { $g.NextBytes($b); $f = "V:\petit$k"; [IO.File]::WriteAllBytes($f, $b); $sums[$f] = Sha $f } } catch { $sums.Remove($f); Remove-Item $f -EA 0 } }
   "  libre : $((New-Object IO.DriveInfo V).AvailableFreeSpace) octets, $($sums.Count) fichiers"; Write-VolumeCache V
-  $p = Start-Exe (Command non 0); $h = $p.Handle; $u = $p.WaitForExit(180000); "  code $($p.ExitCode) ; $(Get-Content sortie.txt) ; $(Finish)"
+  $end = [int64]((Get-Partition -DriveLetter V).Size / 4096); $at = @($sums.Keys | ? { $_ -like 'V:\plein*' } | % { fsutil file queryextents $_ } | % { if ($_ -match 'Clusters: 0x([0-9a-f]+)\s+LCN: 0x([0-9a-f]+)') { [Convert]::ToInt64($Matches[1], 16) + [Convert]::ToInt64($Matches[2], 16) } })
+  Check 'fichiers dans les derniers 64 Mio' (@($at | ? { $_ -gt $end - 16384 }).Count -gt 20) True; "  derniers blocs : $(@($at | sort | select -Last 3) -join ' '), volume $end"
+  $p = Start-Exe (Command $used 0); $h = $p.Handle; $u = $p.WaitForExit(180000); "  code $($p.ExitCode) ; $(Get-Content sortie.txt) ; $(Finish)"
   if ($left) { Check 'chiffre' "$(Status)" 'FullyEncrypted*' } else { "  BitLocker, sans place libre : $(Status), premier secteur $(First)" }
   Check 'fichiers abimes' (Spoiled) $none; Check 'toujours en XFS' (Fs) XFS
   if ((First) -eq 'BitLocker') { "  zones : $([Raw]::Places("\\.\PhysicalDrive$(Number $name)", $MiB))"; Get-ChildItem 'V:\System Volume Information' -Force -Filter 'FVE2.*' -EA 0 | % { "  $($_.Name) $($_.Length) : $((fsutil file queryextents $_.FullName) -join ' ')" } }

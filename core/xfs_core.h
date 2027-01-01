@@ -43,7 +43,8 @@ struct xc_info {
 	char		label[13];
 	uint32_t	block_size;
 	uint32_t	sector_size;
-	uint64_t	total_blocks;
+	uint64_t	total_blocks;	/* without the journal */
+	uint64_t	size;		/* bytes, with it */
 	uint64_t	free_blocks;
 	uint64_t	root_ino;
 };
