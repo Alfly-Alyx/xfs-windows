@@ -1360,8 +1360,29 @@ BOOLEAN NTAPI my_CcCopyRead(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOLE
 	ios->Information = len;
 	return TRUE;
 }
-VOID NTAPI my_CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i) { (void)f; (void)o; (void)l; (void)m; (void)i; fatal("CcPrepareMdlWrite non simule"); }
-VOID NTAPI my_CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m) { (void)f; (void)o; (void)m; fatal("CcMdlWriteComplete non simule"); }
+/* A write in two steps: the pages are only changed in the cache at the end, if it still has the file. */
+VOID NTAPI my_CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i)
+{
+	check(f->PrivateCacheMap && o->QuadPart + l <= cache_of(f->SectionObjectPointer)->size, "CcPrepareMdlWrite");
+	*m = my_IoAllocateMdl(host_alloc(l), l, FALSE, FALSE, NULL);
+	(*m)->MdlFlags |= MDL_PAGES_LOCKED;
+	i->Status = STATUS_SUCCESS;
+	i->Information = l;
+}
+VOID NTAPI my_CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m)
+{
+	struct cache	*c = cache_of(f->SectionObjectPointer);
+	IO_STATUS_BLOCK	ios;
+
+	check(!held, "CcMdlWriteComplete avec un verrou");
+	/* once the volume is dismounted, these pages belong to no file any more */
+	if (f->PrivateCacheMap && c && o->QuadPart + m->ByteCount <= c->size && (f->Vpb->Flags & VPB_MOUNTED))
+		change(f, o->QuadPart, m->ByteCount, mdl_va(m));
+	if (f->Flags & FO_WRITE_THROUGH)
+		my_CcFlushCache(f->SectionObjectPointer, o, m->ByteCount, &ios);
+	host_free(mdl_va(m));
+	my_IoFreeMdl(m);
+}
 VOID NTAPI my_CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i) { (void)f; (void)o; (void)l; (void)m; (void)i; fatal("CcMdlRead non simule"); }
 VOID NTAPI my_CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { (void)f; (void)m; fatal("CcMdlReadComplete non simule"); }
 VOID NTAPI unused(VOID) { fatal("fonction FastIo appelee"); }

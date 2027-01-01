@@ -889,7 +889,7 @@ write_in_place(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, 
 		goto out;
 	}
 	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
-	if (fcb->mapped && !(vcb->flags & (VCB_LOST | VCB_LOCKED)) &&
+	if (fcb->mapped && !vcb->closing && !(vcb->flags & (VCB_LOST | VCB_LOCKED)) &&
 	    in_place(fcb, off.QuadPart, end)) {
 		touch(fcb, CCB(file));
 		if (!through && !IoIsOperationSynchronous(irp) &&
@@ -984,6 +984,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
+	PMDL		mdl;
 	ULONG		i;
 
 	if (irp->Flags & IRP_PAGING_IO) {
@@ -993,13 +994,23 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 		return status;
 	}
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
-		CcMdlWriteComplete(file, &off, irp->MdlAddress);
+		/* first: it frees the MDL, then can raise the error of a write to the disk */
+		mdl = irp->MdlAddress;
 		irp->MdlAddress = NULL;
-		if (fcb->st.shared) {		/* see reserve_copies() */
+		CcMdlWriteComplete(file, &off, mdl);
+		/* dismounted since the first step: its last flush may not have seen this data */
+		ExAcquireResourceSharedLite(&fcb->resource, TRUE);
+		status = vcb->closing ? STATUS_VOLUME_DISMOUNTED : STATUS_SUCCESS;
+		ExReleaseResourceLite(&fcb->resource);
+		if (!NT_SUCCESS(status))
+			return status;
+		if (fcb->st.shared || through) {	/* see reserve_copies() */
 			CcFlushCache(&fcb->section, &off, len, &ios);
 			if (!NT_SUCCESS(ios.Status))
 				return ios.Status;
 		}
+		if (through)
+			return commit(vcb, TRUE);
 		if (vcb->flags & VCB_HOTPLUG)
 			fcb->waiting = vcb->waiting = TRUE;
 		return STATUS_SUCCESS;
@@ -1225,7 +1236,8 @@ do_commit(void *arg)
 {
 	struct commit_job	*job = arg;
 
-	job->error = 0;
+	/* the disk has just left: what the caller wants to keep may have been forgotten with it */
+	job->error = !job->vcb->vol && (job->vcb->flags & VCB_LOST) ? -EIO : 0;
 	if (!job->vcb->vol || !job->vcb->writable)
 		return;
 	job->dirty = job->vcb->dirty;
