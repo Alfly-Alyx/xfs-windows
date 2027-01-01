@@ -793,6 +793,13 @@ static NTSTATUS stranger(const char *how)
 		check(NT_SUCCESS(mount()), "nouveau montage");
 		writes = disk.writes;
 		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, nouveau montage");
+		/* the old file is still open: the new mount works all the same */
+		check(open_as(&other, "nouveau", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0) == STATUS_SUCCESS, "fichier cree, nouveau montage");
+		check(NT_SUCCESS(write_at(&other, data, 65536, 0, TRUE)), "ecriture, nouveau montage");
+		close(&other);
+		check(NT_SUCCESS(delete_file("nouveau", 'd')), "effacement, nouveau montage");
+		writes = disk.writes;
+		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, encore");
 		/* only the handle that dismounted the volume may still write to it */
 		check(!host_disk_read(kept, n, 0), "lu");
 		check(NT_SUCCESS(write_at(&v, kept, n, 0, TRUE)) == dismounted, "ancien volume");
