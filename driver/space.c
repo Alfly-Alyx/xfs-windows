@@ -9,6 +9,7 @@
 #define MOVE_CHUNK	(4U << 20)	/* moved under the locks, in one go */
 #define COPY_CHUNK	(1U << 20)
 #define TRIM_RANGES	64
+#define HOLD_SPARE	512		/* blocks always left to new names, besides the promises */
 #define TRIM_MAX	(4ULL << 30)	/* per request to the disk */
 
 /* --- TRIM --- */
@@ -71,6 +72,31 @@ struct trim_job {
 	struct xc_range		list[XC_MAX_FREED];
 };
 
+/*
+ * On a volume that is nearly full, these blocks may already be promised to writes that are still in
+ * the cache: hold at most half of what nobody waits for. What is held counts as promised, so that
+ * nothing more is accepted than what fits without it.
+ */
+static uint64_t
+hold(struct vcb *vcb, uint64_t off, uint64_t len)
+{
+	ULONG		bs = vcb->info.block_size;
+	LONG64		want = len / bs, got, room;
+	uint64_t	held = 0;
+
+	room = (LONG64)vcb->info.free_blocks - vcb->reserved - spare_blocks(vcb) - HOLD_SPARE;
+	want = min(want, room / 2);
+	if (want <= 0)
+		return 0;
+	/* first counted, then checked: reserve() does not wait for the lock of the core */
+	if (room_for(vcb, InterlockedAdd64(&vcb->reserved, want)))
+		held = xc_hold(vcb->vol, off, want * bs);
+	got = held / bs;
+	InterlockedAdd64(&vcb->reserved, got - want);
+	InterlockedAdd64(&vcb->held, got);
+	return held;
+}
+
 /* In core_run: the next request, or an empty one at the end. */
 static void
 do_trim_begin(void *arg)
@@ -98,7 +124,7 @@ do_trim_begin(void *arg)
 		}
 		len = min(len, min(job->end - job->off, TRIM_MAX));
 		if (len >= job->min) {
-			held = xc_hold(vcb->vol, job->off, len);
+			held = hold(vcb, job->off, len);
 			if (held) {
 				b->in.ranges[b->nr].StartingOffset = job->off;
 				b->in.ranges[b->nr++].LengthInBytes = held;
@@ -124,6 +150,8 @@ do_trim_end(void *arg)
 	struct vcb	*vcb = arg;
 
 	xc_release(vcb->vol);
+	InterlockedAdd64(&vcb->reserved, -vcb->held);
+	InterlockedExchange64(&vcb->held, 0);
 	vcb->trimming = FALSE;
 	KeSetEvent(&vcb->trim_idle, IO_NO_INCREMENT, FALSE);
 }

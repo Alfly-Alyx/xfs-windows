@@ -34,7 +34,7 @@ function Follow($name) {
   $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $(Kept)"
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"
   Detach $name; mountvol /N; "mountvol /N, disque connu = $(Relation (Attach $name) $m)"; Detach $name
-  mountvol /R; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
+  mountvol /R; Write-Host "  oubliee : $(Kept)"; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
   mountvol /R; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
 
 $dir = "$env:ProgramFiles\XFS for Windows"

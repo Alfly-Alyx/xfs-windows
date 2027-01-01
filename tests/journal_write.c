@@ -106,7 +106,7 @@ static int write_range(struct xc_inode *ip, uint64_t off, uint64_t len, unsigned
 {
 	uint64_t	end = off + len, whole, n, i;
 	int64_t		disk;
-	int		error = xc_allocate(ip, off, len);
+	int		error = xc_allocate(ip, off, len, 0);
 
 	whole = (end + info.block_size - 1) & ~(uint64_t)(info.block_size - 1);
 	while (!error && off < whole) {

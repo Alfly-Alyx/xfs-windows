@@ -6,6 +6,8 @@
 # after each cut, the driver mounts the disk before Linux, and can be cut off as well.
 # REFUS=1: from time to time the disk refuses writes, then accepts them again.
 # MORCEAUX=n: instead, n files in very many pieces, cut shorter and deleted while others take their blocks.
+# PLEINS=n: instead, n times to the last free block, directories and files being created there.
+# With PLEINS, also large writes waiting in the cache when the free blocks are all apart.
 # GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,8 +29,10 @@ one()	# seed sector external free-space mkfs options
 {
 	local g=$1 sector=$2 ext=$3 left=$4 code bs; shift 4
 	mkdir -p "$T/$g/mnt" "$T/$g/cut"; cd "$T/$g" || return 1
-	if [ -n "${MORCEAUX:-}" ]; then
-		bs=$(grep -o 'size=1024' <<<"$*"); bs=${bs#size=}; $P pieces "$g" "$MORCEAUX" "$sector" "${bs:-4096}" >ops
+	if [ -n "${OPS:-}" ]; then
+		$P $OPS >ops
+	elif [ -n "${MORCEAUX:-}${PLEINS:-}" ]; then
+		bs=$(grep -o 'size=1024' <<<"$*"); bs=${bs#size=}; $P $([ -n "${PLEINS:-}" ] && echo full || echo pieces) "$g" "${PLEINS:-$MORCEAUX}" "$sector" "${bs:-4096}" >ops
 	else
 		$P ops "$g" "$NB" "$sector" >ops
 	fi || return 1
@@ -61,6 +65,27 @@ essai()
 		[ -n "${GARDE:-}" ] && cp -r --sparse=always "$T/$1" "$GARDE"
 	fi
 }
+if [ -n "${PLEINS:-}" ]; then
+	# hardly any room: only names and directories fit; then, around the room that the driver keeps for them
+	essai $G 512 "" 200000 -b size=1024 & essai $((G + 1)) 512 "" 700000 &
+	essai $((G + 2)) 512 oui 400000 -b size=1024 -m rmapbt=1 & essai $((G + 3)) 4096 "" 900000 -s size=4096 -m rmapbt=1 &
+	wait
+	essai $((G + 4)) 512 oui 2500000 -b size=1024 -m reflink=0,rmapbt=0,finobt=0 & essai $((G + 5)) 512 "" 300000 -i size=1024 -d agcount=8 &
+	essai $((G + 6)) 512 "" 2800000 -b size=1024 & essai $((G + 7)) 512 "" 9500000 -n size=16384 &
+	wait
+	OPS="promised 1500000 9000" essai $((G + 8)) 512 "" 4200000 -b size=1024 &
+	OPS="promised 4000000 16000" essai $((G + 9)) 512 "" 14000000 &
+	OPS="holes 3000 1024 9000" essai $((G + 12)) 512 "" 12500000 -b size=1024 &
+	OPS="holes 1500 4096 16000" essai $((G + 13)) 512 "" 28500000 &
+	wait
+	OPS="promised 90000000 9000" EMIETTE=100000 essai $((G + 14)) 512 "" 1000000 -b size=1024 -m rmapbt=1 -d agcount=2 &
+	OPS="promised 172000000 16000" EMIETTE=45000 essai $((G + 15)) 512 "" 1000000 &
+	wait
+	OPS="cloned 18500000" essai $((G + 10)) 512 "" 20000000 -b size=1024 &
+	OPS="cloned 10000000" essai $((G + 11)) 512 oui 20000000 &
+	wait
+	[ ! -e "$T/echec" ]; exit
+fi
 if [ -n "${MORCEAUX:-}" ]; then
 	essai $G 512 "" 4000000 -b size=1024 & essai $((G + 1)) 512 "" 15000000 &
 	essai $((G + 2)) 512 oui 3500000 -b size=1024 -m rmapbt=1 & essai $((G + 3)) 4096 "" 17000000 -s size=4096 -m rmapbt=1 &

@@ -155,6 +155,24 @@ read_old(struct fcb *fcb, PUCHAR to, ULONGLONG off, ULONG len)
 	return STATUS_SUCCESS;
 }
 
+/* What stays free when a write is accepted: enough to grow the trees of the volume. */
+LONG64
+spare_blocks(struct vcb *vcb)
+{
+	return min(vcb->info.total_blocks / 100, 2048);
+}
+
+/*
+ * With that many blocks promised, is there room? The worst case, a piece per block, makes the tree
+ * of the file grow: 32 bytes for each, as its blocks can be half empty. The core counts the same.
+ */
+BOOLEAN
+room_for(struct vcb *vcb, LONG64 promised)
+{
+	return promised + promised * 32 / vcb->info.block_size + spare_blocks(vcb) <=
+		(LONG64)vcb->info.free_blocks;
+}
+
 static LONG64
 count_blocks(struct fcb *fcb, ULONGLONG off, ULONGLONG end, LONGLONG kind)
 {
@@ -196,20 +214,28 @@ place(struct fcb *fcb, ULONGLONG off)
 }
 
 /*
- * How much from off (first byte of a block) is of the same kind: without a place on the disk, or
- * in a single piece. After a failure, do_store() can then undo it as a whole.
+ * How much from off (first byte of a block) is of the same kind: a hole, promised blocks, or a
+ * single piece on the disk. After a failure, do_store() can then undo it as a whole.
  */
 static ULONG
 same_kind(struct fcb *fcb, ULONGLONG off, ULONG len)
 {
 	struct extent	*e = find_extent(fcb, off);
 	ULONGLONG	at = off;
+	LONGLONG	kind;
 
 	if (e && e->disk >= 0)
 		return (ULONG)min(e->off + e->len - off, len);
-	while (at < off + len && (e = find_extent(fcb, at)) && e->disk < 0)
+	kind = e ? e->disk : XC_HOLE;
+	while (at < off + len && (e = find_extent(fcb, at)) && e->disk == kind)
 		at = e->off + e->len;
-	return e ? (ULONG)min(at - off, len) : len;
+	return e || kind != XC_HOLE ? (ULONG)min(at - off, len) : len;
+}
+
+static BOOLEAN
+all_zero(const UCHAR *p, ULONG len)
+{
+	return !*p && RtlCompareMemory(p, p + 1, len - 1) == len - 1;
 }
 
 /* Give blocks to a part of the file of a single kind, and fill them. */
@@ -245,7 +271,20 @@ do_store(void *arg)
 
 	promised = count_blocks(fcb, first, end, DELAYED);
 	vcb->dirty = TRUE;
-	error = xc_allocate(fcb->ip, job->off, job->valid - job->off);
+	/*
+	 * The cache writes whole pages: blocks of a hole come with their neighbours. Nobody reserved
+	 * them and they remain a hole, which costs nothing and can't fail on a full volume.
+	 */
+	if (was == XC_HOLE && !promised && all_zero(job->blocks, (ULONG)(end - first))) {
+		if (job->valid > size) {
+			job->status = core_status(xc_truncate(fcb->ip, job->valid));
+			refresh_stat(fcb);
+			update_free(vcb);
+		}
+		return;
+	}
+	error = xc_allocate(fcb->ip, job->off, job->valid - job->off,
+			    promised + fcb->copies);
 	job->status = core_status(error);
 	if (error && !xc_writable(vcb->vol))
 		return;
@@ -260,6 +299,12 @@ do_store(void *arg)
 		if (!e)
 			break;
 		stop = min(e->off + e->len, end);
+		if (error && fcb->st.shared && was >= 0) {
+			/* no room for a copy: the blocks that did not move can be those of the other file */
+			stop = min(stop, pos + bs);
+			if (e->disk + (LONGLONG)(pos - e->off) == was + (LONGLONG)(pos - first))
+				continue;
+		}
 		if (e->disk >= 0 &&
 		    write_for_core(vcb, job->blocks + (pos - first), (ULONG)(stop - pos),
 				   e->disk + (pos - e->off)))
@@ -410,7 +455,7 @@ reserve(struct fcb *fcb, ULONGLONG off, ULONG len)
 	struct vcb	*vcb = fcb->vcb;
 	ULONG		bs = vcb->info.block_size;
 	ULONGLONG	pos = off & ~((ULONGLONG)bs - 1), end = ROUND_UP(off + len, bs);
-	ULONGLONG	stop, keep;
+	ULONGLONG	stop;
 	struct extent	*e;
 	LONG64		need;
 	NTSTATUS	status = STATUS_SUCCESS;
@@ -419,12 +464,9 @@ reserve(struct fcb *fcb, ULONGLONG off, ULONG len)
 	need = count_blocks(fcb, pos, end, XC_HOLE);
 	if (!need)
 		goto out;
-	/* enough to grow the trees of the volume */
-	keep = min(vcb->info.total_blocks / 100, 2048);
 	if (!fcb->mapped)
 		status = STATUS_VOLUME_DISMOUNTED;
-	else if ((ULONGLONG)(InterlockedAdd64(&vcb->reserved, need)) + keep >
-		 vcb->info.free_blocks)
+	else if (!room_for(vcb, InterlockedAdd64(&vcb->reserved, need)))
 		status = STATUS_DISK_FULL;
 	else
 		need = 0;
@@ -447,6 +489,75 @@ reserve(struct fcb *fcb, ULONGLONG off, ULONG len)
 out:
 	ExReleaseResourceLite(&fcb->map_lock);
 	return status;
+}
+
+struct shared_job {
+	struct fcb	*fcb;
+	ULONGLONG	off, end;
+	int		shared;
+};
+
+static void
+do_is_shared(void *arg)
+{
+	struct shared_job	*job = arg;
+
+	job->shared = -EIO;
+	if (job->fcb->ip && job->fcb->vcb->vol)
+		job->shared = xc_is_shared(job->fcb->ip, job->off, job->end - job->off);
+}
+
+/*
+ * Linux can have copied the file without copying its blocks (cp --reflink). A write then needs new
+ * ones, although the file already has its place: count them in fcb->copies until the content is on
+ * the disk. Afterwards they are no longer shared.
+ */
+static NTSTATUS
+reserve_copies(struct fcb *fcb, ULONGLONG off, ULONGLONG end)
+{
+	struct vcb		*vcb = fcb->vcb;
+	ULONG			bs = vcb->info.block_size;
+	struct shared_job	job = { fcb, off & ~((ULONGLONG)bs - 1), ROUND_UP(end, bs), 0 };
+	LONG64			need;
+	NTSTATUS		status;
+
+	if (!fcb->st.shared)
+		return STATUS_SUCCESS;
+	job.end = min(job.end, ROUND_UP(fcb->disk_size, bs));
+	if (job.off >= job.end)
+		return STATUS_SUCCESS;
+	status = core_run(do_is_shared, &job);
+	if (!NT_SUCCESS(status) || !job.shared)
+		return status;
+	if (job.shared < 0)
+		return core_status(job.shared);
+	need = (job.end - job.off) / bs;
+	if (!room_for(vcb, InterlockedAdd64(&vcb->reserved, need))) {
+		InterlockedAdd64(&vcb->reserved, -need);
+		return STATUS_DISK_FULL;
+	}
+	fcb->copies = need;
+	return STATUS_SUCCESS;
+}
+
+static void
+release_copies(struct fcb *fcb)
+{
+	InterlockedAdd64(&fcb->vcb->reserved, -fcb->copies);
+	fcb->copies = 0;
+}
+
+/*
+ * A TRIM in progress holds free blocks for a moment: a write that only fits with them waits for
+ * it, without any lock. Not forever, because BitLocker can be the one that keeps the TRIM waiting.
+ */
+static void
+wait_for_held(struct vcb *vcb, ULONG len)
+{
+	LARGE_INTEGER	most = { .QuadPart = -10 * 10000000LL };
+
+	if (vcb->held && !room_for(vcb, vcb->reserved + len / vcb->info.block_size + 2))
+		KeWaitForSingleObject(&vcb->trim_idle, Executive, KernelMode, FALSE, &most);
 }
 
 /* --- Size --- */
@@ -660,15 +771,25 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	ULONGLONG	old = fcb->header.FileSize.QuadPart, end = off.QuadPart + len;
 	NTSTATUS	status;
 	BOOLEAN		done = FALSE;
+	IO_STATUS_BLOCK	ios;
 
+	status = reserve_copies(fcb, min((ULONGLONG)off.QuadPart, old), end);
+	if (!NT_SUCCESS(status))
+		return status;
 	status = reserve(fcb, off.QuadPart, len);
 	if (NT_SUCCESS(status) && end > old)
 		status = extend(fcb, file, end);
-	if (!NT_SUCCESS(status))
+	if (!NT_SUCCESS(status)) {
+		release_copies(fcb);
 		return status;
+	}
 	__try {
 		if (cached) {
 			status = write_cached(fcb, irp, file, off, len, minor);
+			if (NT_SUCCESS(status) && fcb->copies && !(minor & IRP_MN_MDL)) {
+				CcFlushCache(&fcb->section, &off, len, &ios);
+				status = ios.Status;
+			}
 		} else {
 			status = drop_cache(fcb, off, len);
 			if (NT_SUCCESS(status))
@@ -679,6 +800,7 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 		}
 		done = NT_SUCCESS(status);
 	} __finally {
+		release_copies(fcb);
 		if (!done && end > old) {
 			shrink_back(fcb, file, old);
 			/* what was already added on the disk */
@@ -804,6 +926,11 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
 		CcMdlWriteComplete(file, &off, irp->MdlAddress);
 		irp->MdlAddress = NULL;
+		if (fcb->st.shared) {		/* see reserve_copies() */
+			CcFlushCache(&fcb->section, &off, len, &ios);
+			if (!NT_SUCCESS(ios.Status))
+				return ios.Status;
+		}
 		if (vcb->flags & VCB_HOTPLUG)
 			fcb->waiting = vcb->waiting = TRUE;
 		return STATUS_SUCCESS;
@@ -828,6 +955,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 		/* wait until the cache has written a part of what it holds */
 		CcCanIWrite(file, len, TRUE, FALSE);
 	}
+	wait_for_held(vcb, len);
 
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 	__try {

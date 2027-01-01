@@ -239,6 +239,7 @@ public class Heard : NativeWindow {
   public static void Listen(string letter) { var ready = new ManualResetEvent(false); string error = ""; var t = new Thread(() => { var w = new Heard(); w.CreateHandle(new CreateParams()); using (var h = CreateFileW(@"\\.\" + letter + ":", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
       var f = new byte[56]; f[0] = 56; f[4] = 6; BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()).CopyTo(f, 16); if (RegisterDeviceNotificationW(w.Handle, f, 0) == IntPtr.Zero) error = "erreur " + Marshal.GetLastWin32Error(); } ready.Set(); Application.Run(); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); ready.WaitOne(); if (error != "") throw new Exception(error); } }
 '@
+function Alert { $w = Get-Date; $p = [Diagnostics.Process]::Start("$env:ProgramFiles\XFS for Windows\xfsalert.exe", '/NOW'); $end = $p.WaitForExit(20000); $c = $(if ($end) { $p.ExitCode } else { $p.Kill(); 0 }); "xfsalert : fini $end, $($c -band 255) volumes XFS, $(($c -shr 8) -band 255) signales, erreur $($c -shr 16), $([int]((Get-Date) - $w).TotalMilliseconds) ms" }
 'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }
 foreach ($name in 'DOSSIER', 'RACINE') {
   Title "disque abime $name, signale a Windows"
@@ -248,7 +249,7 @@ foreach ($name in 'DOSSIER', 'RACINE') {
   Check 'signale en moins de 2 secondes' (!!$e -and ($e[0].TimeCreated - $r).TotalSeconds -lt 2) True
   # the root: damaged at the mount already, Windows looks by itself
   Check 'alerte pendant l''usage' ([Heard]::Get()) $(if ($name -eq 'DOSSIER') { 'parti 1, revenu 1' } else { 'parti 0, revenu 0' })
-  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait -PassThru | % { "  ${l}: $((New-Object IO.DriveInfo $l).DriveType) $(try { (New-Object IO.DriveInfo $l).DriveFormat } catch { "$_" }) ; xfsalert : $($_.ExitCode -band 255) volumes XFS, $(($_.ExitCode -shr 8) -band 255) signales, erreur $($_.ExitCode -shr 16), $([int]($_.ExitTime - $_.StartTime).TotalMilliseconds) ms" }; foreach ($i in 1..10) { Start-Sleep 1; if ([Heard]::Any()) { Start-Sleep 1; break } }; "  apres $i s"; $h = [Heard]::Get(); Check 'alerte a l''ouverture de session' $h 'parti 1, revenu 1'
+  "  ${l}: $((New-Object IO.DriveInfo $l).DriveType) $(try { (New-Object IO.DriveInfo $l).DriveFormat } catch { "$_" }) ; explorer : $(@(Get-Process explorer -EA 0).Count) ; $(Alert)"; foreach ($i in 1..10) { Start-Sleep 1; if ([Heard]::Any()) { Start-Sleep 1; break } }; "  apres $i s"; $h = [Heard]::Get(); Check 'alerte a l''ouverture de session' $h 'parti 1, revenu 1'; if ($h -ne 'parti 1, revenu 1') { "  encore une fois : $(Alert)"; Start-Sleep 5; "  $([Heard]::Get())" }
   Check 'toujours la, meme lettre' "$(Letter $name) $(State $l)" "$l abime"
   Check 'reparation par Windows (fmifs)' (Uxfs fmifs $l) '*fin 1*'; Check 'etat' (State $l) sain
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach

@@ -472,6 +472,31 @@ is_shared(
 }
 
 static NOINLINE int
+do_is_shared(
+	struct xc_inode		*xip,
+	uint64_t		off,
+	uint64_t		len)
+{
+	struct xfs_inode	*ip = XI(xip);
+	struct xfs_mount	*mp = ip->i_mount;
+	xfs_fileoff_t		first = XFS_B_TO_FSBT(mp, off);
+	xfs_fileoff_t		end = XFS_B_TO_FSB(mp, off + len);
+	xfs_filblks_t		count;
+	bool			shared = false;
+	int			error;
+
+	if (!xfs_is_reflink_inode(ip))
+		return 0;
+	for (; first < end && !shared; first += count) {
+		count = end - first;
+		error = is_shared(NULL, ip, first, &count, &shared);
+		if (error)
+			return error;
+	}
+	return shared;
+}
+
+static NOINLINE int
 do_allocate(
 	struct xc_inode		*xip,
 	uint64_t		off,
@@ -863,10 +888,15 @@ do_setxattr(
 		.value		= (void *)buf,
 		.valuelen	= len,
 	};
-	int			error = libxfs_attr_set(&args);
+	int			error;
 
+	vol->mp.m_full = false;
+	error = libxfs_attr_set(&args);
 	if (error == -ENOATTR)
 		return -ENOENT;
+	/* no room, and nothing was changed: the volume remains usable */
+	if (error == -ENOSPC && vol->mp.m_full)
+		return error;
 	error = xc_op_done(vol, true, error);
 	return error ? error : xc_op_finish(vol);
 }
@@ -1003,9 +1033,34 @@ int
 xc_allocate(
 	struct xc_inode		*ip,
 	uint64_t		off,
+	uint64_t		len,
+	uint64_t		promised)
+{
+	int			error;
+
+	VOL(ip)->mp.m_mine = promised;
+	error = CHANGE(VOL(ip), FIRST(fixed(ip), do_allocate(ip, off, len)));
+	VOL(ip)->mp.m_mine = 0;
+	return error;
+}
+
+void
+xc_set_promises(
+	struct xc_vol		*vol,
+	const volatile int64_t	*blocks,
+	uint64_t		margin)
+{
+	vol->mp.m_margin = margin;
+	vol->mp.m_promised = blocks;
+}
+
+int
+xc_is_shared(
+	struct xc_inode		*ip,
+	uint64_t		off,
 	uint64_t		len)
 {
-	return CHANGE(VOL(ip), FIRST(fixed(ip), do_allocate(ip, off, len)));
+	return GUARD(VOL(ip), do_is_shared(ip, off, len));
 }
 
 int

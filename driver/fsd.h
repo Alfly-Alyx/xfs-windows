@@ -97,6 +97,7 @@ struct fcb {
 	BOOLEAN			new_times;	/* dates in st to be saved */
 	BOOLEAN			deleted;
 	BOOLEAN			waiting;	/* data for flush_waiting() */
+	LONG64			copies;		/* see reserve_copies(); under resource */
 	BOOLEAN			told_lost;	/* since the last write by a program */
 	FAST_MUTEX		lost_lock;	/* protects what follows */
 	NTSTATUS		lost;		/* the disk refused what the cache wrote... */
@@ -155,7 +156,8 @@ struct vcb {				/* extension of the volume device */
 	LONG		told_lost;		/* and that the journal could not be written */
 	BOOLEAN		suspect;		/* see write_result() */
 	LONG		announced;		/* Windows knows that it is mounted */
-	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts */
+	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts, and held */
+	volatile LONG64	held;			/* blocks that a TRIM in progress keeps */
 	PVOID		super;			/* first sector, for verification */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
@@ -325,6 +327,8 @@ NTSTATUS flush_volume(struct vcb *vcb);		/* vcb->lock exclusive */
 NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
 void	refresh_stat(struct fcb *fcb);		/* in core_run */
 void	update_free(struct vcb *vcb);		/* in core_run */
+LONG64	spare_blocks(struct vcb *vcb);
+BOOLEAN	room_for(struct vcb *vcb, LONG64 promised);
 void	save_times(struct fcb *fcb);
 int	read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off);
 int	write_for_core(void *ctx, const void *buf, uint32_t len, uint64_t off);

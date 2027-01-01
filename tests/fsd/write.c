@@ -15,6 +15,7 @@
 
 static UCHAR	data[4 << 20];
 static ULONG	line, moves;
+static BOOLEAN	quiet;
 
 /* Content: byte o of the file is (seed + o / 509) & 255. */
 static void fill(ULONGLONG off, ULONG len, ULONG seed)
@@ -933,6 +934,9 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		run_background();
 		check(!dirty_pages() && lost_messages == said, "second essai reussi, rien a dire");
 		close(&o);
+	} else if (!strcmp(op, "quiet")) {		/* quiet 1: Windows writes nothing by itself, until quiet 0 */
+		quiet = a[0] == '1';
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
 	} else if (!strcmp(op, "have")) {		/* already there */
@@ -1044,9 +1048,9 @@ void write_test(const char *ops)
 				return;
 		}
 		host_trace(!disk.flaky && (!strcmp(op, "commit") || !strcmp(op, "remount") || !strcmp(op, "lock")) ? 'C' : 'O', line, NULL, 0);
-		if (!rnd(4))
+		if (!quiet && !rnd(4))
 			lazy_writer(1 + rnd(4));
-		if (!rnd(4))
+		if (!quiet && !rnd(4))
 			run_background();
 	}
 	mask(2);
