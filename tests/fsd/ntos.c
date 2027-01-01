@@ -225,7 +225,9 @@ static PRKEVENT	waited;			/* as in Windows: who waits goes on, even if the event
 LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; if (e == waited) waited = NULL; return 0; }
 NTSTATUS NTAPI my_KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {
-	(void)m; (void)a; (void)t;
+	(void)m; (void)a;
+	if (t->QuadPart < 0)
+		disk.later -= t->QuadPart;
 	starve = -1;		/* memory comes back */
 	return 0;
 }
@@ -1150,13 +1152,21 @@ VOID NTAPI my_CcSetFileSizes(PFILE_OBJECT f, PCC_FILE_SIZES sizes)
 	c->size = sizes->FileSize.QuadPart;
 }
 
+LONG	stuck;
+
 BOOLEAN NTAPI my_CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER o, ULONG l, ULONG u)
 {
 	struct cache	*c = cache_of(s);
 
 	(void)u;
+	if (!o || !l)
+		fatal("purge d'un fichier entier : Windows attend sans fin une page retenue");
 	if (!c)
 		return TRUE;
+	if (stuck) {
+		stuck--;
+		return FALSE;
+	}
 	drop_pages(c, o ? o->QuadPart / PAGE : 0,
 		   o && l ? (o->QuadPart + l + PAGE - 1) / PAGE : MAXLONGLONG);
 	release_cache(c);

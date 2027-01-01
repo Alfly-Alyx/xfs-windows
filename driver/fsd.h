@@ -388,6 +388,8 @@ BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, in core_run */
 /* volume.c: in the first three, vcb->lock is exclusive */
 NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
 void uninit_fcb(struct fcb *fcb);
+void purge_file(struct fcb *fcb, ULONGLONG from, ULONGLONG size, LONGLONG until);
+LONGLONG soon(void);
 void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 void	list_fcb(struct fcb *fcb);

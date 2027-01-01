@@ -521,18 +521,19 @@ do_find(void *arg)
 static NTSTATUS
 release_target(struct fcb *fcb)
 {
+	ULONGLONG	size;
 	NTSTATUS	status = STATUS_SUCCESS;
 
 	if (fcb->handles)
 		return STATUS_ACCESS_DENIED;
+	size = fcb->header.FileSize.QuadPart;
 	fcb->opens++;		/* the purge can close the file */
 	if (fcb->section.ImageSectionObject &&
 	    !MmFlushImageSection(&fcb->section, MmFlushForDelete)) {
 		status = STATUS_ACCESS_DENIED;
 	} else if (fcb->kind == FCB_FILE && fcb->st.nlink <= 1) {
 		empty_file(fcb);
-		if (fcb->section.DataSectionObject)
-			CcPurgeCacheSection(&fcb->section, NULL, 0, FALSE);
+		purge_file(fcb, 0, size, soon());
 	}
 	put_fcb(fcb);
 	return status;

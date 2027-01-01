@@ -772,6 +772,7 @@ static NTSTATUS stranger(const char *how)
 	check(NT_SUCCESS(write_at(&o, data, 900000, 4096, FALSE)), "ecriture gardee en memoire");
 	check(NT_SUCCESS(write_begin(&o, data, 70000, 8192, &mdl)), "ecriture en deux temps, debut");
 
+	stuck = rnd(2) ? rnd(300) : 0;
 	if (dismounted) {
 		check(NT_SUCCESS(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got)), "demontage force");
 	} else if (!strcmp(how, "invalidate")) {
@@ -823,6 +824,7 @@ static NTSTATUS stranger(const char *how)
 			check(!host_disk_write(kept, n, at), "remis");
 	}
 
+	stuck = 0;
 	writes = disk.writes;
 	fill(0, 65536, 3);
 	check(NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)) == same, "ecriture directe");

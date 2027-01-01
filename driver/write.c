@@ -829,8 +829,8 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size, BOOLEAN mappin
 	ExReleaseResourceLite(&fcb->paging);
 	if (CcIsFileCached(file))
 		CcSetFileSizes(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize);
-	else if (fcb->section.DataSectionObject)
-		CcPurgeCacheSection(&fcb->section, &now, 0, FALSE);
+	else
+		purge_file(fcb, size, old, soon());
 	return status;
 }
 
