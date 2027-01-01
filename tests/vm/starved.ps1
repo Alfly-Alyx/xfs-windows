@@ -50,9 +50,9 @@ public class Starved {
 '@
 function Faults($chance) { if ($chance) { $o = verifier /volatile /faults $chance; if (!$script:told) { $script:told = $true; $o | ? { $_ -match '\S' } | Out-Host } } else { verifier /volatile /flags 0x0 | Out-Null }; Start-Sleep 1 }
 # an error of the flush means that something is still not on the disk; "ok" means that nothing is left
-function Flushed { foreach ($i in 1..200) { try { Write-VolumeCache V -EA Stop; return "ok" } catch { $e = "$_"; Start-Sleep -Milliseconds 20 } }; $e }
-function Injected { "$((verifier /query | ? { $_ -match '\S' }) -replace '\s+', ' ' -join ' ; ')" }
-function Seen($name = 'FAIM') { Disk $name attach; foreach ($i in 1..25) { if (Test-Path V:\garde) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
+function Flushed($l = 'V') { foreach ($i in 1..200) { try { Write-VolumeCache $l -EA Stop; return "ok" } catch { $e = "$_"; Start-Sleep -Milliseconds 20 } }; $e }
+function Injected { "$((verifier /query | ? { $_ -match 'MODULE|ail|njected|ttempt' -and $_ -notmatch '\[' }) -replace '\s+', ' ' -join ' ; ')" }
+function Seen($name = 'FAIM', $l = 'V') { Disk $name attach; foreach ($i in 1..25) { if (Test-Path "${l}:\garde") { return $true }; Start-Sleep -Milliseconds 300 }; $false }
 
 Title 'preparation'
 "create vdisk file=$Files\FAIM.vhdx maximum=3000 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
@@ -63,13 +63,13 @@ $up = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).Tota
 verifier /querysettings | Out-Host; Injected
 # without any refusal: what goes wrong here has another cause. Then NTFS, which judges the test itself.
 foreach ($seed in 1..4) { Title "sans refus, $(if ($seed -eq 4) { 'NTFS' } else { "essai $seed" })"
-  $disk = if ($seed -eq 4) { 'NTFS' } else { 'FAIM' }
-  if ($seed -eq 4) { Disk FAIM detach; "create vdisk file=$Files\NTFS.vhdx maximum=3000 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2; [IO.File]::WriteAllText('V:\garde', 'garde') }
-  $s = [Starved]::Run('V:', $seed, 4, 1500); "  $(($s | measure Done -Sum).Sum) operations"
-  Check 'operations' "$(@($s | % { $_.Wrong }) -join ' ; ')" ''; Check 'vidage' (Flushed) ok
+  $disk, $l = if ($seed -eq 4) { 'NTFS', 'N' } else { 'FAIM', 'V' }
+  if ($seed -eq 4) { "create vdisk file=$Files\NTFS.vhdx maximum=3000 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=N' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2; [IO.File]::WriteAllText('N:\garde', 'garde') }
+  $s = [Starved]::Run("${l}:", $seed, 4, 1500); "  $(($s | measure Done -Sum).Sum) operations"
+  Check 'operations' "$(@($s | % { $_.Wrong }) -join ' ; ')" ''; Check 'vidage' (Flushed $l) ok
   Check 'fichiers faux avant demontage' "$(@($s | % { $_.Check() }) -join ' ; ')" ''; Disk $disk detach
-  Check 'remonte' (Seen $disk) True; Check 'fichiers faux apres demontage' "$(@($s | % { $_.Check() }) -join ' ; ')" '' }
-Disk NTFS detach; Check 'remonte' (Seen) True
+  Check 'remonte' (Seen $disk $l) True; Check 'fichiers faux apres demontage' "$(@($s | % { $_.Check() }) -join ' ; ')" '' }
+Disk NTFS detach
 foreach ($chance in 100, 600, 2500) { Title "refus : $chance sur 10000"
   Faults $chance; $s = [Starved]::Run('V:', $chance, 4, 1500)
   "  $(($s | measure Done -Sum).Sum) operations, $(($s | measure Refusals -Sum).Sum) refus vus par les programmes ; $(Injected)"
