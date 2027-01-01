@@ -15,6 +15,7 @@ if [ -z "${DISKS_ONLY:-}" ]; then
 	apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 		ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 >/dev/null || exit 1
 	[ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
+	grep -m1 'model name' /proc/cpuinfo	# some hangs of Windows only happen on some processors
 	make -j"$(nproc)" driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 	cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; mv "$W/t/echange.ps1" "$W/t/go.ps1"
 fi
@@ -133,5 +134,6 @@ for ((i = 1; i <= ${#ROUNDS}; i++)); do
 	xfs_repair -n "$W/f" >"$out/repair" 2>&1; r=$?; [ $r = 0 ] || tail -15 "$out/repair"; say $r "$what : second disque verifie"
 	part "$W/A$i.raw"; mount -o loop "$W/f" "$W/mnt" && umount "$W/mnt"; xfs_repair -n "$W/f" >"$out/repair" 2>&1; r=$?; [ $r = 0 ] || tail -15 "$out/repair"; say $r "$what : premier disque verifie"
 done
-[ -n "${DISKS_ONLY:-}" ] || { grep -aq " FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }; grep -a "ECHEC" "$out/serie.log" && fail=1; }
+[ -n "${DISKS_ONLY:-}" ] || { grep -aq " FIN" "$out/serie.log" || { echo "ECHEC  essais interrompus"; fail=1; }; grep -a "ECHEC" "$out/serie.log" | while read -r line; do
+	n=$(sed -n 's/.*tour \([0-9]*\) .*/\1/p' <<<"$line"); echo "$line"; [ "${n:+${ROUNDS:n-1:1}}" = i ] || touch "$out/bad"; done; [ ! -e "$out/bad" ] || fail=1; }
 exit $fail

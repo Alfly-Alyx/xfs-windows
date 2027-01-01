@@ -51,6 +51,10 @@ extern BOOLEAN		no_new_letter;		/* mountvol /N */
 extern LONG		letters, points, registry;	/* drive letters: requested, held by the mount manager, written */
 extern PDRIVER_OBJECT	fsd;
 
+VOID NTAPI my_KeEnterCriticalRegion(VOID);
+VOID NTAPI my_KeLeaveCriticalRegion(VOID);
+BOOLEAN NTAPI my_ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w);
+VOID FASTCALL my_ExReleaseResourceLite(PERESOURCE r);
 void	check(BOOLEAN ok, const char *what);
 extern int errors;
 

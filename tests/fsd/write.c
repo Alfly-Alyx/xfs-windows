@@ -89,9 +89,16 @@ static NTSTATUS set(struct open *o, int class, PVOID buf, ULONG len, struct open
 	sp->Parameters.SetFile.FileInformationClass = class;
 	sp->Parameters.SetFile.FileObject = target ? &target->file : NULL;
 	sp->Parameters.SetFile.ReplaceIfExists = replace;
-	if (mapping)
+	if (mapping) {		/* Windows holds the file meanwhile, as no callback says otherwise */
 		irp->Flags = IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO;
+		my_KeEnterCriticalRegion();
+		my_ExAcquireResourceExclusiveLite(((FSRTL_COMMON_FCB_HEADER *)o->file.FsContext)->Resource, TRUE);
+	}
 	s = send(o->vpb->DeviceObject, irp);
+	if (mapping) {
+		my_ExReleaseResourceLite(((FSRTL_COMMON_FCB_HEADER *)o->file.FsContext)->Resource);
+		my_KeLeaveCriticalRegion();
+	}
 	free_irp(irp);
 	return s;
 }
@@ -1040,10 +1047,11 @@ static NTSTATUS stranger(const char *how)
 {
 	static UCHAR	sector[4096], kept[4096];
 	struct open	o, other, v;
-	ULONG		n = disk.sector, writes, trims = 0, got, i;
+	ULONG		n = disk.sector, writes, trims = 0, got;
 	uint64_t	at = 0;
 	NTSTATUS	s;
 	PMDL		mdl;
+	int		i;
 	BOOLEAN		swap = !strncmp(how, "swap-", 5);	/* only the disk knows, at the next request */
 	BOOLEAN		silent = !strncmp(how, "silent-", 7);	/* nobody says anything, a count changes */
 	BOOLEAN		same = !strcmp(how += swap ? 5 : silent ? 7 : 0, "same"), dismounted = !strcmp(how, "dismount");
@@ -1087,9 +1095,15 @@ static NTSTATUS stranger(const char *how)
 		memcpy(sector, kept, n);
 		if (!strcmp(how, "after")) {		/* another system went on with the journal */
 			check(!host_disk_read(sector, n, disk.log_last), "lu");
-			if (at == disk.log_from)	/* from its start: one more turn */
-				for (i = 7; i > 3 && !++sector[i]; i--) ;
-		} else if (!strcmp(how, "before"))	/* an older copy of the disk */
+			if (disk.log_next < disk.log_last) {	/* from its start again: the next cycle */
+				ULONG	cycle = (ULONG)big(sector + 4, 4) + 1;
+
+				host_printf("# journal revenu au debut, cycle %lu\n", cycle);
+				for (i = 7; i >= 4; i--, cycle >>= 8)
+					sector[i] = (UCHAR)cycle;
+			}
+		}
+		else if (!strcmp(how, "before"))	/* an older copy of the disk */
 			memset(sector, 0, n);
 		else if (!same)
 			sector[200]++;
@@ -1115,6 +1129,11 @@ static NTSTATUS stranger(const char *how)
 		}
 		if (!silent && (!same || !swap))
 			disk.dev.Flags |= DO_VERIFY_VOLUME;
+		if (disk.dev.Flags & DO_VERIFY_VOLUME) {
+			mapping = TRUE;
+			check(!NT_SUCCESS(set_size(&o, 6000000)), "projection sur un disque a verifier");
+			mapping = FALSE;
+		}
 		if (disk.dev.Vpb->Flags & VPB_MOUNTED) {
 			s = open_as(&other, "etranger", FILE_READ_DATA, FILE_OPEN, 0);
 			if (s == STATUS_SUCCESS)
@@ -1312,7 +1331,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			close(&o);
 		}
 	} else if (!strcmp(op, "stranger")) {
+		access = errors;
 		s = stranger(a);
+		if (errors != (int)access)
+			host_printf("# stranger %s\n", a);
 	} else if (!strcmp(op, "label")) {
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (NT_SUCCESS(s)) {
