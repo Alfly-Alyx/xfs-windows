@@ -23,6 +23,7 @@ struct block {
 };
 
 extern void		*libxfs_owner;
+void libxfs_bcache_purge(void);
 static struct block	blocks = { &blocks, &blocks }, *dead;
 
 void *__real_malloc(size_t size);
@@ -101,6 +102,8 @@ static void free_owned(void *owner)
 
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 {
+	if ((ULONG_PTR)e->ExceptionRecord->ExceptionInformation[1] < 65536)
+		stop("adresse nulle", (int)e->ExceptionRecord->ExceptionCode);
 	printf("code en %llx, ", (unsigned long long)((char *)e->ExceptionRecord->ExceptionAddress -
 		(char *)GetModuleHandleA(NULL)));
 	stop("memoire rendue lue", (int)e->ExceptionRecord->ExceptionCode);
@@ -215,6 +218,13 @@ int main(int argc, char **argv)
 		change(&kept, "apres", turn, 1 + rand() % 50);
 		if (rand() % 2)
 			change(&lost, "encore", turn, 1 + rand() % 50);
+		if (rand() % 2) {	/* its first block is no longer in the cache: nobody can read it again */
+			commit(&lost);
+			commit(&kept);
+			libxfs_bcache_purge();
+			if (rand() % 2)
+				change(&lost, "ensuite", turn, 1);
+		}
 		lost.gone = TRUE;
 		error = xc_umount(lost.vol);
 		if (!error)
