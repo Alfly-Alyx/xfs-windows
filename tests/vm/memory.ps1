@@ -40,9 +40,11 @@ public static class Job {
     Directory.Delete(d, true); return wrong; }
   // one operation many times: which one keeps memory in Windows; what is prepared first is not counted
   public static readonly string[] Names = { "lire par un lien", "lire par un lien casse", "attributs par un lien casse", "second nom", "renommer", "renommer un fichier a deux noms", "creer un lien", "supprimer un lien",
-    "supprimer un lien casse", "supprimer un fichier a deux noms", "ouvrir un nom absent", "creer un nom present", "dossier sous un fichier", "lister", "verrou refuse", "supprimer un dossier plein" };
+    "supprimer un lien casse", "supprimer un fichier a deux noms", "ouvrir un nom absent", "creer un nom present", "dossier sous un fichier", "lister", "verrou refuse", "supprimer un dossier plein",
+    "lister par un lien de dossier", "lister un dossier sous un lien", "lire un fichier sous un lien", "supprimer un lien de dossier", "lister par un lien de fichier vers un dossier" };
   public static void One(string d, int what, int count, bool prepare) {
     for (int i = 0; i < count; i++) { string f = d + @"\f" + i, l = d + @"\l" + i, g = d + @"\g" + i;
+      if (prepare && what >= 16) { Directory.CreateDirectory(f + @"\sous"); File.WriteAllText(f + @"\sous\x", "x"); CreateSymbolicLinkW(l, "f" + i, what == 20 ? 0 : 1); continue; }
       if (prepare) { File.WriteAllText(f, "x"); if (what <= 2 || what == 7 || what == 8) CreateSymbolicLinkW(l, "f" + i, 0); if (what == 1 || what == 2 || what == 8) File.Delete(f); if (what == 5 || what == 9) CreateHardLinkW(g, f, IntPtr.Zero); continue; }
       switch (what) {
         case 0: case 1: Refused(() => File.ReadAllBytes(l)); break; case 2: Refused(() => { using (new FileStream(l, FileMode.Open, FileAccess.Write)) { } }); break;
@@ -50,7 +52,8 @@ public static class Job {
         case 7: case 8: File.Delete(l); break; case 9: File.Delete(f); break; case 10: Refused(() => File.ReadAllBytes(l)); break; case 11: Refused(() => new FileStream(f, FileMode.CreateNew).Close()); break;
         case 12: Refused(() => Directory.CreateDirectory(f + @"\sous")); break; case 13: Directory.GetFiles(d); break;
         case 14: using (var o = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { o.Lock(0, 1); Refused(() => { using (var p = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) p.Read(new byte[1], 0, 1); }); o.Unlock(0, 1); } break;
-        case 15: Refused(() => Directory.Delete(d)); break; } } }
+        case 15: Refused(() => Directory.Delete(d)); break;
+        case 16: case 20: Refused(() => Directory.GetFiles(l)); break; case 17: Refused(() => Directory.GetFiles(l + @"\sous")); break; case 18: Refused(() => File.ReadAllBytes(l + @"\sous\x")); break; case 19: Refused(() => Directory.Delete(l)); break; } } }
   [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Id; public Guid Vendor; }
   [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)] static extern int OpenVirtualDisk(ref Kind k, string path, uint access, uint flags, IntPtr p, out IntPtr h);
   [DllImport("virtdisk.dll")] static extern int DetachVirtualDisk(IntPtr h, uint flags, uint p);

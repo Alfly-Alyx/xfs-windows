@@ -741,14 +741,17 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 	NTSTATUS	s;
 	char		mode;
 
-	if (!strcmp(op, "refuse")) {		/* the rest of the line must be refused */
+	if (!strcmp(op, "refuse") || !strcmp(op, "invalide") || !strcmp(op, "dedans")) {
+		/* the rest of the line must be refused; invalide: for its name; dedans: a directory right below itself */
 		static char	op2[20], a2[5000], b2[5000];
 
 		*a2 = *b2 = 0;
 		sscanf(text, "%*s %19s %4999s %4999s", op2, a2, b2);
 		spaces(a2);
 		spaces(b2);
-		s = one(op2, a2, b2, text + 7);
+		s = one(op2, a2, b2, text + strlen(op) + 1);
+		if (*op != 'r')
+			return s == (*op == 'i' ? STATUS_OBJECT_NAME_INVALID : STATUS_INVALID_PARAMETER) ? STATUS_SUCCESS : NT_SUCCESS(s) ? STATUS_UNSUCCESSFUL : s;
 		return s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE || s == STATUS_MEDIA_WRITE_PROTECTED ? STATUS_SUCCESS :
 		       NT_SUCCESS(s) ? STATUS_UNSUCCESSFUL : s;
 	}

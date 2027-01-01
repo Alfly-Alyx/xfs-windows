@@ -11,7 +11,7 @@ test mode. Try it in a virtual machine first, with disks whose content you can l
 | | |
 |---|---|
 | `xfsfsd.sys` | the driver: mounts, reads and writes XFS volumes |
-| `xfsfmt.dll` | adds XFS to [VolFormat](https://github.com/Alfly-Alyx/VolFormat), the formatting tool |
+| `xfsfmt.dll` | adds XFS to [VolFormat](https://github.com/Alfly-Alyx/VolFormat-windows), the formatting tool |
 | `xfsdefrag.exe` | TRIM and defragmentation |
 | `uxfs.dll`, `xfs_check.exe` | check and repair, for `chkdsk` and the repair window |
 | `xfsunlock.exe` | asks for the password of a LUKS volume, for the driver ([LUKS](#luks)) |
@@ -78,7 +78,7 @@ There is no installer: the files are copied by hand, from the folder `XFS for Wi
     sc start xfsfsd
 
 4. To format in XFS and to use `chkdsk` on XFS disks, install
-   [VolFormat](https://github.com/Alfly-Alyx/VolFormat/releases) 1.1 or later, then add XFS to it:
+   [VolFormat](https://github.com/Alfly-Alyx/VolFormat-windows/releases) 1.1 or later, then add XFS to it:
 
     reg import "C:\Program Files\XFS for Windows\volformat.reg"
 

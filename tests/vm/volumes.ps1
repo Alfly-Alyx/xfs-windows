@@ -130,32 +130,68 @@ using System; using System.IO; using System.Runtime.InteropServices; using Syste
 public static class Move {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string a, string b, uint f);
   public static int Try(string a, string b) { return MoveFileExW(a, b, 0) ? 0 : Marshal.GetLastWin32Error(); }
-  // two directories go below each other at the same moment: never both; returns "rounds, moved, both, lost"
+  public static string Codes = "";
+  // two directories go below each other at nearly the same moment: never both; returns "rounds, moved, both, lost"
   public static string Cross(string top, int rounds) {
-    int moved = 0, both = 0, lost = 0;
+    int moved = 0, both = 0, lost = 0; var codes = new System.Collections.Generic.SortedDictionary<string, int>(); var late = new Random(5);
     for (int i = 0; i < rounds; i++) {
-      string r = top + @"\c" + i, a = r + @"\a", b = r + @"\b"; int x = -1, y = -1;
+      string r = top + @"\c" + i, a = r + @"\a", b = r + @"\b"; int x = -1, y = -1, wait = i % 4 == 0 ? 0 : late.Next(40000);
       foreach (var d in new[] { a, b }) { Directory.CreateDirectory(d + @"\s"); File.WriteAllText(d + @"\s\f", "x"); }
       using (var go = new Barrier(2)) {
-        var t = new Thread(() => { go.SignalAndWait(); x = Try(a, b + @"\s\a"); }); t.Start(); go.SignalAndWait(); y = Try(b, a + @"\s\b"); t.Join(); }
+        var t = new Thread(() => { go.SignalAndWait(); x = Try(a, b + @"\s\a"); }); t.Start(); go.SignalAndWait(); Thread.SpinWait(wait); y = Try(b, a + @"\s\b"); t.Join(); }
+      string c = x + "/" + y; codes[c] = codes.ContainsKey(c) ? codes[c] + 1 : 1;
       if (x == 0 || y == 0) moved++; if (x == 0 && y == 0) both++;
       if (Directory.GetFiles(r, "f", SearchOption.AllDirectories).Length != 2) lost++; }
+    Codes = ""; foreach (var c in codes) Codes += " " + c.Key + " x" + c.Value;
     return rounds + ", " + (moved > 0 ? "deplaces" : "aucun") + ", " + both + ", " + lost; } }
 '@
 function Moves($top) {
   New-Item -ItemType Directory "$top\Haut\sous\bas", "$top\vide" | Out-Null; foreach ($d in 'Haut', 'Haut\sous', 'Haut\sous\bas') { [IO.File]::WriteAllText("$top\$d\f", $d) }
   cmd /c "mklink /J $top\jonction $top\Haut\sous & mklink /D $top\lien Haut\sous & mklink /D $top\Haut\ici ." | Out-Null
-  foreach ($to in 'Haut\n', 'Haut\sous\n', 'Haut\sous\bas\n', 'HAUT\SOUS\n', 'jonction\n', 'jonction\bas\n', 'lien\n', 'Haut\ici\n') { "Haut vers $to = $([Move]::Try("$top\Haut", "$top\$to"))" }
+  foreach ($to in 'Haut\n', 'Haut\sous\n', 'Haut\sous\bas\n', 'HAUT\SOUS\n', 'jonction\n', 'jonction\bas\n', 'lien\n', 'Haut\ici\n', 'Haut\sous\a|b', 'Haut\a?b', 'a|b') { "Haut vers $to = $([Move]::Try("$top\Haut", "$top\$to"))" }
   "haut vers Haut\sous\n = $([Move]::Try("$top\haut", "$top\Haut\sous\n"))"
   "fichiers = $(@('Haut\f', 'Haut\sous\f', 'Haut\sous\bas\f' | ? { Test-Path "$top\$_" }).Count)"
   "permis, bas vers Haut = $([Move]::Try("$top\Haut\sous\bas", "$top\Haut\bas"))"; "permis, Haut vers vide = $([Move]::Try("$top\Haut", "$top\vide\Haut"))"
   "refuse, vide vers vide\Haut\sous = $([Move]::Try("$top\vide", "$top\vide\Haut\sous\vide"))"; "fichiers ensuite = $(@('Haut\f', 'Haut\sous\f', 'Haut\bas\f' | ? { Test-Path "$top\vide\$_" }).Count)"
-  "croises = $([Move]::Cross($top, 400))" }
+  "croises = $([Move]::Cross($top, 400))"; Write-Host "  croises, codes :$([Move]::Codes)" }
 "create vdisk file=$Files\DANS.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
 $ntfs = @(Moves 'V:\essai'); $ntfs | % { "  NTFS, $_" }
 Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' DANS 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
 $xfs = @(Moves 'V:\essai'); for ($i = 0; $i -lt $ntfs.Count; $i++) { $a, $b = $xfs[$i] -split ' = '; Check $a $b ($ntfs[$i] -split ' = ')[1] }
 Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk DANS detach
+
+Title 'vidages et demontages du volume pendant que des fichiers sont crees, renommes et supprimes'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading; using Microsoft.Win32.SafeHandles;
+public static class Busy {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr v);
+  static bool Same(byte[] b, int w, int n) { if (b.Length != 1 + n * 977 % 90000) return false; foreach (var x in b) if (x != (byte)(n * 7 + w)) return false; return true; }
+  static volatile bool stop;
+  // returns "files, refused, wrong"; dismount: the errors of the files are expected then
+  public static string Run(string volume, string top, int seconds, bool dismount, out int turns) {
+    int files = 0, errors = 0, wrong = 0; stop = false; turns = 0; var t = new Thread[4];
+    for (int k = 0; k < t.Length; k++) { int w = k; t[k] = new Thread(() => {
+      string d = top + @"\w" + w; int n = 0;
+      for (; !stop; n++) try {
+          Directory.CreateDirectory(d); var b = new byte[1 + n * 977 % 90000]; for (int i = 0; i < b.Length; i++) b[i] = (byte)(n * 7 + w);
+          File.WriteAllBytes(d + @"\t" + n, b); File.Move(d + @"\t" + n, d + @"\f" + n); Interlocked.Increment(ref files);
+          if (n >= 50) { if (!dismount && !Same(File.ReadAllBytes(d + @"\f" + (n - 50)), w, n - 50)) Interlocked.Increment(ref wrong); File.Delete(d + @"\f" + (n - 50)); }
+        } catch (Exception) { Interlocked.Increment(ref errors); Thread.Sleep(5); }
+      if (!dismount) for (int i = Math.Max(0, n - 50); i < n; i++) if (!Same(File.ReadAllBytes(d + @"\f" + i), w, i)) Interlocked.Increment(ref wrong); }); t[k].Start(); }
+    for (var end = DateTime.Now.AddSeconds(seconds); DateTime.Now < end; ) {
+      int n; bool ok;
+      using (var v = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) ok = dismount ? DeviceIoControl(v, 0x90020, null, 0, null, 0, out n, IntPtr.Zero) : FlushFileBuffers(v);
+      if (ok) turns++; if (dismount) Thread.Sleep(300); }
+    stop = true; foreach (var x in t) x.Join();
+    return files + ", " + errors + ", " + wrong; } }
+'@
+"create vdisk file=$Files\VIDE.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' VIDE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
+$n = 0; Check 'vidages : fichiers, refus, faux' ([Busy]::Run('V:', 'V:\vidages', 45, $false, [ref]$n)) '*, 0, 0'; Check 'vidages, nombre' ($n -gt 20) True; "  $n vidages"
+$n = 0; "  demontages : fichiers, refus : $([Busy]::Run('V:', 'V:\demontages', 20, $true, [ref]$n))"; Check 'demontages, nombre' ($n -gt 10) True; "  $n demontages"
+Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk VIDE detach
 
 Title 'peripheriques gardes en memoire apres le demontage'
 # mounts and dismounts several times; returns the number of devices that stay
@@ -198,6 +234,7 @@ public class Heard : NativeWindow {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   static List<string> all = new List<string>();
   protected override void WndProc(ref Message m) { if (m.Msg == 0x219 && (int)m.WParam == 0x8006 && Marshal.ReadInt32(m.LParam, 4) == 6) { var g = new byte[16]; Marshal.Copy(m.LParam + 32, g, 0, 16); lock (all) all.Add(new Guid(g).ToString()); } base.WndProc(ref m); }
+  public static bool Any() { lock (all) return all.Count > 0; }
   public static string Get() { lock (all) { int left = 0, back = 0; foreach (var g in all) { if (g.StartsWith("d07433c1")) left++; if (g.StartsWith("d07433c0")) back++; } all.Clear(); return "parti " + left + ", revenu " + back; } }
   public static void Listen(string letter) { var ready = new ManualResetEvent(false); string error = ""; var t = new Thread(() => { var w = new Heard(); w.CreateHandle(new CreateParams()); using (var h = CreateFileW(@"\\.\" + letter + ":", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
       var f = new byte[56]; f[0] = 56; f[4] = 6; BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()).CopyTo(f, 16); if (RegisterDeviceNotificationW(w.Handle, f, 0) == IntPtr.Zero) error = "erreur " + Marshal.GetLastWin32Error(); } ready.Set(); Application.Run(); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); ready.WaitOne(); if (error != "") throw new Exception(error); } }
@@ -211,7 +248,7 @@ foreach ($name in 'DOSSIER', 'RACINE') {
   Check 'signale en moins de 2 secondes' (!!$e -and ($e[0].TimeCreated - $r).TotalSeconds -lt 2) True
   # the root: damaged at the mount already, Windows looks by itself
   Check 'alerte pendant l''usage' ([Heard]::Get()) $(if ($name -eq 'DOSSIER') { 'parti 1, revenu 1' } else { 'parti 0, revenu 0' })
-  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait; Start-Sleep 2; Check 'alerte a l''ouverture de session' ([Heard]::Get()) 'parti 1, revenu 1'
+  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait -PassThru | % { "  xfsalert : $($_.ExitCode -band 255) volumes XFS, $($_.ExitCode -shr 8) signales" }; foreach ($i in 1..10) { Start-Sleep 1; if ([Heard]::Any()) { Start-Sleep 1; break } }; "  apres $i s"; $h = [Heard]::Get(); Check 'alerte a l''ouverture de session' $h 'parti 1, revenu 1'
   Check 'toujours la, meme lettre' "$(Letter $name) $(State $l)" "$l abime"
   Check 'reparation par Windows (fmifs)' (Uxfs fmifs $l) '*fin 1*'; Check 'etat' (State $l) sain
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach
@@ -224,7 +261,7 @@ function Entries { "$(@($entry | ? { Test-Path $_ }).Count)" }
 function Uraw { "$((Get-Item C:\Windows\System32\uraw.dll -EA 0).VersionInfo.ProductName)" }
 Title 'chkdsk de Windows sur un volume XFS'
 Check 'sans VolFormat : ni inscription, ni uraw.dll' "$(Version) $(Entries) $(Uraw)" ' 0 '
-curl.exe -sfL --retry 5 -o vf.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.1/VolFormat-setup.exe
+curl.exe -sfL --retry 5 -o vf.exe https://github.com/Alfly-Alyx/VolFormat-windows/releases/download/v1.1/VolFormat-setup.exe
 Check 'VolFormat 1.1' (Get-FileHash vf.exe).Hash cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166; Start-Process .\vf.exe /S -Wait
 Check 'XFS dans VolFormat, commande du README' (Steps $kit 1) 0; Check 'version, inscriptions, uraw.dll' "$(Version) $(Entries) $(Uraw)" '1.1 2 VolFormat'
 $c = Get-ItemProperty $entry[1]; Check 'bibliotheque' "$($c.Library) $(Test-Path $c.Library) $($c.Signatures)" '*uxfs.dll True 0:58465342'

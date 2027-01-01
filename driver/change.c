@@ -549,6 +549,7 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 	struct fcb		*target_fcb = NULL;
 	struct remove_job	remove;
 	UNICODE_STRING		swap;
+	BOOLEAN			bad_name = FALSE;
 	NTSTATUS		status;
 	LONG			len;
 
@@ -562,7 +563,9 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		return STATUS_OBJECT_NAME_INVALID;
 	for (i = 0; i < chars; i++)
 		if (full[i] < 32 || wcschr(L"/:*?\"<>|", full[i]))
-			return STATUS_OBJECT_NAME_INVALID;
+			bad_name = TRUE;
+	if (full[0] == L'.' && (chars == 1 || (chars == 2 && full[1] == L'.')))
+		bad_name = TRUE;
 	if (target && (!target->FsContext || FCB(target)->vcb != vcb ||
 		       FCB(target)->kind != FCB_DIR || !CCB(target)))
 		return STATUS_NOT_SAME_DEVICE;
@@ -604,6 +607,10 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 		goto out;
 	}
 	if (rename && fcb->kind == FCB_DIR) {
+		if (job->r.to == fcb->st.ino) {		/* right below itself: NTFS has its own answer */
+			status = STATUS_INVALID_PARAMETER;
+			goto out;
+		}
 		if (open_below(vcb, &name->path)) {
 			status = STATUS_ACCESS_DENIED;
 			goto out;
@@ -616,6 +623,10 @@ rename_or_link(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT target, WCHAR *ful
 			status = STATUS_ACCESS_DENIED;
 			goto out;
 		}
+	}
+	if (bad_name) {			/* like NTFS, after the refusal above */
+		status = STATUS_OBJECT_NAME_INVALID;
+		goto out;
 	}
 
 	job->f.lookup.vcb = vcb;

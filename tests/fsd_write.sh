@@ -6,6 +6,7 @@
 # after each cut, the driver mounts the disk before Linux, and can be cut off as well.
 # TAILLE=1: the volume changes its size all along.
 # REFUS=1: from time to time the disk refuses writes, then accepts them again.
+# MORCEAUX=n: instead, n files in very many pieces, cut shorter and deleted while others take their blocks.
 # GARDE=directory: leave the files of the failures there.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,9 +26,13 @@ lance()	# image operations trace sector [external]
 }
 one()	# seed sector external free-space mkfs options
 {
-	local g=$1 sector=$2 ext=$3 left=$4 code; shift 4
+	local g=$1 sector=$2 ext=$3 left=$4 code bs; shift 4
 	mkdir -p "$T/$g/mnt" "$T/$g/cut"; cd "$T/$g" || return 1
-	$P ops "$g" "$NB" "$sector" >ops || return 1
+	if [ -n "${MORCEAUX:-}" ]; then
+		bs=$(grep -o 'size=1024' <<<"$*"); bs=${bs#size=}; $P pieces "$g" "$MORCEAUX" "$sector" "${bs:-4096}" >ops
+	else
+		$P ops "$g" "$NB" "$sector" >ops
+	fi || return 1
 	if [ -n "${MASQUE:-}${TAILLE:-}" ]; then
 		export -f lance
 		printf '#!/bin/bash\ncd "%s"; echo commit >rien; lance "$1" rien "$2" %s\n' "$T/$g" "$sector" >reprise; chmod +x reprise
@@ -66,6 +71,14 @@ essai()
 		[ -n "${GARDE:-}" ] && cp -r --sparse=always "$T/$1" "$GARDE"
 	fi
 }
+if [ -n "${MORCEAUX:-}" ]; then
+	essai $G 512 "" 4000000 -b size=1024 & essai $((G + 1)) 512 "" 15000000 &
+	essai $((G + 2)) 512 oui 3500000 -b size=1024 -m rmapbt=1 & essai $((G + 3)) 4096 "" 17000000 -s size=4096 -m rmapbt=1 &
+	wait
+	essai $((G + 4)) 512 oui 5000000 -b size=1024 -m reflink=0,rmapbt=0,finobt=0 & essai $((G + 5)) 512 "" "" -b size=1024 -d agcount=2 &
+	wait
+	[ ! -e "$T/echec" ]; exit
+fi
 essai $G 512 "" "" & essai $((G + 1)) 512 "" "" -b size=1024 -m rmapbt=1 &
 essai $((G + 2)) 4096 oui "" -s size=4096 & essai $((G + 3)) 512 oui "" -m reflink=0,rmapbt=0,finobt=0 &
 wait

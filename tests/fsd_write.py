@@ -3,6 +3,8 @@
 """Ecritures par xfsfsd.sys (tests/fsd/write.c), verifiees par Linux.
 
 fsd_write.py ops graine nombre secteur >operations
+fsd_write.py pieces graine nombre secteur bloc >operations : fichiers tres morceles,
+    raccourcis puis supprimes pendant que d'autres prennent leurs blocs
 fsd_write.py prepare operations dossier : fichiers deja la, dont des copies par
     reflink (lignes « have ») ; laisse peu de place si PLEIN=octets
 fsd_write.py check image operations journal-de-fsd_test
@@ -252,6 +254,57 @@ def make_ops(seed, count, sector):
     out("commit")
 
 
+def make_pieces(seed, count, sector, bs):
+    """Files in so many pieces that their list needs blocks of its own, cut shorter, then deleted,
+    while other files take the blocks that they gave back. The volume is nearly full."""
+    r = random.Random(seed)
+    print("create premier")
+    kept = ["premier"]
+    for i in range(count):
+        a, step = f"morceaux{i}", max(bs, sector)
+        n = r.choice((30, 300, 1500, 3000))
+        places = list(range(n))
+        if r.random() < .4:
+            r.shuffle(places)
+        for j in places:
+            print("write", a, 2 * j * step, step, r.randrange(256), r.choice("dddddc") if i % 2 else "d")
+
+        def pause():
+            print(r.choice(("commit", "remount", "commit", f"sync {a}", "trim 0", f"hash {a}", f"hash {a}")))
+
+        def take(what):
+            p = f"{what}{i}"
+            print("write", p, 0, int(n * step * r.choice((.3, .9, 1.2))), r.randrange(256), r.choice("cd") if step == sector else "c")
+            kept.append(p)
+        pause()
+        size = 2 * n * step
+        for part in sorted((r.choice((0, .01, .1, .5, .9, .99)) for _ in range(r.choice((1, 1, 2, 3)))), reverse=True):
+            size = int(size * part) // r.choice((1, step)) * 1
+            print("truncate", a, size)
+            if r.random() < .6:
+                pause()
+            take("prend" + str(len(kept)) + "-")
+            if r.random() < .6:
+                pause()
+        end = r.random()
+        if end < .6:
+            print("rm", a, r.choice("dch"))
+        elif end < .8:
+            print("replace", a, r.choice((0, 9000)), 7)
+            print("rm", a, "d")
+        else:
+            print("mv", "premier", a)
+            print("create premier")
+        if r.random() < .6:
+            pause() if end >= .8 else print(r.choice(("commit", "remount")))
+        take("suit")
+        for p in kept[1:]:
+            print("hash", p)
+        while len(kept) > 5:
+            print("rm", kept.pop(r.randrange(1, len(kept))), "d")
+    print("commit")
+
+
 def sha(b):
     return hashlib.sha1(b).hexdigest()
 
@@ -468,6 +521,8 @@ def cut(base, trace, opsfile, log, work, seed, tries):
 if __name__ == "__main__":
     if sys.argv[1] == "ops":
         make_ops(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
+    elif sys.argv[1] == "pieces":
+        make_pieces(*map(int, sys.argv[2:6]))
     elif sys.argv[1] == "prepare":
         prepare(*sys.argv[2:4])
     elif sys.argv[1] == "check":

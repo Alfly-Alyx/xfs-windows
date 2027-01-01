@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * xfsfmt.dll: adds XFS to VolFormat (https://github.com/Alfly-Alyx/VolFormat). The
+ * xfsfmt.dll: adds XFS to VolFormat (https://github.com/Alfly-Alyx/VolFormat-windows). The
  * filesystem is created by the code of mkfs.xfs, without changing its default values.
  */
 #include <stdio.h>
