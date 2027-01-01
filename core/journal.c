@@ -175,6 +175,9 @@ on_dirtied(
 
 	if (j && j->on)
 		j->cached_bytes += BBTOB(bp->b_length);
+	/* its copy until it reaches its place, and struct logged */
+	if (j && j->on)
+		xc_commit_needs += DIV_ROUND_UP(BBTOB(bp->b_length), 4096) * 4300ULL;
 }
 
 /* libxfs has just written this buffer to memory (disk.c). */
@@ -709,6 +712,7 @@ journal_gather(
 {
 	libxfs_bcache_flush();
 	j->cached_bytes = 0;
+	xc_commit_needs = 0;		/* the cache is the one of all volumes */
 }
 
 int

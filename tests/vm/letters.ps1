@@ -9,6 +9,9 @@ function Now($name) { "$((Get-Partition -DiskNumber (Number $name) -EA 0 | ? Dri
 function Seen($l) { [bool]("$l" -and ((mountvol) -match "^\s+${l}:")) }
 # the values of the mount manager: letters, and "#", which means no letter
 function Kept { $k = Get-Item HKLM:\SYSTEM\MountedDevices; "$(@($k.Property | ? { $_ -notlike '\??\*' } | % { $_ -replace '\\DosDevices\\' -replace '^(#.{9}).*', '$1' } | sort) -join ' ')" }
+# "mountvol /R", then by hand what it keeps for a Linux type: see the limits in README.md
+function Forget { mountvol /R; $was = Kept; $k = Get-Item HKLM:\SYSTEM\MountedDevices; $here = @(Get-Volume | ? DriveLetter | % { "\DosDevices\$($_.DriveLetter):" })
+  $k.Property | ? { $_ -like '#*' -or ($_ -like '\DosDevices\?:' -and $_ -notin $here) } | % { Remove-ItemProperty -LiteralPath $k.PSPath -Name $_ }; Write-Host "  oubliee : $was ; $(Kept)" }
 function Relation($l, $was) { if (!$l) { 'aucune' } elseif ($l -eq $was) { 'la meme' } else { 'une autre' } }
 
 function Make($name, $style, $fs, $type) {
@@ -34,8 +37,8 @@ function Follow($name) {
   $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $(Kept)"
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"
   Detach $name; mountvol /N; "mountvol /N, disque connu = $(Relation (Attach $name) $m)"; Detach $name
-  mountvol /R; Write-Host "  oubliee : $(Kept)"; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
-  mountvol /R; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
+  Forget; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
+  Forget; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
 
 $dir = "$env:ProgramFiles\XFS for Windows"
 Title 'preparation'; Make PRIS MBR NTFS

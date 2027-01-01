@@ -44,7 +44,9 @@ static PVOID pool(SIZE_T n)
 	PVOID	p;
 
 	fail_in = 0;
+	rich = TRUE;
 	p = ((PVOID (NTAPI *)(POOL_TYPE, SIZE_T, ULONG))mock_symbol("ExAllocatePoolWithTag"))(PagedPool, n, 'tseT');
+	rich = FALSE;
 	fail_in = f;
 	return p;
 }

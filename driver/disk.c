@@ -39,30 +39,18 @@ io_done(PDEVICE_OBJECT dev, PIRP irp, PVOID event)
 	return STATUS_MORE_PROCESSING_REQUIRED;		/* freed by the caller */
 }
 
-/* Read or write len bytes of a locked MDL, starting at skip. */
-NTSTATUS
-disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
-	 ULONGLONG off, ULONG_PTR *done)
+/* part: exactly the bytes to transfer. The IRP and the MDL stay to the caller. */
+static NTSTATUS
+transfer(PDEVICE_OBJECT dev, PIRP irp, UCHAR major, PMDL part, ULONGLONG off, ULONG_PTR *done)
 {
-	PUCHAR			va = (PUCHAR)MmGetMdlVirtualAddress(mdl) + skip;
+	ULONG			len = MmGetMdlByteCount(part);
 	PIO_STACK_LOCATION	sp;
 	KEVENT			event;
-	PMDL			part;
-	PIRP			irp;
 	NTSTATUS		status;
 
-	part = IoAllocateMdl(va, len, FALSE, FALSE, NULL);
-	if (!part)
-		return STATUS_INSUFFICIENT_RESOURCES;
-	IoBuildPartialMdl(mdl, part, va, len);
-	irp = IoAllocateIrp(dev->StackSize, FALSE);
-	if (!irp) {
-		IoFreeMdl(part);
-		return STATUS_INSUFFICIENT_RESOURCES;
-	}
 	KeInitializeEvent(&event, NotificationEvent, FALSE);
 	irp->MdlAddress = part;
-	irp->UserBuffer = va;
+	irp->UserBuffer = MmGetMdlVirtualAddress(part);
 	irp->Flags = IRP_NOCACHE | (major == IRP_MJ_READ ? IRP_READ_OPERATION :
 				    IRP_WRITE_OPERATION);
 	irp->RequestorMode = KernelMode;
@@ -84,8 +72,104 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 		*done = irp->IoStatus.Information;
 	else if (NT_SUCCESS(status) && irp->IoStatus.Information != len)
 		status = STATUS_END_OF_MEDIA;
+	return status;
+}
+
+/* Read or write len bytes of a locked MDL, starting at skip. */
+NTSTATUS
+disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
+	 ULONGLONG off, ULONG_PTR *done)
+{
+	PUCHAR		va = (PUCHAR)MmGetMdlVirtualAddress(mdl) + skip;
+	PMDL		part;
+	PIRP		irp;
+	NTSTATUS	status;
+
+	part = IoAllocateMdl(va, len, FALSE, FALSE, NULL);
+	if (!part)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	IoBuildPartialMdl(mdl, part, va, len);
+	irp = IoAllocateIrp(dev->StackSize, FALSE);
+	if (!irp) {
+		IoFreeMdl(part);
+		return STATUS_INSUFFICIENT_RESOURCES;
+	}
+	status = transfer(dev, irp, major, part, off, done);
 	IoFreeIrp(irp);
 	IoFreeMdl(part);
+	return status;
+}
+
+/*
+ * When Windows has no memory left: the same, in small pieces, with a request kept for this since
+ * the mount. What the cache and the journal hold must reach the disk, above all then.
+ */
+#define PIECE	(64U << 10)
+
+BOOLEAN
+spare_init(struct vcb *vcb)
+{
+	KeInitializeEvent(&vcb->spare_free, SynchronizationEvent, TRUE);
+	vcb->spare_irp = IoAllocateIrp(vcb->target->StackSize, FALSE);
+	/* at the end of a page, a piece covers one more page */
+	vcb->spare_mdl = IoAllocateMdl((PVOID)(ULONG_PTR)(PAGE_SIZE - 1), PIECE + 1, FALSE, FALSE, NULL);
+	vcb->has_spare = vcb->spare_irp && vcb->spare_mdl;
+	return vcb->has_spare;
+}
+
+void
+spare_free(struct vcb *vcb)
+{
+	if (vcb->spare_irp)
+		IoFreeIrp(vcb->spare_irp);
+	if (vcb->spare_mdl)
+		IoFreeMdl(vcb->spare_mdl);
+}
+
+static PIRP
+spare_take(struct vcb *vcb)
+{
+	if (!vcb->has_spare)			/* the mount failed */
+		return NULL;
+	KeWaitForSingleObject(&vcb->spare_free, Executive, KernelMode, FALSE, NULL);
+	IoReuseIrp(vcb->spare_irp, STATUS_SUCCESS);
+	return vcb->spare_irp;
+}
+
+/* mdl: see disk_mdl(); NULL: buf, in nonpaged memory. */
+static NTSTATUS
+spare_io(struct vcb *vcb, UCHAR major, PMDL mdl, PVOID buf, ULONG len, ULONGLONG off,
+	 ULONG_PTR *done)
+{
+	PUCHAR		va = buf;
+	PMDL		part = vcb->spare_mdl;
+	ULONG		at, now;
+	ULONG_PTR	one;
+	NTSTATUS	status = STATUS_SUCCESS;
+
+	if (done)
+		*done = 0;
+	for (at = 0; at < len && NT_SUCCESS(status); at += now) {
+		now = min(len - at, PIECE);
+		if (!spare_take(vcb))
+			return STATUS_INSUFFICIENT_RESOURCES;
+		MmInitializeMdl(part, va + at, now);
+		if (mdl)
+			IoBuildPartialMdl(mdl, part, va + at, now);
+		else
+			MmBuildMdlForNonPagedPool(part);
+		status = transfer(vcb->target, vcb->spare_irp, major, part, off + at, &one);
+		if (mdl)
+			MmPrepareMdlForReuse(part);
+		KeSetEvent(&vcb->spare_free, IO_NO_INCREMENT, FALSE);
+		if (done)
+			*done += one;
+		if (NT_SUCCESS(status) && one != now) {
+			if (!done)
+				status = STATUS_END_OF_MEDIA;
+			break;
+		}
+	}
 	return status;
 }
 
@@ -126,22 +210,42 @@ disk_read(PDEVICE_OBJECT dev, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 	return status;
 }
 
-/* Same memory; off and len are multiples of the sector. */
+/* Same memory. To write, off and len are multiples of the sector. */
 NTSTATUS
-disk_write(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off)
+vol_buf(struct vcb *vcb, UCHAR major, PVOID buf, ULONG len, ULONGLONG off)
 {
-	return aligned(dev, IRP_MJ_WRITE, buf, len, off);
+	NTSTATUS	status;
+
+	status = major == IRP_MJ_READ ? disk_read(vcb->target, vcb->sector, buf, len, off) :
+		 aligned(vcb->target, major, buf, len, off);
+	if (status == STATUS_INSUFFICIENT_RESOURCES && !((off | len) & (vcb->sector - 1)))
+		status = spare_io(vcb, major, NULL, buf, len, off, NULL);
+	return status;
+}
+
+static NTSTATUS
+plain_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
+	  ULONG_PTR *done)
+{
+	NTSTATUS	status = disk_mdl(vcb->target, major, mdl, skip, len, off, done);
+
+	if (status == STATUS_INSUFFICIENT_RESOURCES)
+		status = spare_io(vcb, major, mdl, (PUCHAR)MmGetMdlVirtualAddress(mdl) + skip,
+				  len, off, done);
+	return status;
 }
 
 /* Flush the cache of the disk itself. */
-NTSTATUS
-disk_flush(PDEVICE_OBJECT dev)
+static NTSTATUS
+disk_flush(struct vcb *vcb)
 {
+	PDEVICE_OBJECT	dev = vcb->target;
 	PIRP		irp = IoAllocateIrp(dev->StackSize, FALSE);
+	BOOLEAN		spare = !irp;
 	KEVENT		event;
 	NTSTATUS	status;
 
-	if (!irp)
+	if (spare && !(irp = spare_take(vcb)))
 		return STATUS_INSUFFICIENT_RESOURCES;
 	KeInitializeEvent(&event, NotificationEvent, FALSE);
 	irp->RequestorMode = KernelMode;
@@ -151,7 +255,10 @@ disk_flush(PDEVICE_OBJECT dev)
 	(void)send(dev, irp);
 	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 	status = irp->IoStatus.Status;
-	IoFreeIrp(irp);
+	if (spare)
+		KeSetEvent(&vcb->spare_free, IO_NO_INCREMENT, FALSE);
+	else
+		IoFreeIrp(irp);
 	/* a disk without a cache may not know this command */
 	return status == STATUS_INVALID_DEVICE_REQUEST || status == STATUS_NOT_SUPPORTED ||
 	       status == STATUS_NOT_IMPLEMENTED ? STATUS_SUCCESS : status;
@@ -186,14 +293,16 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
  * waits for an APC.
  */
 NTSTATUS
-media_count(PDEVICE_OBJECT dev, PULONG count)
+media_count(struct vcb *vcb, PULONG count)
 {
+	PDEVICE_OBJECT		dev = vcb->target;
 	PIRP			irp = IoAllocateIrp(dev->StackSize, FALSE);
+	BOOLEAN			spare = !irp;
 	PIO_STACK_LOCATION	sp;
 	KEVENT			event;
 	NTSTATUS		status;
 
-	if (!irp)
+	if (spare && !(irp = spare_take(vcb)))
 		return STATUS_INSUFFICIENT_RESOURCES;
 	KeInitializeEvent(&event, NotificationEvent, FALSE);
 	irp->RequestorMode = KernelMode;
@@ -210,7 +319,10 @@ media_count(PDEVICE_OBJECT dev, PULONG count)
 	status = irp->IoStatus.Status;
 	if (NT_SUCCESS(status) && irp->IoStatus.Information != sizeof(*count))
 		status = STATUS_NOT_SUPPORTED;
-	IoFreeIrp(irp);
+	if (spare)
+		KeSetEvent(&vcb->spare_free, IO_NO_INCREMENT, FALSE);
+	else
+		IoFreeIrp(irp);
 	return status;
 }
 
@@ -232,7 +344,7 @@ media_kept(struct vcb *vcb)
 	KeQuerySystemTimePrecise(&now);
 	if (now.QuadPart >= vcb->media_seen && now.QuadPart - vcb->media_seen < MEDIA_STAYS)
 		return TRUE;
-	if (!NT_SUCCESS(media_count(vcb->target, &count)) || count != vcb->media) {
+	if (!NT_SUCCESS(media_count(vcb, &count)) || count != vcb->media) {
 		vcb->media_seen = 0;
 		if (!(vcb->flags & VCB_DISMOUNTED))		/* not for the mount that follows */
 			vcb->vpb->RealDevice->Flags |= DO_VERIFY_VOLUME;
@@ -274,7 +386,7 @@ vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
 {
 	FOR_VOLUME(STAT_READ, vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
 			vcb->masked && off < MASK_SIZE ? mask_read(vcb, buf, len, off) :
-			disk_read(vcb->target, sector, buf, len, off));
+			vol_buf(vcb, IRP_MJ_READ, buf, len, off));
 }
 
 /* An encrypted volume is only read. */
@@ -309,7 +421,7 @@ mask_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLON
 	to = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority | MdlMappingNoExecute);
 	if (!to)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	status = disk_mdl(vcb->target, major, mdl, skip, len, off, done);
+	status = plain_mdl(vcb, major, mdl, skip, len, off, done);
 	if (NT_SUCCESS(status) && !off && len >= MASK_SIZE)
 		mask_remove(to + skip);
 	return status;
@@ -346,9 +458,9 @@ vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG
 {
 	FOR_VOLUME(major == IRP_MJ_READ ? STAT_READ : STAT_WRITE, vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
 			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
-			major == IRP_MJ_READ ? disk_mdl(vcb->target, major, mdl, skip, len, off, done) :
+			major == IRP_MJ_READ ? plain_mdl(vcb, major, mdl, skip, len, off, done) :
 			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
-			write_result(vcb, disk_mdl(vcb->target, major, mdl, skip, len, off, done)));
+			write_result(vcb, plain_mdl(vcb, major, mdl, skip, len, off, done)));
 }
 
 NTSTATUS
@@ -363,14 +475,14 @@ vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
 			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
 			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
-			disk_write(vcb->target, buf, len, off)));
+			vol_buf(vcb, IRP_MJ_WRITE, buf, len, off)));
 }
 
 NTSTATUS
 vol_flush(struct vcb *vcb)
 {
 	FOR_VOLUME(STAT_FLUSH, vcb->suspect ? STATUS_IO_DEVICE_ERROR :
-			write_result(vcb, disk_flush(vcb->target)));
+			write_result(vcb, disk_flush(vcb)));
 }
 
 /* The I/O manager frees irp->MdlAddress at the end of the request. */

@@ -22,13 +22,13 @@ static struct extra *
 read_extra(struct xc_inode *ip)
 {
 	unsigned int	len = EXTRA_MAX;
-	struct extra	*x = fsd_alloc(EXTRA_MAX + 2);	/* two zeros at the end */
+	struct extra	*x = calloc(1, EXTRA_MAX + 2);	/* two zeros at the end */
 
 	if (!x)
 		return NULL;
 	if (xc_getxattr(ip, LINK_XATTR, x, &len) || len <= sizeof(*x) ||
 	    len > EXTRA_MAX || !x->version || x->version > 3) {
-		fsd_free(x);
+		free(x);
 		return NULL;
 	}
 	RtlZeroMemory((PUCHAR)x + len, EXTRA_MAX + 2 - len);
@@ -122,19 +122,21 @@ read_reparse(struct xc_inode *ip, REPARSE_DATA_BUFFER *r, ULONG *size)
 	char		*link;
 	int		error;
 
+	if (!x && krt_refused())
+		return -ENOMEM;
 	if (x && x->version != 3) {
 		*size = fill_extra(x, r);
-		fsd_free(x);
+		free(x);
 		return 0;
 	}
-	fsd_free(x);
-	link = fsd_alloc(XC_LINK_MAX + 1);
+	free(x);
+	link = calloc(1, XC_LINK_MAX + 1);
 	if (!link)
 		return -ENOMEM;
 	error = xc_readlink(ip, link);
 	if (!error)
 		*size = fill_reparse(link, r);
-	fsd_free(link);
+	free(link);
 	return error;
 }
 
@@ -154,7 +156,7 @@ leads_to_dir(struct vcb *vcb, struct xc_inode *ip, uint64_t parent)
 	int		links = 0;
 	SIZE_T		rest;
 
-	b = fsd_alloc(sizeof(*b));
+	b = calloc(1, sizeof(*b));
 	if (!b || xc_readlink(ip, b->path))
 		goto out;
 	p = b->path;
@@ -209,7 +211,7 @@ leads_to_dir(struct vcb *vcb, struct xc_inode *ip, uint64_t parent)
 out:
 	if (dir)
 		xc_iput(dir);
-	fsd_free(b);
+	free(b);
 	return is_dir;
 }
 
@@ -236,7 +238,7 @@ attributes_of(struct vcb *vcb, struct xc_inode *ip, const struct xc_stat *st,
 			*tag = x->tag;
 		if (x ? x->is_dir : leads_to_dir(vcb, ip, parent))
 			a |= FILE_ATTRIBUTE_DIRECTORY;
-		fsd_free(x);
+		free(x);
 		break;
 	default:		/* pipe, socket, device */
 		a |= FILE_ATTRIBUTE_SYSTEM;

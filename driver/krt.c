@@ -6,19 +6,141 @@
 #include <ntifs.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include "../core/xfs_core.h"
 
 NTKERNELAPI VOID NTAPI KeQuerySystemTimePrecise(PLARGE_INTEGER time);
 
 #define TAG_CORE	'cSFX'
 
+/*
+ * Memory kept for the day Windows has none left. An operation of the core that has begun to change
+ * the metadata must reach its end, or the volume is lost until the next mount: it takes here what
+ * Windows refuses. None begins when this is not nearly whole: see krt_ready().
+ */
+#define CHUNK		(512U << 10)	/* more than a record of the journal */
+#define CHUNKS		8
+
+struct chunk {			/* given from start to end, and whole again once all is freed */
+	struct chunk	*next;
+	ULONG		used;
+	LONG		blocks;
+};
+
 struct block {			/* aligned to 16 bytes */
 	size_t		size;
 	void		*owner;		/* volume, or NULL */
 	struct block	*next, *prev;
+	struct chunk	*chunk;		/* of the reserve, or NULL */
+	void		*pad;
 };
 
 extern void	*libxfs_owner;
-static struct block	*blocks;	/* those that have an owner; global.core protects them */
+/* global.core protects all of this */
+static struct block	*blocks;	/* those that have an owner */
+static struct chunk	*whole, *current;
+static ULONG		nr_whole;
+
+static struct block *reserve_take(size_t size)
+{
+	struct block	*b;
+
+	size = (size + 15) & ~(size_t)15;
+	if (size > CHUNK - sizeof(struct block))
+		return NULL;
+	if (!current || current->used + size > CHUNK) {
+		if (!whole)
+			return NULL;
+		current = whole;
+		whole = whole->next;
+		nr_whole--;
+		current->used = (sizeof(*current) + 15) & ~15U;
+		current->blocks = 0;
+	}
+	b = (struct block *)((PUCHAR)current + current->used);
+	b->chunk = current;
+	current->used += (ULONG)size;
+	current->blocks++;
+	return b;
+}
+
+/* A commit is never refused: the copies of what has changed since the last one are added. */
+static ULONG reserve_goal(void)
+{
+	return CHUNKS + (ULONG)(xc_commit_needs / (CHUNK - 2 * PAGE_SIZE)) + !!xc_commit_needs;
+}
+
+static void reserve_give(struct chunk *c)
+{
+	if (--c->blocks)
+		return;
+	if (c == current)
+		current = NULL;
+	if (nr_whole >= reserve_goal()) {
+		ExFreePoolWithTag(c, TAG_CORE);
+		return;
+	}
+	c->next = whole;
+	whole = c;
+	nr_whole++;
+}
+
+static void reserve_fill(void)
+{
+	ULONG		goal = reserve_goal();
+	struct chunk	*c;
+
+	while (nr_whole > goal) {
+		c = whole;
+		whole = c->next;
+		nr_whole--;
+		ExFreePoolWithTag(c, TAG_CORE);
+	}
+	while (nr_whole < goal) {
+		c = ExAllocatePoolWithTag(NonPagedPoolNx, CHUNK, TAG_CORE);
+		if (!c)
+			break;
+		c->next = whole;
+		whole = c;
+		nr_whole++;
+	}
+}
+
+static BOOLEAN	begun, changed, refused;
+
+/* Before each job of the core. */
+void krt_begin(void)
+{
+	xc_no_memory = false;
+	changed = refused = FALSE;
+	reserve_fill();
+	begun = nr_whole + CHUNKS / 4 >= reserve_goal();
+}
+
+/*
+ * Before each operation of the core: can it reach its end? A job that has changed something is
+ * never stopped in the middle.
+ */
+int krt_ready(enum xc_need need)
+{
+	BOOLEAN	half;
+
+	reserve_fill();
+	if (need == XC_TO_KEEP)
+		return nr_whole + CHUNKS / 4 >= reserve_goal();
+	half = nr_whole + CHUNKS / 2 >= reserve_goal();
+	if (!changed && !(half && (begun || need == XC_TO_FINISH))) {
+		refused = TRUE;
+		return 0;
+	}
+	if (need != XC_TO_READ)
+		changed = TRUE;
+	return 1;
+}
+
+BOOLEAN krt_refused(void)
+{
+	return refused;
+}
 
 void *malloc(size_t size)
 {
@@ -28,8 +150,12 @@ void *malloc(size_t size)
 		return NULL;
 	/* Nonpaged: the core is called during paging reads. */
 	b = ExAllocatePoolWithTag(NonPagedPoolNx, size + sizeof(*b), TAG_CORE);
-	if (!b)
+	if (b)
+		b->chunk = NULL;
+	else if (!(b = reserve_take(size + sizeof(*b)))) {
+		xc_no_memory = true;
 		return NULL;
+	}
 	b->size = size;
 	b->owner = libxfs_owner;
 	if (b->owner) {
@@ -52,7 +178,10 @@ static void free_block(struct block *b)
 		if (b->next)
 			b->next->prev = b->prev;
 	}
-	ExFreePoolWithTag(b, TAG_CORE);
+	if (b->chunk)
+		reserve_give(b->chunk);
+	else
+		ExFreePoolWithTag(b, TAG_CORE);
 }
 
 void free(void *p)

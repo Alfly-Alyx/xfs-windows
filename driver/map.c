@@ -59,6 +59,8 @@ make_room(struct fcb *fcb, ULONG nr)
 		return FALSE;
 	bigger = fsd_alloc(max * sizeof(*bigger));
 	if (!bigger)
+		bigger = fsd_alloc((max = nr) * sizeof(*bigger));
+	if (!bigger)
 		return FALSE;
 	if (fcb->nr_map)
 		RtlCopyMemory(bigger, fcb->map, fcb->nr_map * sizeof(*bigger));
@@ -66,6 +68,12 @@ make_room(struct fcb *fcb, ULONG nr)
 	fcb->map = bigger;
 	fcb->max_map = max;
 	return TRUE;
+}
+
+BOOLEAN
+map_room(struct fcb *fcb, ULONG nr)
+{
+	return make_room(fcb, fcb->nr_map + nr + 3);
 }
 
 NTSTATUS

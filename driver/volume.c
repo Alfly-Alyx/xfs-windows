@@ -31,7 +31,7 @@ init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind)
 	return STATUS_SUCCESS;
 }
 
-static void
+void
 uninit_fcb(struct fcb *fcb)
 {
 	FsRtlTeardownPerStreamContexts(&fcb->header);
@@ -261,6 +261,7 @@ free_vcb(struct vcb *vcb)
 	if (vcb->spare_vpb)
 		ExFreePoolWithTag(vcb->spare_vpb, ' bpV');
 	ExDeleteResourceLite(&vcb->lock);
+	spare_free(vcb);
 	luks_free(vcb->crypt);
 	ObDereferenceObject(vcb->target);
 	IoDeleteDevice(vcb->device);
@@ -353,7 +354,7 @@ can_write(struct vcb *vcb, const UCHAR *super)
 	if (vcb->crypt || global.read_only || block < vcb->sector || sector < vcb->sector)
 		return FALSE;
 	/* like FAT: another error does not mean that the disk is protected */
-	status = vol_ioctl(vcb, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0);
+	status = seen(vol_ioctl(vcb, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0), &vcb->no_memory);
 	trace("writable", status);
 	return status != STATUS_MEDIA_WRITE_PROTECTED;
 }
@@ -367,8 +368,8 @@ can_vanish(struct vcb *vcb)
 {
 	STORAGE_HOTPLUG_INFO	info;
 
-	if (!NT_SUCCESS(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &info,
-				  sizeof(info))))
+	if (!NT_SUCCESS(seen(vol_ioctl(vcb, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &info,
+				       sizeof(info)), &vcb->no_memory)))
 		return !!(vcb->target->Characteristics & FILE_REMOVABLE_MEDIA);
 	return !info.WriteCacheEnableOverride &&
 	       ((vcb->target->Characteristics & FILE_REMOVABLE_MEDIA) || info.MediaRemovable ||
@@ -379,34 +380,40 @@ struct disk_part {
 	PDEVICE_OBJECT	dev;
 	struct crypt	*crypt;
 	ULONG		sector;
+	BOOLEAN		no_memory;
 };
 
 static int
 read_part(void *ctx, void *buf, uint32_t len, uint64_t off)
 {
 	struct disk_part	*p = ctx;
+	NTSTATUS		status;
 
-	return !NT_SUCCESS(p->crypt ? luks_read(p->crypt, p->dev, p->sector, buf, len, off) :
-			   disk_read(p->dev, p->sector, buf, len, off));
+	status = p->crypt ? luks_read(p->crypt, p->dev, p->sector, buf, len, off) :
+			    disk_read(p->dev, p->sector, buf, len, off);
+	if (status == STATUS_INSUFFICIENT_RESOURCES)
+		p->no_memory = TRUE;
+	return !NT_SUCCESS(status);
 }
 
-/* Only an old XFS superblock is left: this disk belongs to something else. */
-static BOOLEAN
+/* STATUS_UNRECOGNIZED_VOLUME: only an old XFS superblock is left, this disk belongs to something else. */
+static NTSTATUS
 is_replaced(PDEVICE_OBJECT target, struct crypt *crypt, ULONG sector, ULONGLONG size,
 	    BOOLEAN suspect)
 {
-	struct disk_part	part = { target, crypt, sector };
+	struct disk_part	part = { target, crypt, sector, FALSE };
 	PUCHAR			buf = ExAllocatePoolWithTag(NonPagedPoolNx, OTHER_SIZE, TAG_FSD);
 	const char		*name = NULL;
 
-	if (buf) {
-		name = other_system(read_part, &part, buf, size, suspect);
-		ExFreePoolWithTag(buf, TAG_FSD);
-	}
+	if (!buf)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	name = other_system(read_part, &part, buf, size, suspect);
+	ExFreePoolWithTag(buf, TAG_FSD);
 	if (name)
 		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
 			   "xfsfsd: old XFS superblock under %s, not mounted\n", name);
-	return name != NULL;
+	return name ? STATUS_UNRECOGNIZED_VOLUME :
+	       part.no_memory ? STATUS_INSUFFICIENT_RESOURCES : STATUS_SUCCESS;
 }
 
 static NTSTATUS
@@ -436,9 +443,9 @@ mount_volume(PIO_STACK_LOCATION sp)
 	status = disk_ioctl(target, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0,
 			    &length, sizeof(length));
 	if (!NT_SUCCESS(status))
-		return STATUS_UNRECOGNIZED_VOLUME;
+		return status == STATUS_INSUFFICIENT_RESOURCES ? status : STATUS_UNRECOGNIZED_VOLUME;
 
-	super = ExAllocatePoolWithTag(NonPagedPoolNx, geometry.BytesPerSector, TAG_FSD);
+	super = ExAllocatePoolWithTag(NonPagedPoolNx, 2 * geometry.BytesPerSector, TAG_FSD);
 	if (!super)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	status = disk_read(target, geometry.BytesPerSector, super,
@@ -453,9 +460,9 @@ mount_volume(PIO_STACK_LOCATION sp)
 				   geometry.BytesPerSector, 0);
 		trace("mount of an unlocked volume", status);
 	}
-	if (NT_SUCCESS(status) && (RtlCompareMemory(super, "XFSB", 4) != 4 ||
-	    is_replaced(target, crypt, geometry.BytesPerSector, length.Length.QuadPart, FALSE)))
-		status = STATUS_UNRECOGNIZED_VOLUME;
+	if (NT_SUCCESS(status))
+		status = RtlCompareMemory(super, "XFSB", 4) != 4 ? STATUS_UNRECOGNIZED_VOLUME :
+			 is_replaced(target, crypt, geometry.BytesPerSector, length.Length.QuadPart, FALSE);
 	if (NT_SUCCESS(status))
 		status = IoCreateDevice(global.driver, sizeof(*vcb), NULL,
 				FILE_DEVICE_DISK_FILE_SYSTEM, 0, FALSE, &device);
@@ -484,8 +491,9 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InitializeListHead(&vcb->fcbs);
 	InitializeListHead(&vcb->notify);
 	InitializeListHead(&vcb->link);
+	(void)spare_init(vcb);
 	vcb->removable = (vpb->RealDevice->Characteristics & FILE_REMOVABLE_MEDIA) &&
-			 NT_SUCCESS(media_count(target, &vcb->media));
+			 NT_SUCCESS(seen(media_count(vcb, &vcb->media), &vcb->no_memory));
 	vcb->writable = can_write(vcb, super);
 	vcb->exposed = vcb->writable && !find_areas(vcb);
 	if (can_vanish(vcb))
@@ -497,7 +505,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 	vcb->by_ino = ExAllocatePoolWithTag(NonPagedPoolNx, INO_BUCKETS * sizeof(*vcb->by_ino), TAG_FSD);
 	for (i = 0; vcb->by_ino && i < INO_BUCKETS; i++)
 		InitializeListHead(&vcb->by_ino[i]);
-	if (NT_SUCCESS(status) && (!vcb->spare_vpb || !vcb->by_ino))
+	if (NT_SUCCESS(status) && (!vcb->spare_vpb || !vcb->has_spare || !vcb->by_ino ||
+				    vcb->no_memory))
 		status = STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status)) {
 		__try {			/* raises an exception when out of memory */
@@ -512,8 +521,10 @@ mount_volume(PIO_STACK_LOCATION sp)
 		job.error = 0;
 		status = core_run(do_mount, &job);
 	}
-	if (NT_SUCCESS(status) && job.error && is_replaced(target, crypt, vcb->sector, vcb->size, TRUE))
-		status = STATUS_UNRECOGNIZED_VOLUME;
+	if (NT_SUCCESS(status) && job.error)
+		status = core_status(job.error) == STATUS_INSUFFICIENT_RESOURCES ?
+			 STATUS_INSUFFICIENT_RESOURCES :
+			 is_replaced(target, crypt, vcb->sector, vcb->size, TRUE);
 	if (!NT_SUCCESS(status)) {
 		free_vcb(vcb);
 		return status;
@@ -585,11 +596,16 @@ dismount(struct vcb *vcb)
 	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
 	PLIST_ENTRY	e;
 	KIRQL		irql;
+	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
+	ULONG		i;
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
 	/* the last moment when Windows can be told that something could not be written */
-	flush_volume(vcb);
+	for (i = 0; i < 20 && flush_volume(vcb, FALSE) == STATUS_INSUFFICIENT_RESOURCES; i++)
+		KeDelayExecutionThread(KernelMode, FALSE, &pause);
+	if (i == 20)
+		flush_volume(vcb, TRUE);
 	if (vcb->dirty)
 		commit(vcb, FALSE);
 	IoAcquireVpbSpinLock(&irql);
@@ -721,20 +737,17 @@ BOOLEAN
 same_disk(struct vcb *vcb)
 {
 	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
-	PVOID		now = ExAllocatePoolWithTag(NonPagedPoolNx, vcb->sector, TAG_FSD);
+	PUCHAR		now = vcb->super + vcb->sector;		/* kept for this */
 	BOOLEAN		same = FALSE;
 	ULONG		media = 0;
 	LARGE_INTEGER	time;
 
-	if (!now)
-		return FALSE;
 	KeQuerySystemTimePrecise(&time);
 	/* the first answer can only say that the medium was replaced */
-	if (vcb->removable && !NT_SUCCESS(media_count(vcb->target, &media)))
-		(void)media_count(vcb->target, &media);
+	if (vcb->removable && !NT_SUCCESS(media_count(vcb, &media)))
+		(void)media_count(vcb, &media);
 	if (NT_SUCCESS(vol_read(vcb, vcb->sector, now, vcb->sector, 0)))
 		same = RtlCompareMemory(now, vcb->super, vcb->sector) == vcb->sector;
-	ExFreePoolWithTag(now, TAG_FSD);
 	if (same && vcb->vol)
 		same = xc_same_journal(vcb->vol) != 0;
 	if (same) {
@@ -799,7 +812,7 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	/* LUKS: never written, so nothing to give up. A dismount would erase the key. */
 	if (!vcb->crypt) {
 		/* a tool must find the disk up to date, with an empty journal */
-		status = flush_volume(vcb);
+		status = flush_volume(vcb, FALSE);
 		if (NT_SUCCESS(status) && vcb->dirty)
 			status = commit(vcb, TRUE);
 		/* the user already knows, and nothing more can be saved: let the disk go */
@@ -836,10 +849,11 @@ unlock_volume(struct vcb *vcb)
 	}
 	if (vcb->bad)
 		return;
+	vcb->no_memory = FALSE;
 	vcb->writable = can_write(vcb, vcb->super);
 	vcb->told_lost = 0;
 	vcb->suspect = FALSE;			/* the journal is replayed, after a flush */
-	if (!NT_SUCCESS(core_run(do_mount, &job)) || job.error)
+	if (vcb->no_memory || !NT_SUCCESS(core_run(do_mount, &job)) || job.error)
 		dismount(vcb);
 }
 

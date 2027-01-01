@@ -129,6 +129,11 @@ struct vcb {				/* extension of the volume device */
 	PDEVICE_OBJECT	device, target;
 	EX_RUNDOWN_REF	disk_use;		/* transfers in progress; see vol_read() */
 	PVPB		vpb, spare_vpb;
+	PIRP		spare_irp;		/* see spare_io() */
+	PMDL		spare_mdl;
+	KEVENT		spare_free;
+	BOOLEAN		has_spare;
+	BOOLEAN		no_memory;		/* something about the disk could not be asked */
 	ERESOURCE	lock;
 	ULONG		flags;
 	LONG		opens, handles;
@@ -161,7 +166,7 @@ struct vcb {				/* extension of the volume device */
 	LONG		announced;		/* Windows knows that it is mounted */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts, and held */
 	volatile LONG64	held;			/* blocks that a TRIM in progress keeps */
-	PVOID		super;			/* first sector, for verification */
+	PUCHAR		super;			/* first sector, and room to compare it with the disk */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
@@ -205,12 +210,20 @@ void	fsd_free(PVOID p);
 /* core_call.c: fn runs alone, on an expanded stack */
 NTSTATUS core_run(void (*fn)(void *), void *arg);
 void krt_free_owned(void *owner);	/* krt.c */
+void krt_begin(void);
+int krt_ready(enum xc_need need);
+/* In this job, something could not be read for lack of memory. */
+BOOLEAN krt_refused(void);
+/* In core_run only: Windows or the reserve. */
+void *calloc(size_t n, size_t size);
+void free(void *p);
 NTSTATUS core_status(int error);
 
 /* bitlocker.c */
 BOOLEAN	find_areas(struct vcb *vcb);
 BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
-BOOLEAN	has_bitlocker(struct vcb *vcb);
+NTSTATUS	has_bitlocker(struct vcb *vcb, BOOLEAN *yes);
+NTSTATUS	seen(NTSTATUS status, BOOLEAN *no_memory);
 
 /* mask.c */
 #define MASK_SIZE	512
@@ -250,11 +263,12 @@ NTSTATUS disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG l
 		ULONGLONG off, ULONG_PTR *done);
 NTSTATUS disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out,
 		ULONG out_len);
-NTSTATUS disk_write(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off);
-NTSTATUS media_count(PDEVICE_OBJECT dev, PULONG count);
+NTSTATUS vol_buf(struct vcb *vcb, UCHAR major, PVOID buf, ULONG len, ULONGLONG off);
+BOOLEAN	spare_init(struct vcb *vcb);	/* requests kept for the lack of memory */
+void	spare_free(struct vcb *vcb);
+NTSTATUS media_count(struct vcb *vcb, PULONG count);
 BOOLEAN	media_kept(struct vcb *vcb);		/* with vcb->disk_use */
 BOOLEAN	vol_kept(struct vcb *vcb);
-NTSTATUS disk_flush(PDEVICE_OBJECT dev);
 /* The same for the disk of a volume: STATUS_NO_SUCH_DEVICE once it has left. */
 NTSTATUS vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off);
 NTSTATUS vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
@@ -330,8 +344,9 @@ void	set_sizes(struct fcb *fcb, ULONGLONG size);
 NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size);
 NTSTATUS flush_file(struct fcb *fcb);
 void tell_lost_file(struct fcb *fcb, PUNICODE_STRING path);
-NTSTATUS flush_volume(struct vcb *vcb);		/* vcb->lock exclusive */
+NTSTATUS flush_volume(struct vcb *vcb, BOOLEAN last);		/* vcb->lock exclusive */
 NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
+BOOLEAN	map_room(struct fcb *fcb, ULONG nr);	/* that many more parts: map_set() can't fail */
 void	refresh_stat(struct fcb *fcb);		/* in core_run */
 void	update_free(struct vcb *vcb);		/* in core_run */
 LONG64	spare_blocks(struct vcb *vcb);
@@ -368,6 +383,7 @@ BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, in core_run */
 
 /* volume.c: in the first three, vcb->lock is exclusive */
 NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
+void uninit_fcb(struct fcb *fcb);
 void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 void	list_fcb(struct fcb *fcb);

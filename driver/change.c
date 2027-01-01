@@ -255,16 +255,24 @@ delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file)
 	struct vcb		*vcb = fcb->vcb;
 	struct remove_job	job = { vcb, fcb, name->parent, name->utf8, name->len };
 	LARGE_INTEGER		zero = { .QuadPart = 0 };
+	LARGE_INTEGER		pause = { .QuadPart = -1000000 };	/* 100 ms */
 	BOOLEAN			last = fcb->st.nlink <= 1;
-	NTSTATUS		status;
+	NTSTATUS		status = STATUS_SUCCESS;
+	ULONG			i;
 
 	if (!fcb->ip || !vcb->writable)
 		return STATUS_VOLUME_DISMOUNTED;
 	if (fcb->kind == FCB_FILE && last)
 		empty_file(fcb);
-	status = core_run(do_remove, &job);
-	if (NT_SUCCESS(status))
-		status = core_status(job.error);
+	/* no memory: the program that deletes is not told, so insist */
+	for (i = 0; i < 20; i++) {
+		status = core_run(do_remove, &job);
+		if (NT_SUCCESS(status))
+			status = core_status(job.error);
+		if (status != STATUS_INSUFFICIENT_RESOURCES)
+			break;
+		KeDelayExecutionThread(KernelMode, FALSE, &pause);
+	}
 	if (!NT_SUCCESS(status))
 		return status;
 	name->deleting = FALSE;

@@ -73,13 +73,13 @@ mask_read(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 	PUCHAR		tmp;
 	NTSTATUS	status;
 
-	status = disk_read(vcb->target, vcb->sector, buf, len, off);
+	status = vol_buf(vcb, IRP_MJ_READ, buf, len, off);
 	if (!NT_SUCCESS(status))
 		return status;
 	tmp = ExAllocatePoolWithTag(NonPagedPoolNx, MASK_SIZE, TAG_FSD);
 	if (!tmp)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	status = disk_read(vcb->target, vcb->sector, tmp, MASK_SIZE, 0);
+	status = vol_buf(vcb, IRP_MJ_READ, tmp, MASK_SIZE, 0);
 	if (NT_SUCCESS(status) && mask_remove(tmp))
 		RtlCopyMemory(buf, tmp + off, first);
 	ExFreePoolWithTag(tmp, TAG_FSD);
@@ -100,7 +100,7 @@ mask_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 		return STATUS_INSUFFICIENT_RESOURCES;
 	RtlCopyMemory(tmp, buf, len);
 	if (mask_put(tmp, vcb->sector, vcb->size))
-		status = disk_write(vcb->target, tmp, len, 0);
+		status = vol_buf(vcb, IRP_MJ_WRITE, tmp, len, 0);
 	ExFreePoolWithTag(tmp, TAG_FSD);
 	return status;
 }
@@ -151,6 +151,7 @@ mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG o
 	   PULONG_PTR done)
 {
 	NTSTATUS	status;
+	BOOLEAN		yes;
 
 	if (!buf || in_len < sizeof(ULONG))
 		return STATUS_INVALID_PARAMETER;
@@ -172,8 +173,9 @@ mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG o
 		if (vcb->mask_owner || (vcb->flags & VCB_LOCKED))
 			return STATUS_SHARING_VIOLATION;
 		/* now: BitLocker can have left since the mount */
-		if (has_bitlocker(vcb))
-			return STATUS_OBJECT_NAME_COLLISION;
+		status = has_bitlocker(vcb, &yes);
+		if (!NT_SUCCESS(status) || yes)
+			return NT_SUCCESS(status) ? STATUS_OBJECT_NAME_COLLISION : status;
 		status = set_mask(vcb, TRUE);
 		if (NT_SUCCESS(status))
 			vcb->mask_owner = file;
@@ -183,7 +185,10 @@ mask_fsctl(struct vcb *vcb, PFILE_OBJECT file, PULONG buf, ULONG in_len, ULONG o
 	case XFSWIN_MASK_QUERY:
 		if (out_len < sizeof(ULONG))
 			return STATUS_BUFFER_TOO_SMALL;
-		*buf = has_bitlocker(vcb);
+		status = has_bitlocker(vcb, &yes);
+		if (!NT_SUCCESS(status))
+			return status;
+		*buf = yes;
 		*done = sizeof(ULONG);
 		return STATUS_SUCCESS;
 	default:

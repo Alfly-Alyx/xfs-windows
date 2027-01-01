@@ -115,11 +115,14 @@ do_save_times(void *arg)
 	fcb->vcb->dirty = TRUE;
 }
 
+/* The dates stay to be written if no memory is left. */
 void
 save_times(struct fcb *fcb)
 {
 	if (fcb->new_times)
 		core_run(do_save_times, fcb);
+	if (fcb->new_times && fcb->ip && fcb->vcb->writable)
+		fcb->waiting = fcb->vcb->waiting = TRUE;
 }
 
 /* --- Content to the disk --- */
@@ -296,11 +299,16 @@ do_store(void *arg)
 		return;
 	}
 	/* what has its own place takes no block: it must not fail because the others are promised */
+	/* and its location must be known afterwards: no error is possible any more */
+	job->status = STATUS_INSUFFICIENT_RESOURCES;
+	if (!map_room(fcb, (ULONG)((end - first) / bs)))
+		return;
 	own = was >= 0 && !(fcb->st.shared && xc_is_shared(fcb->ip, first, end - first));
 	error = xc_allocate(fcb->ip, job->off, job->valid - job->off,
 			    own ? XC_ALL_PROMISED : promised + fcb->copies);
 	job->status = core_status(error);
-	if (error && !xc_writable(vcb->vol))
+	if (job->status == STATUS_INSUFFICIENT_RESOURCES ||	/* not begun */
+	    (error && !xc_writable(vcb->vol)))
 		return;
 	/* even after a failure, a part may have received blocks: fill them */
 	status = map_load(fcb, fcb->ip, first, ROUND_UP(job->valid, bs));
@@ -719,12 +727,17 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	/* wait for the current paging writes before giving their blocks back */
 	ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
 	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
-	set_sizes(fcb, size);
-	map_cut(fcb, ROUND_UP(size, fcb->vcb->info.block_size));
 	status = STATUS_SUCCESS;
 	/* also when it grows on the disk: no write may be left to bring it to this size */
 	if (size != fcb->disk_size || !fcb->trimmed)
 		status = run_size_job(do_resize, fcb, size);
+	if (status == STATUS_INSUFFICIENT_RESOURCES) {		/* nothing is changed */
+		ExReleaseResourceLite(&fcb->map_lock);
+		ExReleaseResourceLite(&fcb->paging);
+		return status;
+	}
+	set_sizes(fcb, size);
+	map_cut(fcb, ROUND_UP(size, fcb->vcb->info.block_size));
 	if (NT_SUCCESS(status))
 		fcb->trimmed = TRUE;
 	ExReleaseResourceLite(&fcb->map_lock);
@@ -898,6 +911,10 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 
 	if (!failed && !fcb->lost)
 		return;
+	if (status == STATUS_INSUFFICIENT_RESOURCES) {	/* Windows keeps the page, and tries again */
+		fcb->waiting = fcb->vcb->waiting = TRUE;
+		return;
+	}
 	ExAcquireFastMutex(&fcb->lost_lock);
 	if (failed) {
 		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
@@ -927,8 +944,10 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 				  (sp->Flags & SL_WRITE_THROUGH);
 	BOOLEAN		quick = (vcb->flags & VCB_HOTPLUG) &&
 				  !(sp->MinorFunction & IRP_MN_MDL);
+	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
+	ULONG		i;
 
 	if (irp->Flags & IRP_PAGING_IO) {
 		status = write_direct(fcb, irp->MdlAddress, off.QuadPart, len);
@@ -992,8 +1011,21 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 			 */
 			if (cached && (through || (quick && len >= PAGE_SIZE &&
 						   !(off.QuadPart & (PAGE_SIZE - 1))))) {
-				CcFlushCache(&fcb->section, &off, len, &ios);
+				/*
+				 * The cache has it: an error would have the program append it
+				 * twice. Without memory, it goes to the disk as soon as possible.
+				 */
+				for (i = 0; i < 20; i++) {
+					CcFlushCache(&fcb->section, &off, len, &ios);
+					if (ios.Status != STATUS_INSUFFICIENT_RESOURCES || !through)
+						break;
+					KeDelayExecutionThread(KernelMode, FALSE, &pause);
+				}
 				status = ios.Status;
+				if (status == STATUS_INSUFFICIENT_RESOURCES && !through) {
+					fcb->waiting = vcb->waiting = TRUE;
+					status = STATUS_SUCCESS;
+				}
 			} else if (cached && quick) {
 				fcb->waiting = vcb->waiting = TRUE;
 			}
@@ -1091,6 +1123,8 @@ flush_file(struct fcb *fcb)
 	if (fcb->section.DataSectionObject)
 		CcFlushCache(&fcb->section, NULL, 0, &ios);
 	save_times(fcb);
+	if (NT_SUCCESS(ios.Status) && fcb->new_times && fcb->waiting)
+		ios.Status = STATUS_INSUFFICIENT_RESOURCES;
 	if (fcb->lost) {
 		ExAcquireFastMutex(&fcb->lost_lock);
 		if (NT_SUCCESS(ios.Status) &&
@@ -1114,8 +1148,9 @@ tell_lost_file(struct fcb *fcb, PUNICODE_STRING path)
 	tell_lost(fcb->vcb, path);
 }
 
+/* last: what fails is lost */
 NTSTATUS
-flush_volume(struct vcb *vcb)
+flush_volume(struct vcb *vcb, BOOLEAN last)
 {
 	NTSTATUS	status = STATUS_SUCCESS, one;
 	PLIST_ENTRY	e, next;
@@ -1132,7 +1167,8 @@ flush_volume(struct vcb *vcb)
 			ExReleaseResourceLite(&fcb->resource);
 			if (!NT_SUCCESS(one)) {
 				status = one;
-				tell_lost_file(fcb, NULL);
+				if (last || one != STATUS_INSUFFICIENT_RESOURCES)
+					tell_lost_file(fcb, NULL);
 			}
 		}
 		next = e->Flink;
@@ -1206,7 +1242,7 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return status;
 	if (fcb->kind == FCB_VOLUME) {
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		status = flush_volume(vcb);
+		status = flush_volume(vcb, FALSE);
 		ExReleaseResourceLite(&vcb->lock);
 	} else if (fcb->kind == FCB_FILE) {
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
@@ -1236,7 +1272,7 @@ fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		if (!vcb->writable || (vcb->flags & VCB_DISMOUNTED))
 			continue;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		flush_volume(vcb);
+		flush_volume(vcb, FALSE);
 		trace("shutdown, files written", 0);
 		commit(vcb, TRUE);
 		ExReleaseResourceLite(&vcb->lock);
@@ -1287,6 +1323,7 @@ flush_waiting(struct vcb *vcb)
 	PLIST_ENTRY	e;
 	NTSTATUS	status;
 	ULONG		i, n;
+	BOOLEAN		later = FALSE;		/* no memory: in a second */
 
 	vcb->waiting = FALSE;
 	do {
@@ -1309,12 +1346,14 @@ flush_waiting(struct vcb *vcb)
 			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
 			ExReleaseResourceLite(&fcb->resource);
 			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-			if (!NT_SUCCESS(status))
+			if (status == STATUS_INSUFFICIENT_RESOURCES && !fcb->deleted)
+				later = fcb->waiting = vcb->waiting = TRUE;
+			else if (!NT_SUCCESS(status))
 				tell_lost_file(fcb, NULL);
 			put_fcb(fcb);
 			ExReleaseResourceLite(&vcb->lock);
 		}
-	} while (n);
+	} while (n && !later);
 }
 
 static void

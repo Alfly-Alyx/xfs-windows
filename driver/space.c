@@ -484,7 +484,13 @@ do_move(void *arg)
 		    write_for_core(vcb, job->copy, part, job->disk + done))
 			return;
 	}
+	job->status = STATUS_INSUFFICIENT_RESOURCES;
+	if (!map_room(fcb, job->len / vcb->info.block_size))
+		return;
 	error = xc_move(fcb->ip, job->off, job->len, job->disk);
+	job->status = core_status(error);
+	if (job->status == STATUS_INSUFFICIENT_RESOURCES)	/* not begun */
+		return;
 	job->status = map_load(fcb, fcb->ip, job->off, job->off + job->len);
 	if (!NT_SUCCESS(job->status))
 		fcb->mapped = FALSE;

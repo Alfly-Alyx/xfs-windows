@@ -9,6 +9,10 @@ PDEVICE_OBJECT	fs_device;
 PDRIVER_OBJECT	fsd;
 LONG		held, critical, pools, pools_core, devices, fail_in, letters, points, registry;
 BOOLEAN		fail_core;
+LONG		starve = -1;		/* after this many allocations, all are refused */
+ULONG		refused;		/* requests */
+static BOOLEAN	hit;			/* an allocation was, since the last request */
+BOOLEAN		rich;			/* those of this program */
 int		errors;
 
 void check(BOOLEAN ok, const char *what)
@@ -49,6 +53,11 @@ PVOID NTAPI my_ExAllocatePoolWithTag(POOL_TYPE type, SIZE_T size, ULONG tag)
 	(void)type;
 	if (fail_in && (tag != 'cSFX' || fail_core) && !--fail_in)
 		return NULL;
+	if (starve >= 0 && !rich && !starve--) {
+		starve = 0;
+		hit = TRUE;
+		return NULL;
+	}
 	if (!size)
 		fatal("allocation vide");
 	p = host_alloc(sizeof(*p) + size + 16);
@@ -211,9 +220,15 @@ BOOLEAN NTAPI my_IoIsOperationSynchronous(PIRP irp)
 }
 VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
 VOID NTAPI my_KeLeaveCriticalRegion(VOID) { critical--; }
-VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; e->Header.SignalState = s; }
+VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { e->Header.Type = t; e->Header.SignalState = s; }
 static PRKEVENT	waited;			/* as in Windows: who waits goes on, even if the event is cleared at once */
 LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; if (e == waited) waited = NULL; return 0; }
+NTSTATUS NTAPI my_KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
+{
+	(void)m; (void)a; (void)t;
+	starve = -1;		/* memory comes back */
+	return 0;
+}
 VOID NTAPI my_KeClearEvent(PRKEVENT e) { e->Header.SignalState = 0; }
 NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {
@@ -221,8 +236,11 @@ NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE
 	if (t && host_thread_wait())
 		return STATUS_TIMEOUT;
 	/* the background task may be the one that will signal it */
-	if (((PRKEVENT)o)->Header.SignalState)
+	if (((PRKEVENT)o)->Header.SignalState) {
+		if (((PRKEVENT)o)->Header.Type == SynchronizationEvent)
+			((PRKEVENT)o)->Header.SignalState = 0;
 		return 0;
+	}
 	waited = o;
 	for (int i = 0; i < 100 && waited && host_can_run(); i++)
 		run_background();
@@ -294,6 +312,7 @@ PVOID NTAPI my_MmMapLockedPagesSpecifyCache(PMDL m, KPROCESSOR_MODE mode, MEMORY
 		fatal("MDL non verrouille");
 	return mdl_va(m);
 }
+VOID NTAPI my_MmUnmapLockedPages(PVOID va, PMDL m) { (void)va; (void)m; }
 VOID NTAPI my_IoBuildPartialMdl(PMDL src, PMDL dst, PVOID va, ULONG len)
 {
 	PUCHAR	from = mdl_va(src);
@@ -320,6 +339,19 @@ PIRP NTAPI my_IoAllocateIrp(CCHAR n, BOOLEAN quota)
 	irp->CurrentLocation = n + 1;
 	irp->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(irp + 1) + n;
 	return irp;
+}
+VOID NTAPI my_IoReuseIrp(PIRP irp, NTSTATUS s)
+{
+	CCHAR	n = irp->StackCount;
+	USHORT	size = irp->Size;
+
+	memset(irp, 0, size);
+	irp->Type = IO_TYPE_IRP;
+	irp->Size = size;
+	irp->StackCount = n;
+	irp->CurrentLocation = n + 1;
+	irp->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(irp + 1) + n;
+	irp->IoStatus.Status = s;
 }
 VOID NTAPI my_IoFreeIrp(PIRP irp) { my_ExFreePoolWithTag(irp, ' prI'); }
 
@@ -859,7 +891,9 @@ PIRP new_irp(UCHAR major, UCHAR minor, PFILE_OBJECT file)
 	PIO_STACK_LOCATION	sp;
 
 	fail_in = 0;
+	rich = TRUE;
 	irp = my_IoAllocateIrp(5, FALSE);
+	rich = FALSE;
 	fail_in = f;
 	sp = IoGetNextIrpStackLocation(irp);
 	sp->MajorFunction = major;
@@ -879,9 +913,31 @@ void free_irp(PIRP irp)
 
 NTSTATUS send(PDEVICE_OBJECT dev, PIRP irp)
 {
+	static int	depth;
+	static UCHAR	keep[4096];
+	BOOLEAN		paging = irp->Flags & IRP_PAGING_IO;
 	LONG		h = held, c = critical;
-	NTSTATUS	s = my_IofCallDriver(dev, irp);
+	NTSTATUS	s;
 
+	if (!depth && irp->Size <= sizeof(keep))
+		memcpy(keep, irp, irp->Size);
+again:
+	if (!depth)
+		hit = FALSE;
+	depth++;
+	s = my_IofCallDriver(dev, irp);
+	depth--;
+	if (hit && !depth && !paging && s != STATUS_PENDING && irp->IoStatus.Status == STATUS_INSUFFICIENT_RESOURCES) {
+		/* refused, so nothing is done: once memory is back, the same request must succeed */
+		starve = -1;
+		refused++;
+		if (irp->MdlAddress != ((PIRP)keep)->MdlAddress)
+			my_IoFreeMdl(irp->MdlAddress);
+		memcpy(irp, keep, irp->Size);
+		if (held == h && !rnd(3))
+			run_background();
+		goto again;
+	}
 	if (s == STATUS_PENDING && !(irp->AllocationFlags & DONE))
 		run_work_items();
 	if (held != h || critical != c)
@@ -1117,7 +1173,9 @@ static NTSTATUS paging_io(PDEVICE_OBJECT dev, PFILE_OBJECT f, UCHAR major, PVOID
 	irp->UserBuffer = buf;
 	irp->RequestorMode = KernelMode;
 	fail_in = 0;
+	rich = TRUE;
 	my_IoAllocateMdl(buf, len, FALSE, FALSE, irp);
+	rich = FALSE;
 	fail_in = keep;
 	irp->MdlAddress->MdlFlags |= MDL_PAGES_LOCKED;
 	sp->Parameters.Read.Length = len;
@@ -1542,10 +1600,10 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(ExAllocatePoolWithTag), S(ExFreePoolWithTag), S(ExFreePool), S(ExInitializeResourceLite),
 	S(ExDeleteResourceLite), S(ExAcquireResourceExclusiveLite), S(ExAcquireResourceSharedLite),
 	S(ExReleaseResourceLite), S(KeEnterCriticalRegion), S(KeLeaveCriticalRegion), S(KeInitializeEvent),
-	S(KeSetEvent), S(KeClearEvent), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
+	S(KeSetEvent), S(KeClearEvent), S(KeDelayExecutionThread), S(KeWaitForSingleObject), S(IoAcquireVpbSpinLock), S(IoReleaseVpbSpinLock),
 	S(KeExpandKernelStackAndCallout), S(IoGetStackLimits), S(IoAllocateMdl), S(IoFreeMdl),
 	S(MmBuildMdlForNonPagedPool), S(MmProbeAndLockPages), S(MmMapLockedPagesSpecifyCache),
-	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IofCallDriver), S(IofCompleteRequest),
+	S(IoBuildPartialMdl), S(IoAllocateIrp), S(IoFreeIrp), S(IoReuseIrp), S(MmUnmapLockedPages), S(IofCallDriver), S(IofCompleteRequest),
 	S(IoBuildDeviceIoControlRequest), S(IoCreateDevice), S(IoDeleteDevice), S(IoRegisterFileSystem),
 	S(IoRegisterPlugPlayNotification), S(IoAllocateWorkItem), S(IoFreeWorkItem), S(IoQueueWorkItem),
 	S(IoGetDeviceObjectPointer), S(IoGetAttachedDeviceReference), S(ObfReferenceObject), S(ObfDereferenceObject), S(IoVerifyVolume),

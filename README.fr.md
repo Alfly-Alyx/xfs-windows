@@ -62,6 +62,10 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
   fichier en mémoire (certaines bases de données) ne peut pas être prévenu : s'il écrit dans un
   trou de ce fichier, ou dans des blocs partagés avec un autre fichier, Windows signale plus tard
   l'écriture perdue. L'autre fichier n'est pas modifié.
+- Quand Windows n'a plus de mémoire, une opération est refusée avant d'avoir rien changé, et peut être
+  recommencée. Pour finir ce qui est commencé, le driver garde toujours 4 Mio de mémoire.
+- `mountvol /R` n'oublie pas la lettre d'un disque débranché dont la partition a été créée par Linux,
+  jusqu'au redémarrage de Windows.
 
 ## Installation
 

@@ -43,6 +43,9 @@ void show_pools(int n);
 LONG pools_beside_buffers(void);
 extern LONG		devices;		/* volumes created */
 extern LONG		fail_in;		/* n-th allocation refused; 0: never */
+extern LONG		starve;			/* after this many allocations, all are refused; -1: none */
+extern ULONG		refused;
+extern BOOLEAN		rich;			/* allocations of this program */
 extern BOOLEAN		fail_core;		/* including those of the core */
 extern BOOLEAN		no_new_letter;		/* mountvol /N */
 extern LONG		letters, points, registry;	/* drive letters: requested, held by the mount manager, written */

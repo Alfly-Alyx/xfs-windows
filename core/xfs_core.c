@@ -115,7 +115,7 @@ xc_kill_vol(
 	assert_failed = false;
 	vol->dead = true;
 	xc_disk_kill(vol->xi.data.fd);
-	return -EIO;
+	return xc_no_memory ? -ENOMEM : -EIO;
 }
 
 int
@@ -436,7 +436,8 @@ step(
 
 	if (!j->on)
 		return 0;
-	if (!force) {
+	/* no memory left to hold more changes: these ones leave it */
+	if (!force && HAS_MEMORY(XC_TO_KEEP)) {
 		/* gathering walks the whole cache: not after each operation */
 		if (BTOBB(j->dirty_bytes + j->cached_bytes) < j->log.l_logBBsize / 16)
 			return j->error;
@@ -492,6 +493,9 @@ do_mount(
 }
 
 void			(*xc_free_owned)(void *owner);
+int			(*xc_can_begin)(enum xc_need need);
+bool			xc_no_memory;
+uint64_t		xc_commit_needs;
 
 /*
  * The disk is gone, or an operation stopped in the middle: nothing can be taken apart in order.
@@ -894,7 +898,7 @@ xc_iget(
 	uint64_t		ino,
 	struct xc_inode		**ipp)
 {
-	return GUARD(vol, do_iget(vol, ino, ipp));
+	return READ(vol, do_iget(vol, ino, ipp));
 }
 
 int
@@ -904,7 +908,7 @@ xc_map(
 	uint64_t		*len,
 	int64_t			*disk)
 {
-	return GUARD(VOL(xip), do_map(xip, off, len, disk));
+	return READ(VOL(xip), do_map(xip, off, len, disk));
 }
 
 int
@@ -914,7 +918,7 @@ xc_lookup(
 	unsigned int		len,
 	uint64_t		*ino)
 {
-	return GUARD(VOL(dir), do_lookup(dir, name, len, ino));
+	return READ(VOL(dir), do_lookup(dir, name, len, ino));
 }
 
 int
@@ -925,7 +929,7 @@ xc_readdir(
 	xc_emit_t		emit,
 	void			*ctx)
 {
-	return GUARD(VOL(dir), do_readdir(dir, pos, eof, emit, ctx));
+	return READ(VOL(dir), do_readdir(dir, pos, eof, emit, ctx));
 }
 
 int
@@ -933,7 +937,7 @@ xc_readlink(
 	struct xc_inode		*xip,
 	char			*buf)
 {
-	return GUARD(VOL(xip), do_readlink(xip, buf));
+	return READ(VOL(xip), do_readlink(xip, buf));
 }
 
 void

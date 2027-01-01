@@ -15,7 +15,7 @@
 
 static UCHAR	data[4 << 20];
 static ULONG	line, moves;
-static BOOLEAN	quiet;
+static BOOLEAN	quiet, hungry;		/* hungry: Windows often has no memory left */
 
 /* Content: byte o of the file is (seed + o / 509) & 255. */
 static void fill(ULONGLONG off, ULONG len, ULONG seed)
@@ -120,6 +120,7 @@ static WCHAR *widen(const char *path, WCHAR *out)
 static LONGLONG size_of(const char *path);
 static BOOLEAN	full;		/* the disk has already been full */
 BOOLEAN	names_kept;
+static BOOLEAN	read_only_kept;		/* attributes refused on a full disk */
 
 static NTSTATUS through_link(struct open *o, NTSTATUS s)
 {
@@ -1106,6 +1107,9 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "mask")) {		/* mask 1, mask 0; mask 2: the program ends */
 		s = mask(atoi(a));
+	} else if (!strcmp(op, "hungry")) {
+		hungry = a[0] == '1';
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "flaky")) {		/* accepts a writes, refuses b, then accepts again */
 		disk.before = atoi(a);
 		disk.broken = atoi(b);
@@ -1193,12 +1197,19 @@ void write_test(const char *ops)
 			continue;
 		}
 		busy_close = !rnd(5);
+		if (hungry && rnd(3))
+			starve = rnd(2) ? rnd(8) : rnd(200);
 		s = one(op, a, b, text);
+		starve = -1;
 		busy_close = FALSE;
 		if (s == STATUS_DISK_FULL)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
-			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION))) {
+			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION) ||
+			     (read_only_kept && s == STATUS_ACCESS_DENIED) ||
+			     (!strcmp(op, "unlink") && s == STATUS_NOT_A_REPARSE_POINT))) {
+			if (!strcmp(op, "attr"))
+				read_only_kept = TRUE;
 			if (!strcmp(op, "mv") || !strcmp(op, "rm") || !strcmp(op, "unlink"))
 				names_kept = TRUE;
 			host_printf("F %u %lld\n", line, size_of(a));
@@ -1210,10 +1221,13 @@ void write_test(const char *ops)
 				return;
 		}
 		host_trace(!disk.flaky && (!strcmp(op, "commit") || !strcmp(op, "remount") || !strcmp(op, "lock")) ? 'C' : 'O', line, NULL, 0);
+		if (hungry && rnd(2))
+			starve = rnd(40);
 		if (!quiet && !rnd(4))
 			lazy_writer(1 + rnd(4));
 		if (!quiet && !rnd(4))
 			run_background();
+		starve = -1;
 	}
 	mask(2);
 	s = eject();
@@ -1222,6 +1236,8 @@ void write_test(const char *ops)
 	if (s)
 		check(FALSE, "ejection a la fin");
 	check_clean("fin");
+	if (refused)
+		host_printf("%u refus faute de memoire\n", refused);
 	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %u TRIM pendant autre chose, %llu Mio en TRIM\n", line, reports, moves, asynchronous, slow_trims,
 		    disk.trimmed >> 20);
 }

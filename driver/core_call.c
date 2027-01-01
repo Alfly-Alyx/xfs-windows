@@ -28,6 +28,7 @@ core_run(void (*fn)(void *), void *arg)
 	ExAcquireResourceExclusiveLite(&global.core, TRUE);
 	STAT_END(STAT_CORE_WAIT, asked);
 	STAT_BEGIN(begun);
+	krt_begin();
 	/*
 	 * libxfs is made for larger stacks than the one of Windows (24 Kio), but uses 9 Kio at most
 	 * in the tests. Changing the stack at each call has a cost: only when little is left.
