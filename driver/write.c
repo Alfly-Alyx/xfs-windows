@@ -707,8 +707,8 @@ extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size)
 		if (CcIsFileCached(file))
 			CcSetFileSizes(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize);
 		/*
-		 * Not CcZeroData(): it is made for what was never written, and Windows Server 2025
-		 * sometimes leaves the old content in the page.
+		 * Not CcZeroData(): it is made for what was never written, and Windows Server 2022
+		 * and 2025 sometimes leave the old content in the page.
 		 */
 		for (; clean && at.QuadPart < (LONGLONG)end; at.QuadPart += run) {
 			run = (ULONG)min(end - at.QuadPart, PAGE_SIZE - (at.QuadPart & (PAGE_SIZE - 1)));
