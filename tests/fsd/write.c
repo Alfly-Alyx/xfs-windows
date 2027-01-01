@@ -1369,6 +1369,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		static UCHAR		data[8192];
 		static const char	*when[] = { "en une seconde", "vidage du volume", "verrouillage", "demontage", "arret" };
 		struct open		v;
+		PMDL			mdl;
 		ULONG			got;
 		LONG			said;
 		int			i;
@@ -1437,6 +1438,16 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		disk.broken = 0;
 		run_background();
 		check(!dirty_pages() && lost_messages == said, "second essai reussi, rien a dire");
+		/* in two steps and write-through: the error is raised by the cache, the pages are given back */
+		o.file.Flags |= FO_WRITE_THROUGH;
+		check(NT_SUCCESS(write_begin(&o, data, sizeof(data), 0, &mdl)), "ecriture en deux temps, debut");
+		disk.broken = 1;
+		check(!NT_SUCCESS(write_end(&o, sizeof(data), 0, mdl)), "ecriture en deux temps refusee par le disque");
+		disk.broken = 0;
+		o.file.Flags &= ~FO_WRITE_THROUGH;
+		run_background();
+		run_background();
+		check(!dirty_pages(), "ecriture en deux temps, second essai");
 		close(&o);
 	} else if (!strcmp(op, "size") || !strcmp(op, "ready") || !strcmp(op, "cut") || !strcmp(op, "give-up")) {
 		s = resize(op, atoi(a));
