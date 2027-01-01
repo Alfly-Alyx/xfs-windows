@@ -395,6 +395,7 @@ struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 void	list_fcb(struct fcb *fcb);
 void	unlist_fcb(struct fcb *fcb);
 NTSTATUS check_volume(struct vcb *vcb);
+BOOLEAN	in_doubt(struct vcb *vcb);
 void	dismount(struct vcb *vcb);		/* vcb->lock exclusive */
 void	try_delete_vcb(struct vcb *vcb, LONG busy);
 void	release_vcb(struct vcb *vcb);

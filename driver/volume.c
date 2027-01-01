@@ -760,15 +760,22 @@ delete_unused_vcbs(void)
 	ExReleaseResourceLite(&global.lock);
 }
 
+/* Must the disk be looked at again? */
+BOOLEAN
+in_doubt(struct vcb *vcb)
+{
+	return !(vcb->flags & VCB_DISMOUNTED) &&
+	       (!vol_kept(vcb) || (vcb->vpb->RealDevice->Flags & DO_VERIFY_VOLUME));
+}
+
 /* Is the disk still the one that was mounted? Without locks. */
 NTSTATUS
 check_volume(struct vcb *vcb)
 {
-	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
 	NTSTATUS	status;
 
-	if (!(vcb->flags & VCB_DISMOUNTED) && (!vol_kept(vcb) || (real->Flags & DO_VERIFY_VOLUME))) {
-		status = IoVerifyVolume(real, FALSE);
+	if (in_doubt(vcb)) {
+		status = IoVerifyVolume(vcb->vpb->RealDevice, FALSE);
 		if (!NT_SUCCESS(status) && !(vcb->flags & VCB_DISMOUNTED))
 			return status;
 	}

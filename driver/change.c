@@ -867,7 +867,15 @@ fsd_set_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	/* the cache reports what it wrote: the core already knows */
 	if (class == FileEndOfFileInformation && sp->Parameters.SetFile.AdvanceOnly)
 		return STATUS_SUCCESS;
-	status = check_volume(vcb);
+	/*
+	 * CreateFileMapping: Windows already holds fcb->resource, and looking at the disk takes
+	 * vcb->lock, whose owner can wait for this file. The next request will look.
+	 */
+	if (irp->Flags & IRP_PAGING_IO)
+		status = vcb->flags & VCB_DISMOUNTED ? STATUS_VOLUME_DISMOUNTED :
+				in_doubt(vcb) ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS;
+	else
+		status = check_volume(vcb);
 	if (!NT_SUCCESS(status))
 		return status;
 	if (!vcb->writable)
