@@ -425,14 +425,41 @@ static NTSTATUS trim_volume(ULONGLONG min)
 	return s;
 }
 
-/* BitLocker takes what is not in the map for free blocks: one bit for each block of the disk. */
-static BOOLEAN whole_map(const VOLUME_BITMAP_BUFFER *b)
+/* In bytes; the blocks of the journal are not counted. */
+static ULONGLONG xfs_size(struct open *vol, ULONG *block)
 {
-	ULONG	bs = 512;
+	FILE_FS_FULL_SIZE_INFORMATION	fs = { 0 };
+	PIRP				irp = new_irp(IRP_MJ_QUERY_VOLUME_INFORMATION, 0, &vol->file);
+	PIO_STACK_LOCATION		sp = IoGetNextIrpStackLocation(irp);
 
-	while (bs < 65536 && disk.size / bs != (ULONGLONG)b->BitmapSize.QuadPart)
-		bs *= 2;
-	return disk.size / bs == (ULONGLONG)b->BitmapSize.QuadPart;
+	irp->AssociatedIrp.SystemBuffer = &fs;
+	sp->Parameters.QueryVolume.Length = sizeof(fs);
+	sp->Parameters.QueryVolume.FsInformationClass = FileFsFullSizeInformation;
+	check(send(disk.dev.Vpb->DeviceObject, irp) == STATUS_SUCCESS, "taille du volume");
+	free_irp(irp);
+	*block = fs.SectorsPerAllocationUnit * fs.BytesPerSector;
+	return (ULONGLONG)fs.TotalAllocationUnits.QuadPart * *block;
+}
+
+/*
+ * BitLocker takes what is not in the map for free blocks: one bit for each block of XFS, journal
+ * included, or of the disk while it encrypts the room that was added.
+ */
+static BOOLEAN whole_map(struct open *vol, const VOLUME_BITMAP_BUFFER *b)
+{
+	static ULONGLONG	journal;	/* in bytes; the first sector can be disguised */
+	static UCHAR		sector[4096];
+	ULONGLONG		size, bits = b->BitmapSize.QuadPart;
+	ULONG			unit;
+
+	if (!host_disk_read(sector, sizeof(sector), 0) && !memcmp(sector, "XFSB", 4))
+		journal = (ULONGLONG)_byteswap_ulong(*(ULONG *)(sector + 96)) *
+			_byteswap_ulong(*(ULONG *)(sector + 4));
+	size = xfs_size(vol, &unit) + journal;
+	if (bits == size / unit || bits == disk.size / unit)
+		return TRUE;
+	host_printf("carte %llu, XFS %llu, disque %llu\n", bits, size / unit, disk.size / unit);
+	return FALSE;
 }
 
 /* Move a part of a file to a free place, like a defragmenter. */
@@ -457,7 +484,7 @@ static NTSTATUS move_some(const char *path)
 	if (NT_SUCCESS(s))
 		s = fsctl(&vol, FSCTL_GET_VOLUME_BITMAP, &map, sizeof(map), NULL);
 	check(NT_SUCCESS(s), "carte du volume");
-	check(!NT_SUCCESS(s) || whole_map(&map.b), "carte du volume entiere");
+	check(!NT_SUCCESS(s) || whole_map(&vol, &map.b), "carte du volume entiere");
 	n = rnd(4) ? 1 << 30 : 1 + rnd(40);
 	for (i = 0; NT_SUCCESS(s) && i < map.b.BitmapSize.QuadPart && best < 1000; i++) {
 		free = map.b.Buffer[i / 8] >> (i & 7) & 1 ? 0 : free + 1;
@@ -487,8 +514,9 @@ static NTSTATUS move_some(const char *path)
 			i = vcn - a.p.StartingVcn.QuadPart;
 			check(i >= 0 && a.p.Extents[0].Lcn.QuadPart + i == best_at, "partie deplacee");
 		} else if (a.p.Extents[i].Lcn.QuadPart == -1 || s == STATUS_NOT_SUPPORTED ||
-			   (trim_lasts && s == STATUS_ALREADY_COMMITTED)) {
-			s = STATUS_SUCCESS;	/* hole, shared blocks, or place of a TRIM: refused */
+			   s == STATUS_ALREADY_COMMITTED) {
+			/* refused: hole, shared blocks, place of a TRIM, or taken by the trees of its group */
+			s = STATUS_SUCCESS;
 		}
 	}
 	close(&o);
@@ -656,6 +684,120 @@ static NTSTATUS mask(int what)
 	return s;
 }
 
+/*
+ * size N: to N MiB, larger or smaller; ready N: only the first request of Windows, the files then keep
+ * changing until cut, or until give-up. No room, or a file that can't move: said, not a failure.
+ */
+static ULONGLONG	volume_size;
+
+static NTSTATUS resize(const char *op, ULONGLONG mib)
+{
+	static ULONGLONG		next;
+	SHRINK_VOLUME_INFORMATION	shrink = { .ShrinkRequestType = ShrinkPrepare };
+	ULONGLONG			sectors = (mib << 20) / disk.sector, before;
+	ULONG				unit;
+	struct open			o;
+	ULONG				got;
+	NTSTATUS			s;
+
+	if (!volume_size)
+		volume_size = disk.size;
+	s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	if (*op != 'c' && *op != 'g' && mib << 20 > volume_size) {
+		s = fsctl(&o, FSCTL_EXTEND_VOLUME, &sectors, sizeof(sectors), &got);
+		if (NT_SUCCESS(s))
+			volume_size = mib << 20;
+	} else if (*op == 'g') {
+		shrink.ShrinkRequestType = ShrinkAbort;
+		s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
+	} else {
+		if (*op != 'c') {
+			next = mib << 20;
+			shrink.NewNumberOfSectors = sectors;
+			s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
+		}
+		if (NT_SUCCESS(s) && *op != 'r') {
+			shrink.ShrinkRequestType = ShrinkCommit;
+			shrink.NewNumberOfSectors = 0;
+			before = xfs_size(&o, &unit);
+			s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
+			if (NT_SUCCESS(s))
+				volume_size = next;
+			else if (s == STATUS_DISK_FULL)
+				check(xfs_size(&o, &unit) == before, "taille gardee apres un refus");
+		}
+	}
+	close(&o);
+	host_printf("T %u %s %u : %08x, %u Mio\n", line, op, (unsigned)mib, (unsigned)s, (unsigned)(volume_size >> 20));
+	/* cut: without a request that is ready */
+	return s == STATUS_DISK_FULL || s == STATUS_DEVICE_BUSY || s == STATUS_INVALID_PARAMETER ? STATUS_SUCCESS : s;
+
+}
+
+/*
+ * room N: the partition has N MiB; raw N: BitLocker has only encrypted N MiB of it; coded N: it has
+ * declared encrypted what is after N MiB, and what the driver wrote there before can't be read any
+ * more. grown N: XFS has nearly N MiB, or not yet. lag N: it has encrypted everything, its copies still
+ * say N MiB. part N: the partition and the volume, as diskpart; settle: then BitLocker encrypts.
+ */
+extern uint64_t bitlocker_coded, bitlocker_real;
+
+static NTSTATUS room(const char *op, ULONGLONG mib, BOOLEAN yes)
+{
+	static UCHAR			junk[65536];
+	struct open			o;
+	ULONGLONG			at;
+	NTSTATUS			s;
+	ULONG				unit;
+
+	if (!strcmp(op, "room")) {
+		if (!volume_size)
+			volume_size = mib << 20;
+		if (mib << 20 > (ULONGLONG)disk.size && bitlocker_real > (ULONGLONG)disk.size)
+			bitlocker_real = disk.size;
+		if (bitlocker_coded > bitlocker_real)
+			bitlocker_coded = bitlocker_real;
+		disk.size = mib << 20;
+	} else if (!strcmp(op, "part")) {
+		if (!volume_size)
+			volume_size = disk.size;
+		if (mib << 20 > volume_size) {
+			room("room", mib, TRUE);
+			return resize("size", mib);
+		}
+		s = resize("size", mib);
+		disk.size = volume_size;
+		return s;
+	} else if (!strcmp(op, "settle")) {
+		if (bitlocker_real < (ULONGLONG)disk.size)
+			room(line % 3 ? "coded" : "late", bitlocker_real >> 20, TRUE);
+	} else if (!strcmp(op, "raw")) {
+		bitlocker_coded = bitlocker_real = mib << 20;
+	} else if (!strcmp(op, "lag")) {
+		bitlocker_coded = mib << 20;
+		bitlocker_real = 1ULL << 40;
+	} else if (*op == 'c' || *op == 'l') {
+		if (*op == 'c')
+			bitlocker_coded = disk.size;
+		bitlocker_real = 1ULL << 40;
+		memset(junk, 0x5A, sizeof(junk));
+		for (at = mib << 20; at < disk.size; at += sizeof(junk))
+			host_disk_write(junk, sizeof(junk), at);
+	} else {
+		run_background();
+		s = open_volume(&o);
+		if (!NT_SUCCESS(s))
+			return s;
+		at = xfs_size(&o, &unit) >> 20;
+		close(&o);
+		host_printf("T %u XFS : %u Mio\n", line, (unsigned)at);
+		check((at + 90 > mib) == yes, "taille de XFS");
+	}
+	return STATUS_SUCCESS;
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text);
 
 static void number(char *at, ULONG n)
@@ -664,6 +806,155 @@ static void number(char *at, ULONG n)
 
 	for (i = 3; i >= 0; i--, n /= 10)
 		at[i] = (char)('0' + n % 10);
+}
+
+/* Opened long before, as by a window of Explorer. */
+#define HELD	12
+static struct open	held_dir[HELD], held_file[HELD];
+
+static NTSTATUS hold(void)
+{
+	static char	path[20] = "tenu0000";
+	NTSTATUS	s = STATUS_SUCCESS;
+	ULONG		i;
+
+	for (i = 0; i < HELD && NT_SUCCESS(s); i++) {
+		strcpy(path, "tenu0000");
+		number(path + 4, line % 90 * 100 + i);
+		s = open_as(&held_dir[i], path, FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_WRITE_ATTRIBUTES | DELETE | FILE_READ_ATTRIBUTES,
+			    FILE_OPEN_IF, FILE_DIRECTORY_FILE);
+		strcat(path, "/f");
+		if (NT_SUCCESS(s))
+			s = open_as(&held_file[i], path, FILE_READ_DATA | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | DELETE | FILE_READ_ATTRIBUTES,
+				    FILE_OPEN_IF, FILE_NON_DIRECTORY_FILE);
+		fill(0, 300000, i);
+		if (NT_SUCCESS(s))
+			s = write_at(&held_file[i], data, 300000, 0, FALSE);
+	}
+	return s;
+}
+
+static ULONGLONG number_of(struct open *o)
+{
+	FILE_INTERNAL_INFORMATION	n = { .IndexNumber.QuadPart = 0 };
+	ULONG				got;
+
+	query(o, FileInternalInformation, &n, sizeof(n), &got);
+	return n.IndexNumber.QuadPart;
+}
+
+/* Every kind of change, by these handles. gone: the volume was dismounted, all must be refused. */
+static void use_held(BOOLEAN gone)
+{
+	FILE_DISPOSITION_INFORMATION	d = { TRUE };
+	FILE_BASIC_INFORMATION		b = { .FileAttributes = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM };
+	struct open			n;
+	ULONG				i;
+
+	for (i = 0; i < HELD; i++) {
+		memset(data, 0xA5, 8192);
+		check(NT_SUCCESS(write_at(&held_file[i], data, 100, 200000, FALSE)) != gone, "fichier tenu : ecriture");
+		check(NT_SUCCESS(write_at(&held_file[i], data, 8192, 8192, TRUE)) != gone, "fichier tenu : ecriture directe");
+		check(NT_SUCCESS(set_size(&held_file[i], 290000)) != gone, "fichier tenu : taille");
+		check(NT_SUCCESS(flush(&held_file[i])) != gone, "fichier tenu : vidage");
+		check(NT_SUCCESS(set(&held_file[i], FileBasicInformation, &b, sizeof(b), NULL, FALSE)) != gone, "fichier tenu : attributs");
+		check(NT_SUCCESS(set(&held_dir[i], FileBasicInformation, &b, sizeof(b), NULL, FALSE)) != gone, "dossier tenu : attributs");
+		n.file.FsContext = NULL;
+		check(NT_SUCCESS(open_at(&n, &held_dir[i], L"neuf", 4, FILE_WRITE_DATA, ANY, FILE_CREATE, 0, 0)) != gone, "dossier tenu : creation");
+		if (!gone)
+			close(&n);
+		if (i % 3 == 0)
+			check(NT_SUCCESS(set(&held_file[i], FileDispositionInformation, &d, sizeof(d), NULL, FALSE)) != gone, "fichier tenu : suppression");
+	}
+}
+
+static void let_go(void)
+{
+	ULONG	i;
+
+	for (i = 0; i < HELD; i++) {
+		close(&held_file[i]);
+		close(&held_dir[i]);
+	}
+}
+
+/* changed: use_held(FALSE) was done before the handles were closed */
+static void check_held(BOOLEAN changed)
+{
+	static char			path[20];
+	static UCHAR			back[300000];
+	FILE_BASIC_INFORMATION		b;
+	FILE_STANDARD_INFORMATION	st;
+	struct open			o;
+	ULONG				i, got = 0;
+	NTSTATUS			s;
+
+	for (i = 0; i < HELD; i++) {
+		strcpy(path, "tenu0000");
+		number(path + 4, line % 90 * 100 + i);
+		s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+		check(NT_SUCCESS(s), "dossier tenu, apres");
+		if (!NT_SUCCESS(s))
+			return;
+		query(&o, FileBasicInformation, &b, sizeof(b), &got);
+		check(!(b.FileAttributes & FILE_ATTRIBUTE_HIDDEN) == !changed, "dossier tenu, apres : attributs");
+		close(&o);
+		strcat(path, "/f");
+		s = open_as(&o, path, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+		check(NT_SUCCESS(s) == !(changed && i % 3 == 0), "fichier tenu, apres : present");
+		if (!NT_SUCCESS(s))
+			continue;
+		query(&o, FileStandardInformation, &st, sizeof(st), &got);
+		query(&o, FileBasicInformation, &b, sizeof(b), &got);
+		s = read_at(&o, back, sizeof(back), 0, FALSE, &got);
+		close(&o);
+		fill(0, 300000, i);
+		if (changed) {
+			memset(data + 200000, 0xA5, 100);
+			memset(data + 8192, 0xA5, 8192);
+		}
+		check(NT_SUCCESS(s) && got == (changed ? 290000 : 300000) && st.EndOfFile.QuadPart == got && !memcmp(back, data, got),
+		      "fichier tenu, apres : contenu");
+		check(!(b.FileAttributes & FILE_ATTRIBUTE_HIDDEN) == !changed, "fichier tenu, apres : attributs");
+	}
+}
+
+/* held N: files and directories remain open while the size becomes N MiB. dropped: while the volume is dismounted. */
+static NTSTATUS hold_through(const char *op, ULONGLONG mib)
+{
+	static ULONGLONG	was[2 * HELD];
+	struct open		v;
+	ULONG			i, n = 0, got;
+	NTSTATUS		s = hold();
+
+	if (!NT_SUCCESS(s))
+		return s;
+	for (i = 0; i < HELD; i++) {
+		was[2 * i] = number_of(&held_dir[i]);
+		was[2 * i + 1] = number_of(&held_file[i]);
+	}
+	if (*op == 'h') {
+		s = resize("size", mib);
+		for (i = 0; i < HELD; i++)
+			n += (was[2 * i] != number_of(&held_dir[i])) + (was[2 * i + 1] != number_of(&held_file[i]));
+		host_printf("# tenus : %u numeros changes sur %u\n", n, 2 * HELD);
+		use_held(FALSE);
+		let_go();
+		check_held(TRUE);
+		return s;
+	}
+	s = open_at(&v, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	s = fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got);
+	use_held(TRUE);
+	close(&v);
+	check(NT_SUCCESS(mount()), "nouveau montage");
+	use_held(TRUE);			/* the old handles, beside the new mount */
+	check_held(FALSE);
+	let_go();
+	check_held(FALSE);
+	return s;
 }
 
 /*
@@ -1223,6 +1514,12 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		run_background();
 		check(!dirty_pages(), "ecriture en deux temps, second essai");
 		close(&o);
+	} else if (!strcmp(op, "size") || !strcmp(op, "ready") || !strcmp(op, "cut") || !strcmp(op, "give-up")) {
+		s = resize(op, atoi(a));
+	} else if (!strcmp(op, "room") || !strcmp(op, "raw") || !strcmp(op, "lag") || !strcmp(op, "part") || !strcmp(op, "settle") || !strcmp(op, "coded") || !strcmp(op, "grown")) {
+		s = room(op, atoi(a), !b || strcmp(b, "no"));
+	} else if (!strcmp(op, "held") || !strcmp(op, "dropped")) {
+		s = hold_through(op, atoi(a));
 	} else if (!strcmp(op, "quiet")) {		/* quiet 1: Windows writes nothing by itself, until quiet 0 */
 		quiet = a[0] == '1';
 		s = STATUS_SUCCESS;
@@ -1334,7 +1631,7 @@ void write_test(const char *ops)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
 			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION) ||
-			     (read_only_kept && s == STATUS_ACCESS_DENIED) ||
+			     (read_only_kept && (s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE)) ||
 			     (!strcmp(op, "unlink") && s == STATUS_NOT_A_REPARSE_POINT))) {
 			if (!strcmp(op, "attr"))
 				read_only_kept = TRUE;

@@ -136,6 +136,34 @@ Dans VolFormat, choisir XFS.
 - Le superbloc est écrit en dernier : un formatage interrompu laisse un volume non
   formaté, jamais un volume XFS incomplet.
 
+## Changer la taille d'un volume
+
+Les volumes XFS s'agrandissent et se réduisent avec les outils de Windows, pendant qu'ils sont utilisés : Gestion des
+disques (Étendre le volume, Réduire le volume) et `diskpart` (`extend`, `shrink`). Pour réduire, le driver déplace
+d'abord les fichiers qui se trouvent dans la partie à retirer, puis change la taille en une seule écriture. Après une
+coupure de courant, le volume a l'ancienne taille ou la nouvelle, et l'opération peut être refaite.
+
+Limites :
+
+- Un volume ne s'agrandit que dans l'espace libre qui le suit sur le disque.
+- La plus petite taille garde les fichiers, le journal, et au moins deux des groupes qui composent un volume XFS. Windows la
+  propose. Si des fichiers s'ajoutent pendant ce temps et que la place manque, la demande est refusée et la taille ne
+  change pas.
+- Réduire change le numéro d'inode des fichiers qu'il faut déplacer. Un programme qui reconnaît les fichiers à ce numéro,
+  par exemple certains programmes de sauvegarde, peut les prendre pour de nouveaux fichiers.
+- BitLocker : la taille change pendant que le volume est déverrouillé, et la protection reste active. Pour agrandir, XFS
+  attend d'abord que BitLocker ait déclaré chiffrée la place ajoutée, une seconde en général. Si ce n'est pas fait après
+  deux minutes, XFS garde sa taille dans la partition agrandie et rien n'est perdu. Pendant cette attente, réduire le
+  volume est refusé (« The requested resource is in use ») : recommencer ensuite. Après une coupure de courant,
+  déverrouiller le volume : s'il a encore son ancienne taille, `extend filesystem` dans `diskpart` termine l'opération.
+- PowerShell : `Resize-Partition` répond « Not Supported » et ne change rien. Utiliser la Gestion des disques ou `diskpart`.
+- Les volumes LUKS sont en lecture seule : leur taille ne change pas.
+- Après une coupure de courant pendant l'opération, laisser Windows monter le disque avant de le vérifier sous Linux : le
+  driver met alors à jour les copies de secours du superbloc. Linux monte le disque sans elles, mais `xfs_repair` les signale.
+- Les services de disques de Windows ne changent la taille que des systèmes de fichiers qu'ils connaissent. Le driver dit à
+  ces services, et à VeraCrypt Expander, que le volume est en NTFS : la Gestion des disques affiche ce nom. Les autres
+  programmes voient XFS.
+
 ## Optimisation (TRIM et défragmentation)
 
     xfsdefrag.exe X:        ce qui convient au disque : TRIM (SSD) ou défragmentation (disque dur)

@@ -77,7 +77,7 @@ bitlocker_at(const UCHAR *buf)
 static BOOLEAN
 read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf, BOOLEAN *no_memory)
 {
-	ULONGLONG	place;
+	ULONGLONG	place, coded;
 	ULONG		sectors, at, i;
 
 	if (!NT_SUCCESS(seen(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start), no_memory)))
@@ -91,10 +91,19 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf, B
 		if (!add(vcb, place, AREA_SIZE))
 			return FALSE;
 	}
+	/* after a power cut, the three copies can differ */
+	for (i = 3; i--;) {
+		if (!NT_SUCCESS(seen(disk_read(disk, vcb->sector, buf, SECTOR_MAX,
+					       start + vcb->areas[i].off), no_memory)) ||
+		    !same(buf, SIGNATURE, 8))
+			coded = 0;
+		else
+			RtlCopyMemory(&coded, buf + 16, 8);
+		trace("a copy of BitLocker, MiB", (ULONG)(coded >> 20));
+		vcb->coded = min(vcb->coded, coded);
+	}
 	/* the first sectors of the volume are kept somewhere else, under this encryption */
-	if (!NT_SUCCESS(seen(disk_read(disk, vcb->sector, buf, SECTOR_MAX,
-				       start + vcb->areas[0].off), no_memory)) ||
-	    !same(buf, SIGNATURE, 8) || buf[10] != 2)
+	if (!same(buf, SIGNATURE, 8) || buf[10] != 2)
 		return FALSE;
 	RtlCopyMemory(&sectors, buf + 28, 4);
 	RtlCopyMemory(&place, buf + 56, 8);
@@ -127,7 +136,25 @@ disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start, BOOLEAN *no_me
 							&disk), no_memory)) ? disk : NULL;
 }
 
-/* Fills vcb->areas. FALSE: this volume must not be written. */
+/* What the disk holds under BitLocker, not decrypted. */
+NTSTATUS
+read_under_bitlocker(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
+{
+	NTSTATUS		status = STATUS_NOT_SUPPORTED;
+	PDEVICE_OBJECT		disk;
+	PFILE_OBJECT		file;
+	ULONGLONG		start;
+	BOOLEAN			no_memory = FALSE;
+
+	disk = disk_under(vcb, &file, &start, &no_memory);
+	if (!disk)
+		return no_memory ? STATUS_INSUFFICIENT_RESOURCES : status;
+	status = disk_read(disk, vcb->sector, buf, len, start + off);
+	ObDereferenceObject(file);
+	return status;
+}
+
+/* Fills vcb->areas and vcb->coded. FALSE: this volume must not be written. */
 BOOLEAN
 find_areas(struct vcb *vcb)
 {
@@ -138,6 +165,7 @@ find_areas(struct vcb *vcb)
 	BOOLEAN			known = FALSE;
 
 	vcb->nr_areas = 0;
+	vcb->coded = MAXLONGLONG;
 	disk = disk_under(vcb, &file, &start, &vcb->no_memory);
 	if (!disk)
 		return TRUE;

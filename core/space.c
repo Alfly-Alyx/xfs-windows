@@ -85,7 +85,8 @@ move_piece(
 	struct xfs_inode	*ip,
 	xfs_fileoff_t		first,
 	xfs_filblks_t		count,
-	xfs_fsblock_t		target)
+	xfs_fsblock_t		target,
+	bool			*taken)
 {
 	struct xfs_mount	*mp = ip->i_mount;
 	struct xfs_alloc_arg	args = {
@@ -112,6 +113,7 @@ move_piece(
 		return error;
 	if (args.fsbno != target)
 		return full ? -ENOSPC : -EEXIST;	/* or taken in the meantime */
+	*taken = true;
 	error = libxfs_bunmapi(tp, ip, first, count, 0, 1, &complete);
 	if (error)
 		return error;
@@ -135,7 +137,8 @@ do_move(
 	xfs_fsblock_t		target = XFS_DADDR_TO_FSB(mp, BTOBB(disk));
 	struct xfs_bmbt_irec	map;
 	struct xfs_trans	*tp;
-	int			nr, error;
+	bool			taken;
+	int			nr, error, error2;
 
 	if (ip->i_diflags & (XFS_DIFLAG_IMMUTABLE | XFS_DIFLAG_APPEND))
 		return -EPERM;
@@ -156,7 +159,13 @@ do_move(
 		if (error)
 			return error;
 		libxfs_trans_ijoin(tp, ip, 0);
-		error = move_piece(tp, ip, first, map.br_blockcount, target);
+		taken = false;
+		error = move_piece(tp, ip, first, map.br_blockcount, target, &taken);
+		if ((error == -EEXIST || error == -ENOSPC) && !taken) {
+			/* its group first took a few blocks for its trees, these ones perhaps: that is right */
+			error2 = xc_op_done(vol, true, libxfs_trans_commit(tp));
+			return error2 ? error2 : error;
+		}
 		if (error)
 			return xc_op_cancel(vol, tp, error);
 		libxfs_trans_log_inode(tp, ip, XFS_ILOG_CORE);
@@ -199,6 +208,16 @@ xc_freed(
 	memcpy(list, vol->journal.ranges, nr * sizeof(*list));
 	vol->journal.nr_ranges = 0;
 	return nr;
+}
+
+void
+xc_freed_later(
+	struct xc_vol		*vol,
+	const struct xc_range	*list,
+	unsigned int		nr)
+{
+	for (; vol->journal.on && nr; nr--, list++)
+		journal_remember_free(&vol->journal, list->off, list->len);
 }
 
 int

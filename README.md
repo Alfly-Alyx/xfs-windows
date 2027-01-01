@@ -129,6 +129,32 @@ In VolFormat, choose XFS.
 - The superblock is written last: an interrupted format leaves an unformatted volume,
   never an incomplete XFS volume.
 
+## Changing the size of a volume
+
+XFS volumes are made larger and smaller with the tools of Windows, while they are in use: Disk Management
+(Extend Volume, Shrink Volume) and `diskpart` (`extend`, `shrink`). To make a volume smaller, the driver first moves
+the files that are in the part to be removed, then changes the size with one write. After a power cut, the volume has
+the old size or the new one, and the operation can be done again.
+
+Limits:
+
+- A volume can only be extended into the free space that follows it on the disk.
+- The smallest size keeps the files, the journal, and at least two of the groups that XFS divides a volume into. Windows
+  proposes it. If files are added meanwhile and there is no more room, the request is refused and the size does not
+  change.
+- Making a volume smaller changes the inode number of the files that have to move. A program that recognizes files by this
+  number, for example some backup programs, can take them for new ones.
+- BitLocker: the size changes while the volume is unlocked, and the protection stays on. When a volume grows, XFS first
+  waits until BitLocker has declared the added room encrypted, usually one second. If that has not happened after two
+  minutes, XFS keeps its size inside the larger partition and nothing is lost. During this wait, making the volume
+  smaller is refused ("The requested resource is in use"): try again afterwards. After a power cut, unlock the volume: if it still has its old size, `extend filesystem` in `diskpart` finishes the operation.
+- PowerShell: `Resize-Partition` answers "Not Supported" and changes nothing. Use Disk Management or `diskpart`.
+- LUKS volumes are read-only, so their size does not change.
+- After a power cut during the operation, let Windows mount the disk again before you check it on Linux: the driver then
+  updates the spare copies of the superblock. Linux mounts the disk without them, but `xfs_repair` reports them.
+- The disk services of Windows only change the size of filesystems that they know. The driver tells these services, and
+  VeraCrypt Expander, that the volume is NTFS: Disk Management shows this name. Other programs see XFS.
+
 ## Optimization (TRIM and defragmentation)
 
     xfsdefrag.exe X:        what suits the disk: TRIM (SSD) or defragmentation (hard disk)

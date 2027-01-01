@@ -40,4 +40,7 @@ int replay_finish(struct xfs_mount *mp, struct list_head *intents,
 		struct replay_count *nr, unsigned int *nr_unlinked,
 		const char **what);
 
+/* Only the inode, already empty. Negative bucket: it is in no list. */
+int replay_ifree(struct xfs_perag *pag, struct xfs_inode *ip, int bucket);
+
 #endif /* __REPLAY_H__ */

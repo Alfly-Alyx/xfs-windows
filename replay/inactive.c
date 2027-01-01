@@ -125,7 +125,7 @@ replay_ifree_cluster(
 }
 
 /* Free the inode, which is first in its list in the AGI. */
-static int
+int
 replay_ifree(
 	struct xfs_perag	*pag,
 	struct xfs_inode	*ip,
@@ -149,6 +149,8 @@ replay_ifree(
 	if (error)
 		goto out_cancel;
 
+	if (bucket < 0)
+		goto listed;
 	error = libxfs_read_agi(pag, tp, &agibp);
 	if (error)
 		goto out_cancel;
@@ -163,6 +165,7 @@ replay_ifree(
 			sizeof(xfs_agino_t) * bucket;
 	libxfs_trans_log_buf(tp, agibp, offset,
 			offset + sizeof(xfs_agino_t) - 1);
+listed:
 	ip->i_next_unlinked = NULLAGINO;
 
 	if (xic.deleted) {

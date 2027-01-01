@@ -148,6 +148,7 @@ xc_error(
 	case ENOTEMPTY:		return XC_NOT_EMPTY;
 	case EROFS:		return XC_READ_ONLY;
 	case EPERM:		return XC_DENIED;
+	case EBUSY:		return XC_BUSY;
 	case EFBIG:
 	case EMLINK:		return XC_TOO_BIG;
 	default:		return XC_IO;
@@ -307,6 +308,8 @@ reserve_blocks(
 	int			error;
 
 	mp->m_withhold = true;
+	/* true in xfsprogs, which reserves nothing: the tree of free inodes would not use its part */
+	mp->m_finobt_nores = false;
 	for_each_perag(mp, agno, pag) {
 		error = libxfs_ag_resv_init(pag, NULL);
 		if (error && error != -ENOSPC) {
@@ -392,7 +395,9 @@ replay_in_memory(
 	if (error)
 		return error;
 	error = replay_finish(mp, &intents, &nr, &nr_unlinked, &what);
-	return error ? error : journal_commit(&vol->journal);
+	if (!error)
+		error = journal_commit(&vol->journal);
+	return error || !vol->writable ? error : xc_check_copies(vol);
 }
 
 /* Journal already empty: continue after its end. */
@@ -416,7 +421,9 @@ start_clean(
 		error = xc_disk_flush(fd);
 	if (!error)
 		error = journal_start(&vol->journal, log, fd, 0);
-	return error ? error : reserve_blocks(vol);
+	if (!error)
+		error = reserve_blocks(vol);
+	return error ? error : xc_check_copies(vol);
 }
 
 struct journal *
@@ -590,6 +597,7 @@ do_umount(
 {
 	int			error = 0;
 
+	xc_shrink_forget(vol);
 	if (vol->journal.refused)
 		return -EIO;
 	if (vol->journal.on) {
@@ -798,8 +806,8 @@ emit_one(
 	return !rd->stopped;
 }
 
-static NOINLINE int
-do_readdir(
+NOINLINE int
+xc_do_readdir(
 	struct xc_inode		*dir,
 	uint64_t		*pos,
 	int			*eof,
@@ -938,7 +946,7 @@ xc_readdir(
 	xc_emit_t		emit,
 	void			*ctx)
 {
-	return READ(VOL(dir), do_readdir(dir, pos, eof, emit, ctx));
+	return READ(VOL(dir), xc_do_readdir(dir, pos, eof, emit, ctx));
 }
 
 int

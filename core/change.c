@@ -427,8 +427,8 @@ out:
  * Are the blocks of this part of the file shared? *len is reduced to a part that is, or is
  * not, as a whole.
  */
-static int
-is_shared(
+int
+xc_part_shared(
 	struct xfs_trans	*tp,
 	struct xfs_inode	*ip,
 	xfs_fileoff_t		first,
@@ -489,7 +489,7 @@ do_is_shared(
 		return 0;
 	for (; first < end && !shared; first += count) {
 		count = end - first;
-		error = is_shared(NULL, ip, first, &count, &shared);
+		error = xc_part_shared(NULL, ip, first, &count, &shared);
 		if (error)
 			return error;
 	}
@@ -542,7 +542,7 @@ do_allocate(
 		count = min_t(xfs_filblks_t, end - first, XFS_MAX_BMBT_EXTLEN);
 		error = 0;
 		if (xfs_is_reflink_inode(ip)) {
-			error = is_shared(tp, ip, first, &count, &shared);
+			error = xc_part_shared(tp, ip, first, &count, &shared);
 			/* the other file keeps these blocks; take others */
 			if (!error && shared)
 				error = libxfs_bunmapi(tp, ip, first, count, 0,
@@ -829,13 +829,14 @@ do_setattr(
 
 static NOINLINE int
 do_refresh(
-	struct xc_inode		*xip)
+	struct xc_inode		*xip,
+	xfs_ino_t		ino)
 {
 	struct xfs_inode	*ip = XI(xip), *now;
 	struct xfs_inode	old;
 	int			error;
 
-	error = libxfs_iget(ip->i_mount, NULL, ip->i_ino, 0, &now);
+	error = libxfs_iget(ip->i_mount, NULL, ino, 0, &now);
 	if (error)
 		return error;
 	/* swap the contents: the caller keeps its pointer */
@@ -1132,7 +1133,22 @@ int
 xc_refresh(
 	struct xc_inode		*ip)
 {
-	return READ(VOL(ip), do_refresh(ip));
+	return xc_renumber(ip, XI(ip)->i_ino);
+}
+
+int
+xc_renumber(
+	struct xc_inode		*ip,
+	uint64_t		ino)
+{
+	int			error;
+
+	if (!VOL(ip)->dead && !HAS_MEMORY(XC_TO_READ))
+		return -ENOMEM;			/* never after a change in the same job */
+	error = GUARD(VOL(ip), do_refresh(ip, ino));
+
+	/* what it holds is from before: to write it would undo the change, or reach another file */
+	return error ? xc_kill_vol(VOL(ip)) : 0;
 }
 
 int

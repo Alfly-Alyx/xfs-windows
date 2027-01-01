@@ -123,6 +123,40 @@ static int write_range(struct xc_inode *ip, uint64_t off, uint64_t len, unsigned
 	return error;
 }
 
+extern void libxfs_bcache_purge(void);
+
+static int resize(uint64_t bytes, uint64_t disk)
+{
+	struct xc_moved	moved;
+	uint64_t	ino;
+	unsigned int	files = 0;
+	int		error;
+
+	/* as when another volume is dismounted: nothing is left in the cache */
+	error = xc_commit(vol);
+	if (error)
+		return error;
+	libxfs_bcache_purge();
+	if (bytes >= info.size)
+		return xc_grow(vol, bytes, disk);
+	error = xc_shrink_begin(vol, bytes, NULL, NULL);
+	if (error)
+		return error;
+	while ((error = xc_shrink_find(vol, &ino)) > 0) {
+		if (!ino)
+			continue;
+		files++;
+		error = xc_shrink_move(vol, &moved);
+		if (error)
+			break;
+	}
+	if (!error)
+		error = xc_shrink_commit(vol, disk);
+	xc_shrink_end(vol);
+	printf("%u deplacements\n", files);
+	return error;
+}
+
 int main(int argc, char **argv)
 {
 	struct xc_disk		disk = { .read = rd, .write = wr, .flush = flush };
@@ -205,6 +239,17 @@ int main(int argc, char **argv)
 		} else if (!strcmp(op, "truncate") && sscanf(text, "%*s %*s %llu", &x) == 1) {
 			ip = get(a, line);
 			error = xc_truncate(ip, x);
+		} else if (!strcmp(op, "resize") && sscanf(text, "%*s %llu", &x) == 1) {
+			uint64_t	least = 0, before = info.total_blocks;
+
+			xc_smallest(vol, &least);
+			error = resize(x ? x : least, disk.size);
+			xc_get_info(vol, &info);
+			printf("ligne %d : taille %llu, minimum %llu, erreur %d, libre %llu\n", line,
+			       x ? x : (unsigned long long)least, (unsigned long long)least, error,
+			       (unsigned long long)info.free_blocks);
+			if (before == info.total_blocks && (error == -28 || error == -22 || error == -16))
+				error = 0;	/* refused: nothing changed */
 		} else {
 			die("operation inconnue", line, 0);
 		}

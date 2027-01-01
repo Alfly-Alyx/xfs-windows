@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from journal_cut import read_trace, run  # noqa: E402
+from journal_cut import geometry, read_trace, run  # noqa: E402
 
 DIR = "dossier"
 PATTERN = b"".join(bytes([i]) * 509 for i in range(256))
@@ -144,7 +144,7 @@ class Model:
         elif op == "label":
             self.label = a[0]
             return []
-        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim", "quiet", "stranger"):
+        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim", "size", "ready", "cut", "give-up", "part", "settle", "quiet", "stranger"):
             return []
         return a[:1]
 
@@ -467,6 +467,9 @@ def differences(m, tree, paths, links=True):
 
 
 def repair(img):
+    if "COPIES" in os.environ and geometry(img, 0) != geometry(img, 1):
+        # a resize was cut after the superblock, before its copies: the driver writes them when it mounts
+        run(os.environ["COPIES"], img, img + ".trace")
     x = run("xfs_repair", "-n", img)
     return [l for l in x.stdout.splitlines() if "Phase" not in l and " - " not in l][:8] if x.returncode else []
 

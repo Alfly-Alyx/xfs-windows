@@ -6,6 +6,7 @@
 #include "xfs_log_recover.h"
 #include "disk.h"
 #include "journal.h"
+#include "xfs_ag_resv.h"
 
 /* third_party/xfsprogs/libxfs/libxfs_priv.h */
 extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
@@ -13,9 +14,9 @@ extern void	(*libxfs_free_hook)(struct xfs_mount *mp, xfs_daddr_t bno,
 extern void	(*libxfs_binval_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_written_hook)(struct xfs_buf *bp);
 extern void	(*libxfs_dirtied_hook)(struct xfs_buf *bp);
-extern void	(*libxfs_held_hook)(struct xfs_mount *mp, xfs_agnumber_t agno,
-				    xfs_agblock_t *bno, xfs_extlen_t *len);
-extern xfs_extlen_t (*libxfs_held_count_hook)(struct xfs_mount *mp, xfs_agnumber_t agno);
+extern void	(*libxfs_held_hook)(struct xfs_alloc_arg *args, xfs_agblock_t *bno,
+				    xfs_extlen_t *len);
+extern xfs_extlen_t (*libxfs_held_count_hook)(struct xfs_alloc_arg *args);
 
 #define BUCKETS		1024U
 #define HASH_SHIFT	7		/* a buffer has at most 128 sectors */
@@ -220,8 +221,8 @@ cancel(
 }
 
 /* TRIM is only advice to the disk: beyond the planned room, forget it. */
-static void
-remember_free(
+void
+journal_remember_free(
 	struct journal		*j,
 	uint64_t		off,
 	uint64_t		len)
@@ -258,9 +259,18 @@ on_free(
 	if (!j || !j->on)
 		return;
 	j->freed = true;
+	if (journal_is_out(j, xfs_daddr_to_agno(mp, bno), xfs_daddr_to_agbno(mp, bno),
+			   XFS_BB_TO_FSBT(mp, len), false)) {
+		/* counted again at the next step; until then, too much is better than too little */
+		j->out_free += XFS_BB_TO_FSBT(mp, len);
+		mp->m_withheld += XFS_BB_TO_FSBT(mp, len);
+		for (i = 0; i < XC_MAX_OUT; i++)
+			if (j->out[i].end && j->out[i].agno == xfs_daddr_to_agno(mp, bno))
+				j->out[i].free += XFS_BB_TO_FSBT(mp, len);
+	}
 	libxfs_bcache_forget(mp->m_ddev_targp, bno, len,
 			     1U << mp->m_blkbb_log);
-	remember_free(j, BBTOB(bno), BBTOB(len));
+	journal_remember_free(j, BBTOB(bno), BBTOB(len));
 	first = (uint64_t)bno >> HASH_SHIFT;
 	last = (uint64_t)(bno + len - 1) >> HASH_SHIFT;
 	if (first)
@@ -306,33 +316,109 @@ journal_held(
 
 /* Of a free extent, keep the larger of the two sides of each held part. */
 static void
-avoid_held(
-	struct xfs_mount	*mp,
-	xfs_agnumber_t		agno,
+avoid(
+	xfs_agblock_t		start,
+	xfs_agblock_t		end,
 	xfs_agblock_t		*bno,
 	xfs_extlen_t		*len)
 {
+	xfs_agblock_t		last = *bno + *len;
+
+	if (!*len || start >= last || end <= *bno)
+		return;
+	if (start > *bno && (end >= last || start - *bno >= last - end)) {
+		*len = start - *bno;
+	} else if (end < last) {
+		*bno = end;
+		*len = last - end;
+	} else {
+		*len = 0;
+	}
+}
+
+bool
+journal_is_out(
+	const struct journal	*j,
+	xfs_agnumber_t		agno,
+	xfs_agblock_t		bno,
+	xfs_extlen_t		len,
+	bool			trees)
+{
+	const struct xc_out	*o;
+
+	if (j->gone && agno >= j->gone)
+		return true;
+	for (o = j->out; o < j->out + XC_MAX_OUT; o++)
+		if (o->agno == agno && bno < o->end && bno + len > (trees ? o->trees : o->start))
+			return true;
+	return false;
+}
+
+/* For the trees of the group itself: they can't go to another one. */
+static bool
+for_group(
+	const struct xfs_alloc_arg *args)
+{
+	return args->resv != XFS_AG_RESV_NONE ||
+		args->oinfo.oi_owner == XFS_RMAP_OWN_INOBT ||
+		args->oinfo.oi_owner == XFS_RMAP_OWN_REFC;
+}
+
+/* Few blocks for these trees outside of what is emptied: they come back later. */
+static void
+avoid_held(
+	struct xfs_alloc_arg	*args,
+	xfs_agblock_t		*bno,
+	xfs_extlen_t		*len)
+{
+	struct xfs_mount	*mp = args->mp;
 	struct journal		*j = journal_of(mp);
-	xfs_agblock_t		start, end, last;
+	xfs_agnumber_t		agno = args->pag->pag_agno;
+	xfs_agblock_t		start;
+	xfs_extlen_t		out = 0;
+	const struct xc_out	*o;
 	unsigned int		i;
 
-	for (i = 0; j && *len && i < j->nr_held; i++) {
+	for (i = 0; j && i < j->nr_held; i++) {
 		if (xfs_daddr_to_agno(mp, BTOBB(j->held[i].off)) != agno)
 			continue;
 		start = xfs_daddr_to_agbno(mp, BTOBB(j->held[i].off));
-		end = start + XFS_B_TO_FSBT(mp, j->held[i].len);
-		last = *bno + *len;
-		if (start >= last || end <= *bno)
-			continue;
-		if (start > *bno && (end >= last || start - *bno >= last - end)) {
-			*len = start - *bno;
-		} else if (end < last) {
-			*bno = end;
-			*len = last - end;
-		} else {
-			*len = 0;
-		}
+		avoid(start, start + XFS_B_TO_FSBT(mp, j->held[i].len), bno, len);
 	}
+	if (!j)
+		return;
+	if (j->gone && agno >= j->gone && !for_group(args))
+		*len = 0;
+	for (i = 0; i < XC_MAX_OUT; i++)
+		if (j->out[i].end && j->out[i].agno == agno)
+			out += j->out[i].free;
+	if (for_group(args) && args->pag->pagf_freeblks < out + FEW_BLOCKS)
+		return;
+	/* twice: what is left after the second one can touch the first one */
+	for (i = 0; i < 2 * XC_MAX_OUT; i++) {
+		o = &j->out[i % XC_MAX_OUT];
+		if (o->end && o->agno == agno)
+			avoid(for_group(args) ? o->trees : o->start, o->end, bno, len);
+	}
+}
+
+static xfs_extlen_t
+count_held(
+	struct xfs_alloc_arg	*args)
+{
+	struct journal		*j = journal_of(args->mp);
+	xfs_agnumber_t		agno = args->pag->pag_agno;
+	xfs_extlen_t		count = journal_held(args->mp, agno);
+	int			i;
+
+	if (!j || for_group(args))
+		return count;
+	if (j->gone && agno >= j->gone)
+		return args->pag->pagf_freeblks + args->pag->pagf_flcount;
+	for (i = 0; i < XC_MAX_OUT; i++)
+		if (j->out[i].end && j->out[i].agno == agno)
+			count += j->out[i].free;
+	return count;
 }
 
 /* --- Records --- */
@@ -703,6 +789,15 @@ write_batch(
 	j->dirty_bytes = 0;
 	j->freed = false;
 	j->fresh = false;
+	if (j->new_super) {
+		/* one sector: before it, the old journal; after it, this one */
+		error = xc_disk_write(j->fd, j->new_super, j->super_size, 0);
+		if (!error)
+			error = xc_disk_flush(j->fd);
+		j->new_super = NULL;
+		if (error)
+			return error;
+	}
 	return xc_disk_sync(j->fd);
 }
 
@@ -727,6 +822,19 @@ journal_commit(
 		j->refused = j->error != 0;
 	}
 	return j->error;
+}
+
+int
+journal_empty(
+	struct journal		*j)
+{
+	int			error = journal_commit(j);
+
+	if (!error)
+		error = xc_disk_flush(j->fd);
+	if (!error)
+		forget(j);
+	return error;
 }
 
 void
@@ -764,21 +872,18 @@ journal_start(
 	libxfs_free_hook = on_free;
 	libxfs_binval_hook = on_binval;
 	libxfs_held_hook = avoid_held;
-	libxfs_held_count_hook = journal_held;
+	libxfs_held_count_hook = count_held;
 	return 0;
 }
 
 int
-journal_stop(
+journal_end_old(
 	struct journal		*j)
 {
 	struct xfs_unmount_log_format magic = { .magic = XLOG_UNMOUNT_TYPE };
 	struct writer		w;
 	int			error;
 
-	error = journal_commit(j);
-	if (error || !j->on)
-		return error;
 	error = xc_disk_flush(j->fd);
 	if (error)
 		return error;
@@ -792,8 +897,45 @@ journal_stop(
 	if (!w.error)
 		w.error = flush_log(&w);
 	free(w.buf);
-	j->on = false;
 	return w.error;
+}
+
+int
+journal_stop(
+	struct journal		*j)
+{
+	int			error;
+
+	error = journal_commit(j);
+	if (error || !j->on)
+		return error;
+	error = journal_end_old(j);
+	j->on = false;
+	return error;
+}
+
+int
+journal_begin_new(
+	struct journal		*j,
+	xfs_daddr_t		start,
+	int			cycle,
+	int			used,
+	const void		*super,
+	uint32_t		size)
+{
+	int			error;
+
+	j->log.l_logBBstart = start;
+	j->log.l_curr_cycle = cycle;
+	j->log.l_curr_block = used;
+	j->log.l_prev_block = 0;
+	j->written = false;
+	j->new_super = super;
+	j->super_size = size;
+	/* the content of this batch is only in the cache of libxfs: nothing went to the disk */
+	error = journal_commit(j);
+	j->new_super = NULL;
+	return error;
 }
 
 void
