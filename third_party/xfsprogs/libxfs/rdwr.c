@@ -155,9 +155,23 @@ libxfs_getsb(
 	struct xfs_mount	*mp)
 {
 	struct xfs_buf		*bp;
+	int			len = XFS_FSS_TO_BB(mp, 1);
 
-	libxfs_buf_read(mp->m_ddev_targp, XFS_SB_DADDR, XFS_FSS_TO_BB(mp, 1),
-			0, &bp, &xfs_sb_buf_ops);
+	if (!libxfs_buf_read(mp->m_ddev_targp, XFS_SB_DADDR, len, 0, &bp,
+			&xfs_sb_buf_ops))
+		return bp;
+	/*
+	 * XFS for Windows: Linux keeps this buffer as long as the volume is
+	 * mounted, and its callers do not expect an error. Here it may have left
+	 * the cache, and the disk may have left too. Its content is known.
+	 */
+	if (libxfs_buf_get(mp->m_ddev_targp, XFS_SB_DADDR, len, &bp))
+		abort();
+	memset(bp->b_addr, 0, BBTOB(len));
+	xfs_sb_to_disk(bp->b_addr, &mp->m_sb);
+	bp->b_ops = &xfs_sb_buf_ops;
+	bp->b_error = 0;
+	bp->b_flags |= LIBXFS_B_UPTODATE;
 	return bp;
 }
 
