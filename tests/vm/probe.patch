@@ -21,7 +21,7 @@ index 55bede0..101ebef 100644
  		j->error = error;
  }
 diff --git a/core/resize.c b/core/resize.c
-index 69f3ae1..eca65a4 100644
+index 773e0b5..2953b73 100644
 --- a/core/resize.c
 +++ b/core/resize.c
 @@ -172,7 +172,7 @@ do_resize(
@@ -42,8 +42,8 @@ index 69f3ae1..eca65a4 100644
  		}
  		mp->m_maxagi = maxagi;
  	}
-@@ -198,7 +198,7 @@ do_resize(
- 			error = xfs_ag_extend_space(pag, tp, rest);
+@@ -204,7 +204,7 @@ do_resize(
+ 		}
  		xfs_perag_put(pag);
  		if (error)
 -			return xc_op_done(vol, true, error);
@@ -51,7 +51,7 @@ index 69f3ae1..eca65a4 100644
  		if (id.nfree)
  			xfs_trans_mod_sb(tp, XFS_TRANS_SB_FDBLOCKS, id.nfree);
  	}
-@@ -211,7 +211,7 @@ do_resize(
+@@ -217,7 +217,7 @@ do_resize(
  	if (!error)
  		error = xc_write_copies(vol, old);
  	if (error)
@@ -60,7 +60,7 @@ index 69f3ae1..eca65a4 100644
  
  	if (sb->sb_imax_pct)
  		M_IGEO(mp)->maxicount = XFS_FSB_TO_INO(mp,
-@@ -222,7 +222,7 @@ do_resize(
+@@ -228,7 +228,7 @@ do_resize(
  		error = xfs_ag_resv_init(pag, NULL);
  		xfs_perag_put(pag);
  		if (error && error != -ENOSPC)
@@ -313,7 +313,7 @@ index f0e5464..817ca87 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index 0c569a2..27e1d05 100644
+index 0c569a2..6049cb3 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@
@@ -325,7 +325,35 @@ index 0c569a2..27e1d05 100644
  
  /* --- Who asks --- */
  
-@@ -417,6 +419,9 @@ grow_later(struct vcb *vcb)
+@@ -282,6 +284,19 @@ do_shrink(void *arg)
+ 
+ /* --- Requests --- */
+ 
++static void
++probe_reserved(void *ctx)
++{
++	struct vcb	*vcb = ctx;
++	ULONG		i;
++
++	for (i = 0; i < vcb->nr_areas; i++)
++		trace("BitLocker at KiB", (ULONG)(vcb->areas[i].off >> 10));
++	if (vcb->vol)
++		trace("protected by XFS", xc_reserved(vcb->vol, vcb->areas, vcb->nr_areas));
++}
++
++
+ /* vcb->lock is held */
+ static NTSTATUS
+ can_resize(struct vcb *vcb)
+@@ -337,6 +352,7 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
+ 		vcb->no_memory = FALSE;
+ 		return STATUS_INSUFFICIENT_RESOURCES;
+ 	}
++	core_run(probe_reserved, vcb);
+ 	if (!known || !vcb->nr_areas)
+ 		return STATUS_NOT_SUPPORTED;
+ 	for (i = 0; i < vcb->nr_areas; i++)
+@@ -417,6 +433,9 @@ grow_later(struct vcb *vcb)
  	KeQuerySystemTimePrecise(&now);
  	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
@@ -335,7 +363,7 @@ index 0c569a2..27e1d05 100644
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -435,6 +440,7 @@ grow_later(struct vcb *vcb)
+@@ -435,6 +454,7 @@ grow_later(struct vcb *vcb)
  		vcb->grow_to = 0;
  		trace("not larger under BitLocker", status);
  	}
@@ -343,7 +371,7 @@ index 0c569a2..27e1d05 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -472,6 +478,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -472,6 +492,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status) && job.disk > vcb->proven)
  		status = has_bitlocker(vcb, &later);
@@ -352,7 +380,7 @@ index 0c569a2..27e1d05 100644
  	if (NT_SUCCESS(status) && vcb->shrinking)
  		core_run(do_end, vcb);
  	if (later) {
-@@ -488,6 +496,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -488,6 +510,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
