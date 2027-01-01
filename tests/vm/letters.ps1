@@ -82,13 +82,25 @@ function Given($name, $rounds) { Title "$name : lettre retiree, puis remise a la
     if ($back -ne $l) { $lost++; $d = [Manager]::Device((Number $name), (Part).PartitionNumber); "    annonce a la main : $([Manager]::Arrived($d)) ; $(Points) ; $(Now $name)" } }
   Detach $name; if ($name -like 'NTFS*') { "  NTFS, type Linux : perdue $lost fois sur $rounds" } else { Check "$name, lettre perdue" $lost 0 } }
 
+# The same without a question in between: on Windows Server 2025 the first round lost the letter, and all those after it.
+function Plain($name, $rounds) { Title "$name : sans rien demander entre les deux"; $l = Attach $name; $lost = 0
+  foreach ($i in 1..$rounds) {
+    mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $paths = "$((Part).AccessPaths)"
+    Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $seen = "$(Now $name) $(Seen $l)"; Detach $name; $back = Attach $name
+    "  tour $i : sans lettre <$none> chemins <$paths>, remise $seen, revenu <$back>, garde $(Kept)"
+    if ($back -ne $l) { $lost++; $d = [Manager]::Device((Number $name), (Part).PartitionNumber); "    connu : $(Points) ; $((mountvol) -match '/E|/N|disabled|enabled' -join ' ')"
+      # the driver does not answer any more, or only for this volume?
+      $o = Attach XFSGPTLin; "    un autre disque XFS : <$o>"; Detach XFSGPTLin
+      "    annonce a la main : $([Manager]::Arrived($d)) ; $(Points) ; $(Now $name)"; $l = Now $name; if (!$l) { break } } }
+  Detach $name; Check "$name, lettre perdue sans rien demander" $lost 0 }
+
 $dir = "$env:ProgramFiles\XFS for Windows"
 Title 'preparation'; Make PRIS MBR NTFS; Make NTFSMBRLin MBR NTFS 83; Make XFSMBRLin MBR XFS 83; mountvol /E
-Given 'XFSMBRLin' 6; Given 'NTFSMBRLin' 3; Disk XFSMBRLin detach | Out-Null; Remove-Item $Files\XFSMBRLin.vhdx; Forget
+Make XFSGPTLin GPT XFS $linux.GPT; mountvol /E; Plain 'XFSMBRLin' 5; Given 'XFSMBRLin' 2; Given 'NTFSMBRLin' 1; foreach ($n in 'XFSGPTLin') { Disk $n detach | Out-Null; Remove-Item $Files\$n.vhdx }; Disk XFSMBRLin detach | Out-Null; Remove-Item $Files\XFSMBRLin.vhdx; Forget
 foreach ($style in 'MBR', 'GPT') {
   Title "$style, NTFS"; Make "NTFS$style" $style NTFS; $ntfs = @(Follow "NTFS$style"); $ntfs | % { "  $_" }
   foreach ($type in 'Linux', 'Windows') {
     Title "$style, XFS, partition de type $type"; $name = "XFS$style$($type.Substring(0, 3))"; Make $name $style XFS $(if ($type -eq 'Linux') { $linux[$style] }); $xfs = @(Follow $name)
     for ($i = 0; $i -lt [Math]::Max($ntfs.Count, $xfs.Count); $i++) { $a, $b = "$($xfs[$i])" -split ' = '; Check "$style $type, $a" "$b" (("$($ntfs[$i])" -split ' = ')[1]) } } }
-Given 'XFSMBRLin' 4
+Plain 'XFSMBRLin' 5; Given 'XFSMBRLin' 2
 ''; "echecs : $script:bad"; exit $script:bad

@@ -13,7 +13,7 @@ export TEST_DIR=1 TEST_DEV=1 QA_CHECK_FS=1
 cat >"$W/nous" <<FIN
 #!/bin/bash
 exec env -i PATH="$PATH" HOME="$W" WINEDEBUG=-all WINEPREFIX=${WINEPREFIX:-/tmp/wine} \
-  WINELOADER=/usr/lib/wine/wine64 /usr/lib/wine/wine64 $EXE "\$@" 2>/dev/null
+  WINELOADER=/usr/lib/wine/wine64 /usr/lib/wine/wine64 $EXE "\$@" 2>$W/err
 FIN
 chmod +x "$W/nous"
 CASES=(

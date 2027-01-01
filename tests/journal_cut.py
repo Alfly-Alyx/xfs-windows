@@ -263,9 +263,12 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
                 what += f", puis {c2}/{len(t2)} du rejeu"
                 x = run(*ours, img)
             if x.returncode:
-                print("ECHEC", what, f"rejeu par core, retour {x.returncode:#x} :", x.stdout[-300:])
+                print("ECHEC", what, f"rejeu par core, retour {x.returncode:#x} :", x.stdout[-300:],
+                      open(os.path.dirname(ours[0]) + "/err", errors="replace").read()[-600:])
                 if again and os.path.exists(work + "/second.img"):
                     os.rename(work + "/second.img", f"{work}/echec{c}.img")
+                    if os.environ.get("GARDE"):
+                        run("cp", "--sparse=always", f"{work}/echec{c}.img", os.environ["GARDE"])
                     print("   le meme disque, de nouveau :", run("cp", "--sparse=always", f"{work}/echec{c}.img", img).returncode,
                           f"retour {run(*ours, img).returncode:#x}")
                 bad += 1
