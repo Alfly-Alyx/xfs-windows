@@ -51,7 +51,7 @@ CORE_SRC := $(wildcard core/*.c) $(filter-out replay/xfs_replay.c,$(REPLAY_SRC))
 obj = $(patsubst %.c,$(B)/obj/%.o,$(1))
 
 all: $(B)/mkfs.xfs.exe $(B)/xfs_repair.exe $(B)/xfs_replay.exe $(B)/open_test.exe \
-	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe $(B)/core_dump.exe $(B)/journal_write.exe
+	$(B)/xfsfmt.dll $(B)/xfsfmt_test.dll $(B)/volfmt_test.exe $(B)/core_dump.exe $(B)/journal_write.exe $(B)/two_volumes.exe
 
 $(B)/mkfs.xfs.exe: $(call obj,$(MKFS_SRC) $(WIN_SRC)) $(B)/libxfs.a
 $(B)/xfs_repair.exe: $(call obj,$(REPAIR_SRC) $(WIN_SRC)) $(B)/libxfs.a
@@ -60,6 +60,8 @@ $(call obj,$(REPLAY_SRC)): CPPFLAGS := -Ireplay -Ireplay/include -I$(L)/libxfs \
 	$(CPPFLAGS) -include replay/include/kernel_shim.h
 coreobj = $(patsubst %.c,$(B)/core/%.o,$(1))
 $(B)/core_dump.exe $(B)/journal_write.exe: $(B)/%.exe: $(call coreobj,$(CORE_SRC)) $(B)/obj/tests/%.o
+$(B)/two_volumes.exe: $(call coreobj,$(CORE_SRC)) $(B)/obj/tests/two_volumes.o
+$(B)/two_volumes.exe: LDFLAGS += -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free
 $(call coreobj,$(CORE_SRC)): $(B)/core/%.o: %.c | $(B)/gen/crc32table.h
 	@mkdir -p $(@D)
 	@echo "  CC (coeur) $<"; $(CC) $(CFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
@@ -155,7 +157,7 @@ $(patsubst %.c,$(B)/sys/%.o,$(CORE_SRC)): $(B)/sys/%.o: %.c | $(B)/gen/crc32tabl
 	@echo "  CC (noyau) $<"; $(KCC) $(KFLAGS) -Icore $(CORE_INC) $(CPPFLAGS) \
 		-include core/core_compat.h $(CORE_SHIM) -MMD -c -o $@ $<
 
-$(B)/obj/tests/core_dump.o $(B)/obj/tests/journal_write.o: $(B)/obj/tests/%.o: tests/%.c core/xfs_core.h
+$(B)/obj/tests/core_dump.o $(B)/obj/tests/journal_write.o $(B)/obj/tests/two_volumes.o: $(B)/obj/tests/%.o: tests/%.c core/xfs_core.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Icore -Iwin/include -c -o $@ $<
 $(B)/open_test.exe: $(call obj,tests/open_test.c $(WIN_SRC)) $(B)/libxfs.a
