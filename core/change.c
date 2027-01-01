@@ -955,6 +955,16 @@ xc_commit(
 	return GUARD(vol, xc_op_done(vol, true, journal_commit(&vol->journal)));
 }
 
+int
+xc_hold_start(
+	struct xc_vol		*vol,
+	bool			on)
+{
+	if (!vol->journal.on || vol->journal.refused)
+		return 0;
+	return GUARD(vol, xc_op_done(vol, true, journal_hold_start(&vol->journal, on)));
+}
+
 static int
 do_set_label(
 	struct xc_vol		*vol,

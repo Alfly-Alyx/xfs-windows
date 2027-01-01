@@ -798,7 +798,21 @@ write_batch(
 		if (error)
 			return error;
 	}
-	return xc_disk_sync(j->fd);
+	return j->hold_start ? xc_disk_sync_rest(j->fd) : xc_disk_sync(j->fd);
+}
+
+/* Not in its place on the disk: each batch must have it, since the older ones are forgotten. */
+static void
+note_start(
+	struct journal		*j)
+{
+	struct logged		*l;
+	uint32_t		i;
+
+	for (i = 0; i < BUCKETS; i++)
+		for (l = j->table[i]; l; l = l->next)
+			if (l->bno < BTOBB(XC_DISK_START) && !l->dirty && !l->cancelled)
+				note(j, l, false);
 }
 
 void
@@ -818,10 +832,31 @@ journal_commit(
 		return j->error;
 	journal_gather(j);
 	if (!j->error && j->nr_dirty) {
+		if (j->hold_start)
+			note_start(j);
 		fail(j, write_batch(j));
 		j->refused = j->error != 0;
 	}
 	return j->error;
+}
+
+int
+journal_hold_start(
+	struct journal		*j,
+	bool			on)
+{
+	bool			was = j->hold_start;
+	int			error;
+
+	j->hold_start = on;
+	if (on || !was || !j->on)
+		return 0;
+	error = journal_commit(j);
+	/* nothing in memory is newer than the journal now */
+	if (!error)
+		fail(j, error = xc_disk_sync(j->fd));
+	j->refused = j->error != 0;
+	return error;
 }
 
 int
@@ -830,6 +865,8 @@ journal_empty(
 {
 	int			error = journal_commit(j);
 
+	if (!error)
+		error = xc_disk_sync(j->fd);
 	if (!error)
 		error = xc_disk_flush(j->fd);
 	if (!error)
@@ -908,6 +945,9 @@ journal_stop(
 
 	error = journal_commit(j);
 	if (error || !j->on)
+		return error;
+	error = xc_disk_sync(j->fd);
+	if (error)
 		return error;
 	error = journal_end_old(j);
 	j->on = false;

@@ -149,6 +149,11 @@ int xc_readlink(struct xc_inode *ip, char *buf);
  */
 int xc_writable(struct xc_vol *vol);
 int xc_commit(struct xc_vol *vol);
+/*
+ * on: the start of the disk (superblock, headers of the first group) stays in memory and in the journal,
+ * whatever is committed. off: it goes to its place.
+ */
+int xc_hold_start(struct xc_vol *vol, bool on);
 
 struct xc_owner {
 	uint32_t	uid, gid;

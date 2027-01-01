@@ -665,11 +665,14 @@ static NTSTATUS mask(int what)
 	static struct open	o;
 	static BOOLEAN		opened, on;
 	static UCHAR		buf[4096], first[4096];
+	static ULONG		writes;
 	ULONG			code = what == 1 ? XFSWIN_MASK_ON : XFSWIN_MASK_OFF, got;
 	NTSTATUS		s = STATUS_SUCCESS;
 
 	if (what == 2 && !opened)
 		return s;
+	if (on)		/* BitLocker replaces it at that time */
+		check(disk.start_writes == writes, "rien d'ecrit au debut du disque sous le faux en-tete");
 	if (!opened) {
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (!NT_SUCCESS(s))
@@ -691,6 +694,7 @@ static NTSTATUS mask(int what)
 	}
 	host_disk_read(first, disk.sector, 0);
 	check(!memcmp(first, on ? "\xeb\x52\x90NTFS" : "XFSB", on ? 7 : 4), "en-tete sur le disque");
+	writes = disk.start_writes;
 	return s;
 }
 

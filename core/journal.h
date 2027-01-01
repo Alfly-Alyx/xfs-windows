@@ -38,6 +38,7 @@ struct journal {
 	struct logged	**table;	/* buffers present in the active journal */
 	bool		freed;		/* the current batch frees blocks */
 	bool		fresh;		/* it allocates some, already filled by the caller */
+	bool		hold_start;	/* see journal_hold_start() */
 	/* freed since the last xc_freed(), best effort; for TRIM */
 	struct xc_range	ranges[XC_MAX_FREED];
 	unsigned int	nr_ranges;
@@ -73,6 +74,11 @@ int journal_empty(struct journal *j);
 /* Clean end: the next mount will have nothing to replay. */
 int journal_stop(struct journal *j);
 void journal_free(struct journal *j);
+/*
+ * on: the start of the disk, superblock included, is not written to its place any more; each batch
+ * has it again in the journal, so a replay finds it. off: it is written now.
+ */
+int journal_hold_start(struct journal *j, bool on);
 /*
  * A new place for the journal, already formatted, with this cycle, for used sectors. After
  * journal_end_old(), the old one is clean; the changes that libxfs made since the last commit must

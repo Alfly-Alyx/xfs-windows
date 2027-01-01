@@ -27,6 +27,7 @@ struct disk {
 	BOOLEAN		flaky;		/* it has refused, and accepted again */
 	LONG		refs;
 	ULONG		reads, writes;
+	ULONG		start_writes;	/* in the first 4096 bytes */
 	ULONG		trims;		/* begun */
 	uint64_t	written, trimmed;
 	uint64_t	log_from, log_to;	/* where the journal is, if a test needs it */

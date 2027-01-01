@@ -20,6 +20,9 @@ void xc_disk_kill(int fd);
 
 /* Write the sectors kept in memory to their place, then forget them. */
 int xc_disk_sync(int fd);
+/* The same, but the first XC_DISK_START bytes stay in memory. */
+#define XC_DISK_START	16384
+int xc_disk_sync_rest(int fd);
 /* Forget these without writing them: their blocks are freed. */
 void xc_disk_drop(int fd, uint64_t off, uint64_t len);
 /* Immediate write, and flush of the disk cache. */

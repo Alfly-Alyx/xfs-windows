@@ -133,6 +133,13 @@ do_mask(void *arg)
 		if (!NT_SUCCESS(job->status))
 			vcb->masked = TRUE;
 	}
+	/*
+	 * BitLocker replaces the first sectors while it starts, and a filesystem of Windows never
+	 * writes there: a write at that moment could make it fail, and the volume was then unreadable
+	 * until the restart.
+	 */
+	if (NT_SUCCESS(job->status) && vcb->vol && xc_hold_start(vcb->vol, job->on))
+		job->status = STATUS_IO_DEVICE_ERROR;
 	ExFreePoolWithTag(buf, TAG_FSD);
 	trace(job->on ? "mask" : "no more mask", job->status);
 }

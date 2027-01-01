@@ -45,24 +45,32 @@ hash(
 	return (index * 0x9e3779b97f4a7c15ULL) >> 50;	/* BUCKETS = 2^14 */
 }
 
+/* Except those before this index. */
 static void
 free_chunks(
-	struct slot		*s)
+	struct slot		*s,
+	uint64_t		from)
 {
-	struct chunk		*c;
+	struct chunk		**p, *c;
 	uint32_t		i;
 
 	if (!s->table)
 		return;
 	for (i = 0; i < BUCKETS; i++) {
-		while ((c = s->table[i])) {
-			s->table[i] = c->next;
+		for (p = &s->table[i]; (c = *p); ) {
+			if (c->index < from) {
+				p = &c->next;
+				continue;
+			}
+			*p = c->next;
 			free(c);
+			s->nr--;
 		}
 	}
+	if (s->nr)
+		return;
 	free(s->table);
 	s->table = NULL;
-	s->nr = 0;
 }
 
 int
@@ -89,7 +97,7 @@ xc_disk_close(
 	unsigned int		i = fd - FD_BASE;
 
 	if (i < MAX_DISKS && slots[i].used) {	/* dead or not */
-		free_chunks(&slots[i]);
+		free_chunks(&slots[i], 0);
 		slots[i].used = false;
 	}
 }
@@ -112,7 +120,7 @@ xc_disk_kill(
 	struct slot		*s = get_slot(fd);
 
 	if (s) {
-		free_chunks(s);
+		free_chunks(s, 0);
 		s->dead = true;
 	}
 }
@@ -303,9 +311,10 @@ xc_disk_flush(
 #define SYNC_CHUNKS	(256U << (10 - 2))	/* 1 MiB per write */
 
 /* Neighbouring sectors go together, in disk order. */
-int
-xc_disk_sync(
-	int			fd)
+static int
+sync_chunks(
+	int			fd,
+	uint64_t		from)
 {
 	struct slot		*s = get_slot(fd);
 	struct chunk		**list, *c;
@@ -329,7 +338,8 @@ xc_disk_sync(
 	}
 	for (i = 0; i < BUCKETS; i++)
 		for (c = s->table[i]; c; c = c->next)
-			list[n++] = c;
+			if (c->index >= from)
+				list[n++] = c;
 	qsort(list, n, sizeof(*list), by_index);
 	for (i = 0; !error && i < n; i++) {
 		for (k = 0; !error && k < CHUNK_SIZE / SECTOR; k++) {
@@ -352,8 +362,22 @@ xc_disk_sync(
 	free(list);
 	free(buf);
 	if (!error)
-		free_chunks(s);
+		free_chunks(s, from);
 	return error;
+}
+
+int
+xc_disk_sync(
+	int			fd)
+{
+	return sync_chunks(fd, 0);
+}
+
+int
+xc_disk_sync_rest(
+	int			fd)
+{
+	return sync_chunks(fd, XC_DISK_START >> CHUNK_SHIFT);
 }
 
 void

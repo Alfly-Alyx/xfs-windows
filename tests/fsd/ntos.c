@@ -778,6 +778,8 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			}
 			if (!disk.writable)
 				return finish(irp, STATUS_SUCCESS, len);
+			if (off < 4096)
+				disk.start_writes++;
 			return host_disk_write(mdl_va(irp->MdlAddress), len, off) ?
 				finish(irp, STATUS_IO_DEVICE_ERROR, 0) : finish(irp, STATUS_SUCCESS, len);
 		}
