@@ -23,7 +23,7 @@ jobs:
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
-    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ refus, chiffre ] } }
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ outils, chiffre, veracrypt, suite, memoire, refus ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -37,3 +37,27 @@ jobs:
       - if: always() && matrix.part == 'outils'
         uses: actions/cache/save@v4
         with: { path: files/relire, key: "relire-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
+  # what the tools of Windows made, read by Linux
+  linux:
+    needs: volumes
+    if: always()
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/cache/restore@v4
+        with: { path: files/relire, key: "relire-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - run: |
+          sudo apt-get update >/dev/null; sudo apt-get install -y qemu-utils xfsprogs >/dev/null; bad=0; sudo mkdir /mnt/x
+          for f in files/relire/*.vhdx; do qemu-img convert -O raw "$f" d.raw; L=$(sudo losetup -fP --show d.raw)
+            for p in "$L"p*; do [ "$(sudo blkid -o value -s TYPE "$p")" = xfs ] || continue
+              sudo mount "$p" /mnt/x; (cd /mnt/x; sha256sum -c sums.txt 2>&1 | grep -c ': OK$'); wrong=$(cd /mnt/x; sha256sum -c sums.txt 2>/dev/null | grep -vc ': OK$' || true); df -m /mnt/x; sudo umount /mnt/x
+              sudo xfs_repair -n "$p" >r 2>&1 && [ "$wrong" = 0 ] && echo "OK     $f" || { echo "ECHEC  $f"; tail -20 r; bad=1; }; done; sudo losetup -d "$L"; done; exit $bad
+  coupure:
+    strategy: { fail-fast: false, matrix: { coupe: [ melange, taille, verrou ] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+      - run: sudo -E env COUPE=${{ matrix.coupe }} bash tests/vm/sleep.sh
