@@ -101,6 +101,7 @@ mask_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 	RtlCopyMemory(tmp, buf, len);
 	if (mask_put(tmp, vcb->sector, vcb->size))
 		status = vol_buf(vcb, IRP_MJ_WRITE, tmp, len, 0);
+	trace("superblock under the mask", status);
 	ExFreePoolWithTag(tmp, TAG_FSD);
 	return status;
 }

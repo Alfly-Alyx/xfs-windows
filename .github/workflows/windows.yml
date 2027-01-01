@@ -21,4 +21,4 @@ jobs:
       # branch ci/coupe-chiffre: always while the volume is being encrypted
       # branch ci/echange: another disk appears in the reader while programs write
       # branch ci/court: a short test, with a trace of the driver
-      - run: sudo -E env COURT=${{ github.ref_name == 'ci/court' && '1' || '' }} COUPE=${{ startsWith(github.ref_name, 'ci/coupe') && '1' || '' }} CHIFFRE=${{ github.ref_name == 'ci/coupe-chiffre' && '1' || '' }} bash tests/vm/${{ github.ref_name == 'ci/echange' && 'swap.sh' || (github.ref_name == 'ci/veille' || startsWith(github.ref_name, 'ci/coupe')) && 'sleep.sh' || 'run.sh' }}
+      - run: sudo -E env COURT=${{ github.ref_name == 'ci/court' && '1' || '' }} COUPE=${{ startsWith(github.ref_name, 'ci/coupe') && '1' || '' }} CHIFFRE=${{ startsWith(github.ref_name, 'ci/coupe-chiffre') && '1' || '' }} bash tests/vm/${{ github.ref_name == 'ci/echange' && 'swap.sh' || (github.ref_name == 'ci/veille' || startsWith(github.ref_name, 'ci/coupe')) && 'sleep.sh' || 'run.sh' }}

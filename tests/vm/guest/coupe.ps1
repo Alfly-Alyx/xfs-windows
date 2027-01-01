@@ -46,7 +46,7 @@ if ($step -gt 1) {
     foreach ($i in 1..60) { if ((State) -notlike 'Encryption*') { break }; Start-Sleep 2 } }
   if ((Fs) -ne 'XFS') {
     Note "  volume illisible : $(try { [IO.Directory]::GetFiles("${l}:\").Count } catch { "$_" }) ; $((mountvol "${l}:" /L 2>&1) -join ' ') ; $((manage-bde -status "${l}:" 2>&1 | ? { "$_".Trim() } | select -Skip 3) -join ' ; ')"
-    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management', 'System', 'Application'; StartTime = (Get-Date).AddMinutes(-2) } -EA 0 | ? { $_.ProviderName -match 'bitlocker|ntfs|xfsfsd|volmgr|disk|partmgr|volsnap|mount' } | select -First 25 | % { Note "  $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.ProviderName) $($_.Id) : $(($_.Message -split "`n")[0..1] -join ' ')" } }
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management', 'System', 'Application'; StartTime = (Get-Date).AddMinutes(-2) } -EA 0 | ? { $_.ProviderName -match 'bitlocker|ntfs|xfsfsd|volmgr|disk|partmgr|volsnap|mount' } | select -First 25 | % { Note "  $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.ProviderName) $($_.Id) : $(($_.Message -split "`n")[0..1] -join ' ')$(if ($_.Id -in 24668, 50) { ' ; ' + (@($_.Properties.Value | % { if ($_ -is [byte[]]) { [BitConverter]::ToString($_) } else { "$_" } }) -join ', ') })" } }
   # the volume can leave and come back, with another letter
   foreach ($i in 1..30) { if ((Fs) -eq 'XFS') { break }; Note "  attente $i : lettre $l, [$(Fs)] $(First), $(State) ; volumes : $((Get-Volume | % { "$($_.DriveLetter):$($_.FileSystemType)" }) -join ' ')"; Start-Sleep 2; Find ($step - 1) }
   Verdict ((Fs) -eq 'XFS' -and (Wrong) -eq 0) "coupure $c : a la fin $(State), fichiers abimes $(Wrong)"

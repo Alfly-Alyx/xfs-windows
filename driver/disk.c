@@ -97,6 +97,11 @@ disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG len,
 	status = transfer(dev, irp, major, part, off, done);
 	IoFreeIrp(irp);
 	IoFreeMdl(part);
+	if (!NT_SUCCESS(status)) {
+		trace(major == IRP_MJ_READ ? "read refused" : "write refused", status);
+		trace("at sector", (ULONG)(off >> 9));
+		trace("bytes", len);
+	}
 	return status;
 }
 
@@ -285,6 +290,8 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 		KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 		status = ios.Status;
 	}
+	if (!NT_SUCCESS(status) && code == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES)
+		trace("trim refused", status);
 	return status;
 }
 
