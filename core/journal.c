@@ -365,7 +365,6 @@ for_group(
 }
 
 /* Few blocks for these trees outside of what is emptied: they come back later. */
-
 static void
 avoid_held(
 	struct xfs_alloc_arg	*args,

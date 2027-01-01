@@ -54,18 +54,6 @@ struct copy {				/* shared blocks, and their first copy */
 
 /* --- What must be emptied --- */
 
-static bool
-out(
-	struct xc_vol		*vol,
-	xfs_fsblock_t		fsb,
-	xfs_extlen_t		len)
-{
-	struct xfs_mount	*mp = &vol->mp;
-
-	return journal_is_out(&vol->journal, XFS_FSB_TO_AGNO(mp, fsb),
-			      XFS_FSB_TO_AGBNO(mp, fsb), len, false);
-}
-
 /* A chunk of inodes goes as a whole: also those next to the part to be cut. */
 static bool
 ino_is_out(
