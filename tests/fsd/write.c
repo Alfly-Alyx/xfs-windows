@@ -301,8 +301,10 @@ static NTSTATUS delete_file(const char *path, char mode)
 
 		/* a directory keeps what a full volume did not let go of */
 		check(gone == STATUS_OBJECT_NAME_NOT_FOUND || (names_kept && mode == 'c' && NT_SUCCESS(gone)), "fichier supprime");
-		if (NT_SUCCESS(gone))
+		if (NT_SUCCESS(gone)) {
 			close(&third);
+			return STATUS_DISK_FULL;	/* a close has no answer: for the list of what is kept */
+		}
 	}
 	return s;
 }
