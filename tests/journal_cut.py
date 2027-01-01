@@ -259,10 +259,15 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
                             if i < f2 or r.random() < keep:
                                 os.pwrite(f.fileno(), data[at:at + sector], off + at)
                 os.replace(work + "/rejeu.img", img)
+                run("cp", "--sparse=always", img, work + "/second.img")
                 what += f", puis {c2}/{len(t2)} du rejeu"
                 x = run(*ours, img)
             if x.returncode:
-                print("ECHEC", what, "rejeu par core :", x.stdout[-300:])
+                print("ECHEC", what, f"rejeu par core, retour {x.returncode:#x} :", x.stdout[-300:])
+                if again and os.path.exists(work + "/second.img"):
+                    os.rename(work + "/second.img", f"{work}/echec{c}.img")
+                    print("   le meme disque, de nouveau :", run("cp", "--sparse=always", f"{work}/echec{c}.img", img).returncode,
+                          f"retour {run(*ours, img).returncode:#x}")
                 bad += 1
                 continue
             replays += "rejoue" in x.stdout
