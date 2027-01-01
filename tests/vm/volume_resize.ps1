@@ -1,6 +1,6 @@
 # The size of an XFS volume changed by the tools of Windows, by VeraCrypt, and under BitLocker, on a
 # disposable machine in test mode, with the driver of tests/vm/probe.patch.
-#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt|suite -VeraCrypt msi
+#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt|suite|memoire -VeraCrypt msi
 param($Files, $Part, $VeraCrypt)
 $source = Get-Content -Raw $PSScriptRoot\volume_tools.ps1
 . ([scriptblock]::Create($source.Substring(0, $source.IndexOf('$p = Start-Process msiexec'))))
@@ -246,11 +246,14 @@ if ($Part -eq 'chiffre') {
   function Unlocks { Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -Password $secret; Start-Sleep 2; Check 'mot de passe' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
     Lock-BitLocker V: -ForceDismount | Out-Null; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'
     Drop $k; Disk $k attach | Out-Host; Start-Sleep 3; $u = Unlock-BitLocker V: -RecoveryPassword $script:key; Start-Sleep 2; Check 'rebranche, cle de recuperation' "$($u.LockStatus), abimes $(Wrong-V)" 'Unlocked, abimes 0'; "  $(Status), $(Fs V), $(Total V)"; Check 'verification' (Check-Volume V) $sound }
-  foreach ($how in 'agrandir', 'agrandir deux fois', 'agrandir, tout chiffre', 'reduire', 'reduire puis agrandir') {
+  # until not one more byte is accepted
+  function Fill-Up { $z = New-Object byte[] 1MB; $f = [IO.File]::Create('V:\plein'); foreach ($size in 1MB, 64KB, 4KB) { try { while ($f.Length -lt 2GB) { $f.Write($z, 0, $size); $f.Flush($true) } } catch { } }; try { $f.Dispose() } catch { }; $n = 0; try { while ($n -lt 3000) { [IO.File]::WriteAllBytes("V:\petit$n", (New-Object byte[] 4096)); $n++ } } catch { }; Write-VolumeCache V -EA 0
+    "  rempli : $((Get-Item V:\plein).Length / 1MB) Mio, $n petits fichiers, $(Total V)"; $t = Get-Date; Lock-BitLocker V: -ForceDismount | Out-Null; $a = (Get-Date) - $t; $null = Unlock-BitLocker V: -Password $secret; "  plein : verrouille en $([Math]::Round($a.TotalSeconds, 1)) s, les deux en $([Math]::Round(((Get-Date) - $t).TotalSeconds, 1)) s"; Trace $true }
+  foreach ($how in 'agrandir', 'agrandir, plein', 'agrandir deux fois', 'agrandir, tout chiffre', 'reduire', 'reduire puis agrandir') {
     Title "BitLocker, $how"; $k = "B$($how -replace '[ ,]')"; New-Ntfs $k V
     Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly:($how -notlike '*tout*') -WarningAction SilentlyContinue | Out-Null
     $script:key = (Add-BitLockerKeyProtector V: -RecoveryPasswordProtector -WarningAction SilentlyContinue).KeyProtector | ? RecoveryPassword | select -First 1 -Expand RecoveryPassword
-    Check 'chiffre' (Wait-Full) 'FullyEncrypted On*'; Format-V; Fill-V; "  avant : $(Size $k), $(Total V), zones $(Zones)"; In-Clear AVANT; $zones = Zones; [Probe]::Log() | Out-Null
+    Check 'chiffre' (Wait-Full) 'FullyEncrypted On*'; Format-V; Fill-V; "  avant : $(Size $k), $(Total V), zones $(Zones)"; if ($how -like '*plein') { Fill-Up } else { In-Clear AVANT }; $zones = Zones; [Probe]::Log() | Out-Null
     if ($how -like 'reduire*') { "  possible : $(Least V)"; "  diskpart : $(Ask-Diskpart V 'shrink desired=150 minimum=50')" }
     if ($how -like '*deux fois') { "  diskpart : $(Ask-Diskpart V 'extend size=100')" }
     if ($how -like '*agrandir*') { "  diskpart : $(Ask-Diskpart V 'extend size=300')"; $w = 0; while ($w -lt 140 -and (New-Object IO.DriveInfo V).TotalSize -lt (Part-Of V).Size - 80MB) { Start-Sleep 1; $w++ }; Check 'XFS suit la partition' ($w -lt 140) True; "  apres $w s" }
@@ -279,6 +282,20 @@ if ($Part -eq 'suite') {
       $tally["$($pair[2]), $wait s, volume $($j + 1), code $(($r -split ' ')[0])"]++; if ($r -notlike '0 :*') { Trace $true; Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $t } -EA 0 | select -First 6 | % { "    journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" } } }
     Start-Sleep 15; foreach ($l in $pair[0], $pair[1]) { "  extend $l : $(Ask-Diskpart $l 'extend')"; Start-Sleep 5 } } } }
   Title 'bilan'; $tally.Keys | sort | % { "  $($tally[$_]) x $_" }; foreach ($l in $a, $c) { Check 'fichiers' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound }
+}
+# Driver Verifier refuses memory at random while the size changes: refused, or done, but nothing lost (Windows Server 2022 only, see starved.ps1)
+if ($Part -eq 'memoire') {
+  verifier /volatile /flags 0x0 /adddriver xfsfsd.sys | Out-Host; Install; $l = New-Copy M0; $v = "\\.\${l}:"; $r = New-Object Random 7
+  $up = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds; if ($up -lt 510) { Start-Sleep (510 - $up) }	# nothing is refused before
+  $can = "$(verifier /volatile /faults 100)" -notmatch 'not supported'; verifier /volatile /flags 0x0 | Out-Null; if (!$can) { '  ce Windows ne sait pas refuser la memoire sans redemarrage : suite sans refus' }
+  foreach ($chance in 0, 100, 600, 2500) { Title "changer la taille, refus : $chance sur 10000"; $tally = @{}; $odd = @()
+    if ($can -and $chance) { verifier /volatile /faults $chance | Out-Null; Start-Sleep 1 }
+    foreach ($i in 1..40) { $b = New-Object byte[] ($r.Next(1, 3000000)); $r.NextBytes($b); try { [IO.File]::WriteAllBytes("${l}:\m$($i % 12)", $b) } catch { $tally['ecriture refusee']++ }
+      foreach ($try in @('reduire', [Probe]::Shrink($v, $r.Next(300, 480) * 1MB)), @('agrandir', [Probe]::Extend($v, 500MB))) { $tally["$($try[0]) $($try[1])"]++; if (($try[1] -split ' ')[-1] -notin '0', '8', '14', '87', '112', '1450', '1455') { $odd += "$i $($try -join ' ')" } } }
+    $seen = "$((verifier /query | ? { $_ -match 'njected' }) -replace '\s+', ' ')"; verifier /volatile /flags 0x0 | Out-Null; Start-Sleep 1
+    "  $(@($tally.Keys | sort | % { "$($tally[$_]) x $_" }) -join ' ; ') ; $seen"; Check 'autres erreurs' ($odd -join ' ; ') ''; Check 'agrandir, sans refus' ([Probe]::Extend($v, 500MB)) 0; "  $(Total $l)"
+    Check 'fichiers' (Files $l) $good; $l = Again M0; $v = "\\.\${l}:"; Check 'fichiers apres rebranchement' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound }
+  Drop M0; verifier /volatile /removedriver xfsfsd.sys | Out-Null
 }
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"; "echecs : $script:bad"; exit $script:bad
