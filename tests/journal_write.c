@@ -123,6 +123,8 @@ static int write_range(struct xc_inode *ip, uint64_t off, uint64_t len, unsigned
 	return error;
 }
 
+extern void libxfs_bcache_purge(void);
+
 static int resize(uint64_t bytes, uint64_t disk)
 {
 	struct xc_moved	moved;
@@ -130,6 +132,11 @@ static int resize(uint64_t bytes, uint64_t disk)
 	unsigned int	files = 0;
 	int		error;
 
+	/* as when another volume is dismounted: nothing is left in the cache */
+	error = xc_commit(vol);
+	if (error)
+		return error;
+	libxfs_bcache_purge();
 	if (bytes >= info.size)
 		return xc_grow(vol, bytes, disk);
 	error = xc_shrink_begin(vol, bytes, NULL, NULL);

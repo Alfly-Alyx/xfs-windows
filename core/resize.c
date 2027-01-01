@@ -194,8 +194,14 @@ do_resize(
 		error = new_groups(vol, &id, old, count, blocks);
 		rest = min_t(xfs_rfsblock_t, blocks, old * (xfs_rfsblock_t)sb->sb_agblocks) -
 			(blocks - delta);
-		if (!error && rest)
+		if (!error && rest) {
+			/* only the last group can be short: it still is, if it has to be read again */
+			sb->sb_dblocks = blocks - delta;
+			sb->sb_agcount = old;
 			error = xfs_ag_extend_space(pag, tp, rest);
+			sb->sb_dblocks = blocks;
+			sb->sb_agcount = count;
+		}
 		xfs_perag_put(pag);
 		if (error)
 			return xc_op_done(vol, true, error);
