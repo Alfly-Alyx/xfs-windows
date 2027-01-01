@@ -34,7 +34,10 @@ function Follow($name) {
   $m = Attach $name; "revenu, l'autre parti = $(if ($m) { 'une lettre' } else { 'aucune' })"; if (!$m) { return }
   mountvol "${m}:" /D; Start-Sleep 1; Update-HostStorageCache; Start-Sleep 4; "lettre retiree = $(Relation (Now $name) $m)"; Write-Host "  sans lettre : $(Kept)"
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"; Detach $name; "encore = $(Relation (Attach $name) $m)"
-  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $(Kept)"
+  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\" -EA 0 -EV wrong; $k = Kept; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $m, d'apres Windows $(Seen $m) $(Test-Path "${m}:\garde") ; $k ; $(Kept) ; $wrong"
+  "retenue = $((Kept) -match "${m}:")"
+  if ((Kept) -notmatch "${m}:") { Update-HostStorageCache; Start-Sleep 2; Write-Host "  pas retenue : $(Now $name), $(Seen $m), acces $((Get-Partition -DiskNumber (Number $name) -EA 0).AccessPaths) ; $((mountvol) -match '^ +(\\\\|[A-Z]:|\*)' -replace '\s+', ' ')"
+    $v = (Get-Partition -DiskNumber (Number $name) -EA 0).AccessPaths | ? { $_ -like '\\?\*' } | select -First 1; Write-Host "  par mountvol $v : $(mountvol "${m}:" /D) $(mountvol "${m}:" $v) $(Seen $m) ; $(Kept)" }
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"
   Detach $name; mountvol /N; "mountvol /N, disque connu = $(Relation (Attach $name) $m)"; Detach $name
   Forget; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
