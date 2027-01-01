@@ -192,6 +192,9 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 			CcFlushCache(&fcb->section, &off, len, &ios);
 			ExReleaseResourceLite(&fcb->resource);
+			/* the disk does not have it: do not give what was there before */
+			if (!NT_SUCCESS(ios.Status))
+				return ios.Status;
 		}
 		status = read_direct(fcb, irp, off.QuadPart, len,
 				     &irp->IoStatus.Information, paging ? NULL : sent);
