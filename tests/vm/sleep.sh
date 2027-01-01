@@ -93,7 +93,7 @@ started=0 nic=none; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
 seen=0 slept=0 plugs=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
-while [ $((SECONDS - begin)) -lt 3900 ]; do
+while [ $((SECONDS - begin)) -lt 5400 ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	if [ $((SECONDS - last)) -ge 420 ]; then
 		echo "ECHEC  plus rien depuis 7 minutes"; fail=1
@@ -109,7 +109,7 @@ while [ $((SECONDS - begin)) -lt 3900 ]; do
 	fi
 	if ! kill -0 $Q 2>/dev/null; then
 		grep -q " FIN" "$out/serie.log" && break
-		[ -z "${nmi:-}" ] || nic=user
+		[ -z "${nmi:-}" ] && ! grep -q 'HOTE reseau' "$out/serie.log" || nic=user
 		hibernated=$((hibernated + 1)); [ $hibernated -le 5 ] || { echo "ECHEC  machine arretee"; fail=1; break; }
 		echo "==== machine eteinte ; remise en marche dans 20 s"; sleep 20; start; last=$SECONDS; continue
 	fi

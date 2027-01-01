@@ -593,6 +593,8 @@ static BOOLEAN bitlocker(uint64_t *place, ULONG *len)
 	return TRUE;
 }
 
+uint64_t bitlocker_coded = 1ULL << 40;		/* what BitLocker says that it has encrypted */
+
 static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 {
 	uint64_t	place[4] = { 0 };
@@ -616,9 +618,11 @@ static void read_under(PUCHAR buf, ULONG len, LONGLONG off)
 	} else if (off == PARTITION) {
 		memcpy(buf + 3, "-FVE-FS-", 8);
 		memcpy(buf + 176, place, 24);
-	} else if (off == (LONGLONG)(PARTITION + place[0])) {
+	} else if (off == (LONGLONG)(PARTITION + place[0]) || off == (LONGLONG)(PARTITION + place[1]) ||
+		   off == (LONGLONG)(PARTITION + place[2])) {
 		memcpy(buf, "-FVE-FS-", 8);
 		buf[10] = 2;
+		memcpy(buf + 16, &bitlocker_coded, 8);
 		size /= 512;
 		memcpy(buf + 28, &size, 4);
 		memcpy(buf + 56, &place[3], 8);

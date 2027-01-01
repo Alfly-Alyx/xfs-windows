@@ -302,6 +302,11 @@ cp zones.img v.img; truncate -s 700M v.img
 	for i in {1..15}; do echo "write f$i 0 19000000 $i n"; done; printf '%s\n' commit remount "hash a" "hash f1" "hash f15" "size 320" "rm a 0" "rm b 0"
 	for i in {5..15}; do echo "rm f$i 0"; done; printf '%s\n' commit "size 320" "room 320" remount "room 700" "size 700" "coded 320" "grown 700" remount "hash f1"; } >ops
 zones; r=$code; mount -o loop v.img mnt; u=$(df -m --output=size mnt | tail -1); umount mnt; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && [ "$u" -gt 550 ] && ok "BitLocker, agrandir une fois la place chiffree :$u Mio" || { ko "BitLocker, agrandir (code $r, $u Mio)"; grep -a "^T " win.log; head -5 repair; }
+# the same after a power cut: BitLocker comes back with a part of the partition not encrypted yet, or all of it
+cp zones.img v.img; truncate -s 700M v.img
+printf '%s\n' "room 300" "room 500" "raw 300" remount "write a 0 90000000 1 n" "size 500" "grown 500 no" commit "grown 500 no" "coded 300" "grown 500" \
+	"write b 0 190000000 2 n" commit remount "hash a" "hash b" "room 700" "coded 500" remount "size 700" "grown 700" remount "hash b" >ops
+zones; r=$code; mount -o loop v.img mnt; u=$(df -m --output=size mnt | tail -1); umount mnt; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && [ "$u" -gt 550 ] && ok "BitLocker, agrandir apres une coupure :$u Mio" || { ko "BitLocker, agrandir apres une coupure (code $r, $u Mio)"; grep -a "^T " win.log; head -5 repair; }
 # BitLocker moves its places into files of its own: only Windows can change them, and they count as reserved
 S=System~Volume~Information P=$S/FVE2.{e40ad34d}.1
 { printf '%s\n' "mkdir $S" "create autre" kernel "write $P 0 65536 1 t" "pin $P"

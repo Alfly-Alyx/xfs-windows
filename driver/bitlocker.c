@@ -68,7 +68,7 @@ bitlocker_at(const UCHAR *buf)
 static BOOLEAN
 read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 {
-	ULONGLONG	place;
+	ULONGLONG	place, coded;
 	ULONG		sectors, at, i;
 
 	if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start)))
@@ -82,9 +82,17 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 		if (!add(vcb, place, AREA_SIZE))
 			return FALSE;
 	}
+	/* after a power cut, the three copies can differ */
+	for (i = 3; i--;) {
+		if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start + vcb->areas[i].off)) ||
+		    !same(buf, SIGNATURE, 8))
+			coded = 0;
+		else
+			RtlCopyMemory(&coded, buf + 16, 8);
+		vcb->coded = min(vcb->coded, coded);
+	}
 	/* the first sectors of the volume are kept somewhere else, under this encryption */
-	if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start + vcb->areas[0].off)) ||
-	    !same(buf, SIGNATURE, 8) || buf[10] != 2)
+	if (!same(buf, SIGNATURE, 8) || buf[10] != 2)
 		return FALSE;
 	RtlCopyMemory(&sectors, buf + 28, 4);
 	RtlCopyMemory(&place, buf + 56, 8);
@@ -116,7 +124,7 @@ disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start)
 	return NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, file, &disk)) ? disk : NULL;
 }
 
-/* Fills vcb->areas. FALSE: this volume must not be written. */
+/* Fills vcb->areas and vcb->coded. FALSE: this volume must not be written. */
 BOOLEAN
 find_areas(struct vcb *vcb)
 {
@@ -127,6 +135,7 @@ find_areas(struct vcb *vcb)
 	BOOLEAN			known = FALSE;
 
 	vcb->nr_areas = 0;
+	vcb->coded = MAXLONGLONG;
 	disk = disk_under(vcb, &file, &start);
 	if (!disk)
 		return TRUE;

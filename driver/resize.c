@@ -423,6 +423,11 @@ grow(struct vcb *vcb, ULONGLONG bytes)
 		if (bytes > job.disk || bytes < vcb->info.total_blocks * vcb->info.block_size)
 			status = STATUS_INVALID_PARAMETER;
 	}
+	if (NT_SUCCESS(status) && !vcb->grow_to && vcb->nr_areas) {
+		/* what was added before a power cut can still be waiting for BitLocker */
+		vcb->proven = max(min(vcb->size, vcb->coded), vcb->info.total_blocks * vcb->info.block_size);
+		trace("encrypted, MiB", (ULONG)(vcb->coded >> 20));
+	}
 	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb);
 	if (NT_SUCCESS(status) && vcb->shrinking)
 		core_run(do_end, vcb);

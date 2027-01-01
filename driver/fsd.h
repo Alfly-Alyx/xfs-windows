@@ -159,6 +159,7 @@ struct vcb {				/* extension of the volume device */
 	PVOID		super;			/* first sector, for verification */
 	struct xc_range	areas[4];		/* parts that BitLocker keeps for itself */
 	ULONG		nr_areas;
+	ULONGLONG	coded;			/* it says that it has encrypted up to there */
 	BOOLEAN		exposed;		/* and that XFS could use: never written */
 	BOOLEAN		masked;			/* the first sector has a mask; see mask.c */
 	PFILE_OBJECT	mask_owner;

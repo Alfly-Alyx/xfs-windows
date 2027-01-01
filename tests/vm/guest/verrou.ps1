@@ -24,9 +24,23 @@ $cases = [ordered]@{ 'temoins ecrits' = @(3, 'BitLocker attend', 0); 'temoins ec
   'USB, temoins ecrits' = @(3, 'BitLocker attend', 0); 'USB, place chiffree, XFS pas agrandi' = @(1, 'place chiffree', 0); 'USB, XFS grandit' = @($slow, 'place chiffree', 1500); 'redemarrage normal' = @(0, 'XFS agrandi', 0) }
 $names = @($cases.Keys); $cuts = 7; $pass = 'essai-xfs-essai-xfs-essai'; $secret = ConvertTo-SecureString $pass -AsPlainText -Force
 $step = [int](Get-Content C:\t\etape -EA 0)
+# Windows stopped, or the host stopped it because it did not answer any more: why, which threads wait, and where?
+if (Test-Path C:\Windows\MEMORY.DMP) {
+  Note "copie de la memoire : $((Get-Item C:\Windows\MEMORY.DMP).Length)"
+  if (!(Test-Connection 10.0.2.2 -Count 1 -Quiet)) { Note 'HOTE reseau'; Stop-Computer -Force; exit }
+  [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $kd = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe'; Start-Sleep 15
+  Invoke-Expression (New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1') *>&1 | Out-Null
+  Note "$((& C:\ProgramData\chocolatey\bin\choco.exe install windows-sdk-10-version-2004-windbg -y --no-progress 2>&1 | select -Last 3) -join ' ')"; Note "kd : $(Test-Path $kd)"
+  $k = Start-Process $kd '-z C:\Windows\MEMORY.DMP -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c "lm m xfsfsd; lm m nt; !analyze -v; kv; !stacks 2 xfsfsd; !stacks 2 fvevol; !locks; !running -it; q"' -RedirectStandardOutput C:\t\pile.txt -NoNewWindow -PassThru
+  # the output as it comes: the host stops a machine that says nothing
+  $shown = 0; foreach ($i in 1..100) { $over = $k.WaitForExit(15000); $all = @(Get-Content C:\t\pile.txt | ? { $_.Trim() -and $_ -notmatch '^\*\*\*' }); $new = @($all | select -Skip $shown); $shown = $all.Count
+    if ($new.Count) { for ($n = 0; $n -lt $new.Count; $n += 40) { Note ("PILE`n" + ($new[$n..($n + 39)] -join "`n")) } } elseif ($i % 8 -eq 0) { Note "  kd travaille, $($i * 15) s, $((Get-ChildItem C:\symboles -Recurse -File -EA 0 | measure Length -Sum).Sum) octets de symboles" }
+    if ($over) { break } }; if (!$over) { $k.Kill() }
+  Remove-Item C:\Windows\MEMORY.DMP }
 if (!$step) {
   Set-Content C:\t\etape 1; Note "$(bcdedit /set '{default}' recoveryenabled no) $(bcdedit /set '{default}' bootstatuspolicy ignoreallfailures)"; 'san policy=OnlineAll' | Set-Content C:\t\dp.txt; diskpart /s C:\t\dp.txt | Out-Null
   Get-Disk | ? IsOffline | % { Set-Disk $_.Number -IsOffline $false }; Get-Disk | ? IsReadOnly | % { Set-Disk $_.Number -IsReadOnly $false }
+  $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'; Set-ItemProperty $k CrashDumpEnabled 2; Set-ItemProperty $k NMICrashDump 1; Set-ItemProperty $k AutoReboot 1; Set-ItemProperty $k AlwaysKeepMemoryDump 1
   Note "BitLocker : $((Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools).ExitCode)"
   . C:\t\install.ps1; $r = Steps 'C:\t\XFS for Windows' 0; Verdict ($r -eq 0) "installation, commandes du README : $r"
   Restart-Computer -Force; exit }
@@ -57,7 +71,7 @@ function Seen { (@($log -split "`n" | ? { $_ -match 'driver' } | % { ($_ -replac
 function Sound($n) { $what = $names[$n - 1]; Find $n; $s = State; Open-It; $w = Wrong; $k = Checked
   Verdict ((New-Object IO.DriveInfo "$l").DriveFormat -eq 'XFS' -and $w -eq 0 -and !(Dirty) -and $k -like '*ChkdskEx 1 etat 0 *') "$what : ensuite $s puis $(State), partition $($p.Size / 1MB) Mio, XFS $(Mib) Mio, fichiers abimes $w, $k"
   foreach ($i in 1..60) { if ((State) -notlike '*InProgress*') { break }; Start-Sleep 1 }; $s = State
-  if ((Mib) -lt $p.Size / 1MB - 90) { $r = Ask 'extend filesystem' } else { $r = Ask 'extend' }; foreach ($i in 1..15) { if ((Mib) -gt 500) { break }; Start-Sleep 1 }; Find $n
+  if ((Mib) -lt $p.Size / 1MB - 90) { $r = Ask 'extend filesystem' } else { $r = Ask 'extend' }; foreach ($i in 1..40) { if ((Mib) -gt 500) { break }; Start-Sleep 1 }; Find $n
   Verdict ((Mib) -gt 500 -and (Wrong) -eq 0) "$what : terminer l'operation : $r ; partition $($p.Size / 1MB) Mio, XFS $(Mib) Mio, $s puis $(State)"
   $b = New-Object byte[] (32MB); $sums = @(); for ($i = 0; (New-Object IO.DriveInfo "$l").TotalFreeSpace -gt 50MB; $i++) { $random.NextBytes($b); [IO.File]::WriteAllBytes("${l}:\plein$i", $b); $sums += (Get-FileHash "${l}:\plein$i").Hash }
   Write-VolumeCache $l; Lock-BitLocker "${l}:" -ForceDismount | Out-Null; Open-It 'cle'; $x = 0; for ($i = 0; $i -lt $sums.Count; $i++) { if ((Get-FileHash "${l}:\plein$i" -EA 0).Hash -ne $sums[$i]) { $x++ } }

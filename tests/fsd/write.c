@@ -632,9 +632,12 @@ static NTSTATUS resize(const char *op, ULONGLONG mib)
 }
 
 /*
- * room N: the partition has N MiB; coded N: BitLocker has declared encrypted what is after N MiB, and
- * what the driver wrote there before can't be read any more. grown N: XFS has nearly N MiB, or not yet.
+ * room N: the partition has N MiB; raw N: BitLocker has only encrypted N MiB of it; coded N: it has
+ * declared encrypted what is after N MiB, and what the driver wrote there before can't be read any
+ * more. grown N: XFS has nearly N MiB, or not yet.
  */
+extern uint64_t bitlocker_coded;
+
 static NTSTATUS room(const char *op, ULONGLONG mib, BOOLEAN yes)
 {
 	static UCHAR			junk[65536];
@@ -645,11 +648,14 @@ static NTSTATUS room(const char *op, ULONGLONG mib, BOOLEAN yes)
 	NTSTATUS			s;
 	PIRP				irp;
 
-	if (*op == 'r') {
+	if (!strcmp(op, "room")) {
 		if (!volume_size)
 			volume_size = mib << 20;
 		disk.size = mib << 20;
+	} else if (!strcmp(op, "raw")) {
+		bitlocker_coded = mib << 20;
 	} else if (*op == 'c') {
+		bitlocker_coded = disk.size;
 		memset(junk, 0x5A, sizeof(junk));
 		for (at = mib << 20; at < disk.size; at += sizeof(junk))
 			host_disk_write(junk, sizeof(junk), at);
@@ -1025,7 +1031,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		close(&o);
 	} else if (!strcmp(op, "size") || !strcmp(op, "ready") || !strcmp(op, "cut") || !strcmp(op, "give-up")) {
 		s = resize(op, atoi(a));
-	} else if (!strcmp(op, "room") || !strcmp(op, "coded") || !strcmp(op, "grown")) {
+	} else if (!strcmp(op, "room") || !strcmp(op, "raw") || !strcmp(op, "coded") || !strcmp(op, "grown")) {
 		s = room(op, atoi(a), !b || strcmp(b, "no"));
 	} else if (!strcmp(op, "trim")) {
 		s = trim_volume(atoi(a));
