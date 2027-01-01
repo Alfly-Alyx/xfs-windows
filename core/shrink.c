@@ -2471,6 +2471,7 @@ do_commit(
 	struct xfs_mount	*mp = &vol->mp;
 	xfs_agnumber_t		count = s->count, agno;
 	xfs_agblock_t		cut = s->cut;
+	uint64_t		before = XFS_FSB_TO_B(mp, mp->m_sb.sb_dblocks);
 	int			error = 0;
 
 	if (s->phase != SHRINK_READY)
@@ -2493,6 +2494,12 @@ do_commit(
 	if (!error)
 		error = xc_set_size(vol, XFS_FSB_TO_B(mp,
 				(count - 1) * (xfs_rfsblock_t)mp->m_sb.sb_agblocks + cut), disk);
+	if (error == -ENOSPC && XFS_FSB_TO_B(mp, mp->m_sb.sb_dblocks) < before) {
+		/* refused: the groups that have left come back */
+		error = xc_set_size(vol, before, disk);
+		if (!error)
+			error = -ENOSPC;
+	}
 	return error;
 }
 

@@ -418,10 +418,47 @@ static NTSTATUS trim_volume(ULONGLONG min)
 	return s;
 }
 
+/* In bytes; the blocks of the journal are not counted. */
+static ULONGLONG xfs_size(struct open *vol, ULONG *block)
+{
+	FILE_FS_FULL_SIZE_INFORMATION	fs = { 0 };
+	PIRP				irp = new_irp(IRP_MJ_QUERY_VOLUME_INFORMATION, 0, &vol->file);
+	PIO_STACK_LOCATION		sp = IoGetNextIrpStackLocation(irp);
+
+	irp->AssociatedIrp.SystemBuffer = &fs;
+	sp->Parameters.QueryVolume.Length = sizeof(fs);
+	sp->Parameters.QueryVolume.FsInformationClass = FileFsFullSizeInformation;
+	check(send(disk.dev.Vpb->DeviceObject, irp) == STATUS_SUCCESS, "taille du volume");
+	free_irp(irp);
+	*block = fs.SectorsPerAllocationUnit * fs.BytesPerSector;
+	return (ULONGLONG)fs.TotalAllocationUnits.QuadPart * *block;
+}
+
+/*
+ * BitLocker takes what is not in the map for free blocks: one bit for each block of XFS, journal
+ * included, or of the disk while it encrypts the room that was added.
+ */
+static BOOLEAN whole_map(struct open *vol, const VOLUME_BITMAP_BUFFER *b)
+{
+	static ULONGLONG	journal;	/* in bytes; the first sector can be disguised */
+	static UCHAR		sector[4096];
+	ULONGLONG		size, bits = b->BitmapSize.QuadPart;
+	ULONG			unit;
+
+	if (!host_disk_read(sector, sizeof(sector), 0) && !memcmp(sector, "XFSB", 4))
+		journal = (ULONGLONG)_byteswap_ulong(*(ULONG *)(sector + 96)) *
+			_byteswap_ulong(*(ULONG *)(sector + 4));
+	size = xfs_size(vol, &unit) + journal;
+	if (bits == size / unit || bits == disk.size / unit)
+		return TRUE;
+	host_printf("carte %llu, XFS %llu, disque %llu\n", bits, size / unit, disk.size / unit);
+	return FALSE;
+}
+
 /* Move a part of a file to a free place, like a defragmenter. */
 static NTSTATUS move_some(const char *path)
 {
-	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[(1 << 17) + 64]; } map;
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 19]; } map;
 	static union { STARTING_VCN_INPUT_BUFFER in; RETRIEVAL_POINTERS_BUFFER p; UCHAR room[1 << 16]; } a;
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;
@@ -440,6 +477,7 @@ static NTSTATUS move_some(const char *path)
 	if (NT_SUCCESS(s))
 		s = fsctl(&vol, FSCTL_GET_VOLUME_BITMAP, &map, sizeof(map), NULL);
 	check(NT_SUCCESS(s), "carte du volume");
+	check(!NT_SUCCESS(s) || whole_map(&vol, &map.b), "carte du volume entiere");
 	n = rnd(4) ? 1 << 30 : 1 + rnd(40);
 	for (i = 0; NT_SUCCESS(s) && i < map.b.BitmapSize.QuadPart && best < 1000; i++) {
 		free = map.b.Buffer[i / 8] >> (i & 7) & 1 ? 0 : free + 1;
@@ -649,7 +687,8 @@ static NTSTATUS resize(const char *op, ULONGLONG mib)
 {
 	static ULONGLONG		next;
 	SHRINK_VOLUME_INFORMATION	shrink = { .ShrinkRequestType = ShrinkPrepare };
-	ULONGLONG			sectors = (mib << 20) / disk.sector;
+	ULONGLONG			sectors = (mib << 20) / disk.sector, before;
+	ULONG				unit;
 	struct open			o;
 	ULONG				got;
 	NTSTATUS			s;
@@ -675,9 +714,12 @@ static NTSTATUS resize(const char *op, ULONGLONG mib)
 		if (NT_SUCCESS(s) && *op != 'r') {
 			shrink.ShrinkRequestType = ShrinkCommit;
 			shrink.NewNumberOfSectors = 0;
+			before = xfs_size(&o, &unit);
 			s = fsctl(&o, FSCTL_SHRINK_VOLUME, &shrink, sizeof(shrink), &got);
 			if (NT_SUCCESS(s))
 				volume_size = next;
+			else if (s == STATUS_DISK_FULL)
+				check(xfs_size(&o, &unit) == before, "taille gardee apres un refus");
 		}
 	}
 	close(&o);
@@ -698,12 +740,10 @@ extern uint64_t bitlocker_coded, bitlocker_real;
 static NTSTATUS room(const char *op, ULONGLONG mib, BOOLEAN yes)
 {
 	static UCHAR			junk[65536];
-	FILE_FS_FULL_SIZE_INFORMATION	fs;
-	PIO_STACK_LOCATION		sp;
 	struct open			o;
 	ULONGLONG			at;
 	NTSTATUS			s;
-	PIRP				irp;
+	ULONG				unit;
 
 	if (!strcmp(op, "room")) {
 		if (!volume_size)
@@ -743,15 +783,8 @@ static NTSTATUS room(const char *op, ULONGLONG mib, BOOLEAN yes)
 		s = open_volume(&o);
 		if (!NT_SUCCESS(s))
 			return s;
-		irp = new_irp(IRP_MJ_QUERY_VOLUME_INFORMATION, 0, &o.file);
-		sp = IoGetNextIrpStackLocation(irp);
-		irp->AssociatedIrp.SystemBuffer = &fs;
-		sp->Parameters.QueryVolume.Length = sizeof(fs);
-		sp->Parameters.QueryVolume.FsInformationClass = FileFsFullSizeInformation;
-		check(send(disk.dev.Vpb->DeviceObject, irp) == STATUS_SUCCESS, "taille du volume");
-		free_irp(irp);
+		at = xfs_size(&o, &unit) >> 20;
 		close(&o);
-		at = fs.TotalAllocationUnits.QuadPart * fs.SectorsPerAllocationUnit * fs.BytesPerSector >> 20;
 		host_printf("T %u XFS : %u Mio\n", line, (unsigned)at);
 		check((at + 90 > mib) == yes, "taille de XFS");
 	}
@@ -923,7 +956,7 @@ static NTSTATUS hold_through(const char *op, ULONGLONG mib)
  */
 static NTSTATUS during(const char *path, const char *text)
 {
-	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[(1 << 17) + 64]; } map;
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 19]; } map;
 	static char	op[20], a[5000], b[5000];
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;

@@ -3,7 +3,8 @@
 # Another disk appears in the same reader while programs write, in a disposable Windows Server 2022:
 # nothing of the first disk may reach the second one. As root, with KVM. Method of the ExtFS project.
 # ROUNDS, one letter for each: i: at once, which only an emulated reader can do; g: one second without
-# a disk; n and m: the same with NTFS, as a reference.
+# a disk; n and m: the same with NTFS, as a reference. At once, Windows itself, below the file system,
+# sends again to the new disk the write that the reader refused, with NTFS too: shown, not counted.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
 rm -rf out; mkdir out; out=$PWD/out
@@ -97,7 +98,7 @@ fi
 
 # --- what Linux finds
 fail=0
-say() { if [ "$1" = 0 ]; then echo "OK     $2"; elif [[ $w = [nm] ]]; then echo "REPERE, echec avec NTFS : $2"; else echo "ECHEC  $2"; fail=1; fi; }
+say() { if [ "$1" = 0 ]; then echo "OK     $2"; elif [[ $w = [nm] ]]; then echo "REPERE, echec avec NTFS : $2"; elif [ $w = i ]; then echo "LIMITE, echange immediat : $2"; else echo "ECHEC  $2"; fail=1; fi; }
 part() { dd if="$1" of="$W/f" bs=1M skip=1 count=320 conv=sparse status=none; }
 for ((i = 1; i <= ${#ROUNDS}; i++)); do
 	w=${ROUNDS:i-1:1}; what="tour $i ($w)"
