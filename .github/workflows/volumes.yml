@@ -46,11 +46,12 @@ jobs:
           $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } 'volumes/activate' { 'volume_activate' } 'volumes/speed' { 'speed' } 'volumes/policy' { 'policy' } 'volumes/profile' { 'profile' } 'volumes/refused' { 'refused' } 'volumes/memory' { 'memory' } 'volumes/letters' { 'letters' } 'volumes/full' { 'full' } 'volumes/starved' { 'starved' } 'volumes/two' { 'pair' } default { 'volumes' } }
           $more = @{}; if ($env:GITHUB_REF_NAME -eq 'volumes/unplug') { $more.Unplug = $true }
           & ./tests/vm/watch.ps1 "$pwd\tests\vm\$test.ps1" -Files $pwd\files -VeraCrypt $pwd\vc.msi @more
-  # volumes/batch: every test, one after the other, on one Windows Server 2022; volumes/batch-2025 on 2025
+  # volumes/batch: every test, one after the other, on one Windows Server 2022; volumes/batch-2025 on 2025;
+  # volumes/batch-busy: only BitLocker turned on during writes, without then with what holds the first sectors back
   batch:
     needs: build
     if: ${{ startsWith(github.ref_name, 'volumes/batch') }}
-    strategy: { fail-fast: false, matrix: { part: [ all, size, before ] } }
+    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || '[\"all\",\"size\"]') }}" } }
     runs-on: ${{ github.ref_name == 'volumes/batch-2025' && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 240
     steps:
@@ -63,5 +64,6 @@ jobs:
           # the driver of the second machine also answers the questions of volume_resize.ps1
           if ('${{ matrix.part }}' -eq 'size') { $files = "$pwd\files\size"; $tests = 'volume_resize:Part refus', 'volume_resize:Part chiffre' }
           elseif ('${{ matrix.part }}' -eq 'before') { $files = "$pwd\files\before"; $tests = 'activate_busy:Rounds 60' }
+          elseif ('${{ matrix.part }}' -eq 'after') { $files = "$pwd\files"; $tests = 'activate_busy:Rounds 60' }
           else { $files = "$pwd\files"; $tests = 'pair', 'starved', 'share', 'activate_busy:Rounds 60', 'full', 'refused', 'volumes', 'volume_activate', 'volume_limits', 'volume_limits:Unplug', 'memory', 'volume_luks' }
           & ./tests/vm/batch.ps1 -Files $files -VeraCrypt $pwd\vc.msi -Tests $tests

@@ -23,7 +23,7 @@ public class Busy { public int Count; public string Error = ""; volatile bool st
 '@
 $failed = 0; $wrong = 0; Title "$Rounds activations pendant des ecritures"
 foreach ($i in 1..$Rounds) { $n = 'OCCUPE'; $since = Get-Date
-  "create vdisk file=$Files\$n.vhdx maximum=300 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
+  "create vdisk file=$Files\$n.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
   $f = & $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' OCCUPE 4096 1 2>&1; if ($LASTEXITCODE) { Check "tour $i, formatage" "$f" 0 }; Start-Sleep 1
   $w = New-Object Busy 'V:\travail', $i; Start-Sleep -Milliseconds (300 + 37 * $i)
   $p = Start-Process "$dir\xfsbitlocker.exe" "V: powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$pwd\activer.ps1`"" -RedirectStandardOutput sortie.txt -PassThru; $h = $p.Handle; $done = $p.WaitForExit(120000)
