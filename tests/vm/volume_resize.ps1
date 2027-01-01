@@ -1,6 +1,6 @@
 # The size of an XFS volume changed by the tools of Windows, by VeraCrypt, and under BitLocker, on a
 # disposable machine in test mode, with the driver of tests/vm/probe.patch.
-#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt|suite|memoire -VeraCrypt msi
+#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt|suite|memoire|refus -VeraCrypt msi
 param($Files, $Part, $VeraCrypt)
 $source = Get-Content -Raw $PSScriptRoot\volume_tools.ps1
 . ([scriptblock]::Create($source.Substring(0, $source.IndexOf('$p = Start-Process msiexec'))))
@@ -296,6 +296,15 @@ if ($Part -eq 'memoire') {
     "  $(@($tally.Keys | sort | % { "$($tally[$_]) x $_" }) -join ' ; ') ; $seen"; Check 'autres erreurs' ($odd -join ' ; ') ''; Check 'agrandir, sans refus' ([Probe]::Extend($v, 500MB)) 0; "  $(Total $l)"
     Check 'fichiers' (Files $l) $good; $l = Again M0; $v = "\\.\${l}:"; Check 'fichiers apres rebranchement' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound }
   Drop M0; verifier /volatile /removedriver xfsfsd.sys | Out-Null
+}
+# refused at the last moment, when a group has already left: XFS has its whole size again
+if ($Part -eq 'refus') {
+  Install; Copy-Item $Files\LAST.vhdx $Files\R0.vhdx; Disk R0 attach; Start-Sleep 2; $p = Get-Partition -DiskNumber (Number R0) | ? Size -gt 100MB; if (!$p.DriveLetter) { Add-PartitionAccessPath -InputObject $p -AssignDriveLetter -EA 0; Start-Sleep 2 }; $l = Letter R0; $v = "\\.\${l}:"
+  $before = (New-Object IO.DriveInfo $l).TotalSize; "  avant : $(Total $l)"; [Probe]::Log() | Out-Null
+  foreach ($i in 1..5) { Title "reduire a 683 Mio, tour $i"; Check 'refuse au dernier moment' ([Probe]::Shrink($v, 683MB)) 112; Check 'taille gardee' ((New-Object IO.DriveInfo $l).TotalSize -eq $before) True; "  $(Total $l)"
+    $b = New-Object byte[] 40MB; (New-Object Random $i).NextBytes($b); try { [IO.File]::WriteAllBytes("${l}:\apres$i", $b); Check 'relu' ((Get-FileHash "${l}:\apres$i").Hash -eq ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-')) True } catch { Check 'ecriture' "$_" non }; Check 'fichiers' (Files $l) $good }
+  Title 'puis une taille possible'; "  diskpart : $(Ask-Diskpart $l 'shrink desired=100')"; "  $(Total $l)"; Check 'fichiers' (Files $l) $good
+  $l = Again R0; Check 'fichiers apres rebranchement' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound; Trace; Drop R0
 }
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"; "echecs : $script:bad"; exit $script:bad
