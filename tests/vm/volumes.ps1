@@ -248,7 +248,7 @@ foreach ($name in 'DOSSIER', 'RACINE') {
   Check 'signale en moins de 2 secondes' (!!$e -and ($e[0].TimeCreated - $r).TotalSeconds -lt 2) True
   # the root: damaged at the mount already, Windows looks by itself
   Check 'alerte pendant l''usage' ([Heard]::Get()) $(if ($name -eq 'DOSSIER') { 'parti 1, revenu 1' } else { 'parti 0, revenu 0' })
-  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait -PassThru | % { "  xfsalert : $($_.ExitCode -band 255) volumes XFS, $($_.ExitCode -shr 8) signales" }; foreach ($i in 1..10) { Start-Sleep 1; if ([Heard]::Any()) { Start-Sleep 1; break } }; "  apres $i s"; $h = [Heard]::Get(); Check 'alerte a l''ouverture de session' $h 'parti 1, revenu 1'
+  Start-Process "$env:ProgramFiles\XFS for Windows\xfsalert.exe" /NOW -Wait -PassThru | % { "  ${l}: $((New-Object IO.DriveInfo $l).DriveType) $(try { (New-Object IO.DriveInfo $l).DriveFormat } catch { "$_" }) ; xfsalert : $($_.ExitCode -band 255) volumes XFS, $(($_.ExitCode -shr 8) -band 255) signales, erreur $($_.ExitCode -shr 16), $([int]($_.ExitTime - $_.StartTime).TotalMilliseconds) ms" }; foreach ($i in 1..10) { Start-Sleep 1; if ([Heard]::Any()) { Start-Sleep 1; break } }; "  apres $i s"; $h = [Heard]::Get(); Check 'alerte a l''ouverture de session' $h 'parti 1, revenu 1'
   Check 'toujours la, meme lettre' "$(Letter $name) $(State $l)" "$l abime"
   Check 'reparation par Windows (fmifs)' (Uxfs fmifs $l) '*fin 1*'; Check 'etat' (State $l) sain
   Check 'fichier retrouve' @(Get-ChildItem "${l}:\" -Recurse -File -EA 0 | ? { (Get-Content $_.FullName -TotalCount 1) -eq 'good' }).Count 1; Disk $name detach

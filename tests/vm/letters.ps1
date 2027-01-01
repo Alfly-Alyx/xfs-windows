@@ -16,8 +16,8 @@ function Make($name, $style, $fs, $type) {
   if ($fs -eq 'XFS') { Check "$name, formatage" "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' $name 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
   [IO.File]::WriteAllText('V:\garde', $name); $p = Get-Partition -DriveLetter V
   if ($type) { Parts "select vdisk file=$Files\$name.vhdx" "select partition $($p.PartitionNumber)" "set id=$type override"; Start-Sleep 2 }
-  $q = Get-Partition -DiskNumber (Number $name) | ? PartitionNumber -eq $p.PartitionNumber; "  $name : type $($q.MbrType)$($q.GptType)"
-  Detach $name; mountvol /R }
+  $q = Get-Partition -DiskNumber (Number $name) | ? PartitionNumber -eq $p.PartitionNumber; "  $name : type $($q.MbrType)$($q.GptType) ; V: $(Seen V), $(Kept)"
+  Detach $name; "  retire : V: $(Seen V) $(Test-Path V:\), $(Kept)"; mountvol /R }
 
 # each line: what was done = what became of the letter
 function Follow($name) {
@@ -31,7 +31,7 @@ function Follow($name) {
   $m = Attach $name; "revenu, l'autre parti = $(if ($m) { 'une lettre' } else { 'aucune' })"; if (!$m) { return }
   mountvol "${m}:" /D; Start-Sleep 1; Update-HostStorageCache; Start-Sleep 4; "lettre retiree = $(Relation (Now $name) $m)"; Write-Host "  sans lettre : $(Kept)"
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"; Detach $name; "encore = $(Relation (Attach $name) $m)"
-  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"
+  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $(Kept)"
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"
   Detach $name; mountvol /N; "mountvol /N, disque connu = $(Relation (Attach $name) $m)"; Detach $name
   mountvol /R; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E

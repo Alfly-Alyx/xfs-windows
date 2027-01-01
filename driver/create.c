@@ -28,7 +28,7 @@ struct open_job {
 	BOOLEAN			created;
 	char			utf8[NAME_CHARS * 3];	/* last name; root: empty */
 	LONG			len;
-	ULONG			cut;		/* the last name, not in chars: SL_OPEN_TARGET_DIRECTORY */
+	ULONG			cut;		/* not in chars: the last name (SL_OPEN_TARGET_DIRECTORY), or a last '\\' */
 	ULONG			unparsed;	/* STATUS_REPARSE */
 	REPARSE_DATA_BUFFER	*link;
 	struct lookup		lookup;
@@ -699,6 +699,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	}
 	if (chars > 1 && name[chars - 1] == L'\\') {
 		chars--;
+		cut = 1;		/* Windows wants it back after a link, or it keeps some memory */
 		must_be_dir = TRUE;
 	}
 	if (target) {
