@@ -54,7 +54,7 @@ jobs:
               sudo mount "$p" /mnt/x; (cd /mnt/x; sha256sum -c sums.txt 2>&1 | grep -c ': OK$'); wrong=$(cd /mnt/x; sha256sum -c sums.txt 2>/dev/null | grep -vc ': OK$' || true); df -m /mnt/x; sudo umount /mnt/x
               sudo xfs_repair -n "$p" >r 2>&1 && [ "$wrong" = 0 ] && echo "OK     $f" || { echo "ECHEC  $f"; tail -20 r; bad=1; }; done; sudo losetup -d "$L"; done; exit $bad
   coupure:
-    strategy: { fail-fast: false, matrix: { coupe: [ bruit ], essai: [ 1 ] } }
+    strategy: { fail-fast: false, matrix: { coupe: [ melange ], essai: [ 1, 2 ] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

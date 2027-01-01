@@ -6,7 +6,8 @@
 # COUPE=verrou: the same while XFS grows under BitLocker, then a normal restart.
 # COUPE=1: instead, the power goes off while BitLocker is being turned on for XFS disks.
 # COUPE=bruit: BitLocker makes a part of a mounted XFS volume unreadable: Windows must not stop.
-[ "${COUPE:-}" != bruit ] || { COUPE=verrou; BRUIT=1; }
+# COUPE=melange: programs read and write all the time while the size changes.
+case "${COUPE:-}" in bruit | melange) SUITE=$COUPE COUPE=verrou ;; esac
 set -ux
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
 rm -rf out; mkdir out; out=$PWD/out
@@ -20,7 +21,7 @@ case "${COUPE:-}" in taille | verrou) probe=1 ;; *) probe= ;; esac
 [ -z "$probe" ] || git apply tests/vm/probe.patch || exit 1
 make -j"$(nproc)" TRACE=1 driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; [ -z "$probe" ] || { what=$COUPE; make build/uxfs_test.exe build/volfmt_test.exe >>"$out/build.log" 2>&1; cp build/uxfs_test.exe build/volfmt_test.exe "$W/t"; }; mv "$W/t/$what.ps1" "$W/t/go.ps1"
-[ -z "${BRUIT:-}" ] || { sed '/^\$random = /,$d' "$here/guest/verrou.ps1"; cat "$here/guest/bruit.ps1"; } >"$W/t/go.ps1"
+[ -z "${SUITE:-}" ] || { sed '/^\$random = /,$d' "$here/guest/verrou.ps1"; cat "$here/guest/$SUITE.ps1"; } >"$W/t/go.ps1"
 
 # --- the disk; its key is known: volume.key
 head -c 64 /dev/urandom >"$W/volume.key"; echo -n essai >"$W/t/luks.key"; k=xfs$$
