@@ -364,6 +364,7 @@ luks_look(PIRP irp, PIO_STACK_LOCATION sp)
 	PDEVICE_OBJECT	device;
 	PFILE_OBJECT	volume;
 	struct vcb	*vcb;
+	BOOLEAN		encrypted;
 	NTSTATUS	status;
 
 	if (!in || sp->Parameters.FileSystemControl.InputBufferLength != sizeof(*in) ||
@@ -380,7 +381,8 @@ luks_look(PIRP irp, PIO_STACK_LOCATION sp)
 			kind = starts_with_luks(device) ? XFSWIN_LUKS_LOCKED : XFSWIN_OTHER;
 		else if (vcb->crypt)
 			kind = XFSWIN_LUKS_UNLOCKED;
-		else if (vcb->writable && !vcb->bad && !vcb->damaged && !has_bitlocker(vcb))
+		else if (vcb->writable && !vcb->bad && !vcb->damaged &&
+			 NT_SUCCESS(has_bitlocker(vcb, &encrypted)) && !encrypted)
 			kind = XFSWIN_CAN_ENCRYPT;
 		if (vcb)
 			release_vcb(vcb);

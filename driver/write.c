@@ -103,23 +103,40 @@ touch(struct fcb *fcb, struct ccb *ccb)
 		ccb->wrote = TRUE;
 }
 
+struct times_job {
+	struct fcb	*fcb;
+	BOOLEAN		no_memory;
+};
+
 static void
 do_save_times(void *arg)
 {
-	struct fcb	*fcb = arg;
+	struct times_job	*job = arg;
+	struct fcb		*fcb = job->fcb;
+	int			error;
 
+	job->no_memory = FALSE;
 	if (!fcb->ip || !fcb->vcb->writable)
 		return;
-	if (!xc_setattr(fcb->ip, &fcb->st, XC_SET_ATIME | XC_SET_MTIME | XC_SET_CTIME))
+	error = xc_setattr(fcb->ip, &fcb->st, XC_SET_ATIME | XC_SET_MTIME | XC_SET_CTIME);
+	if (!error)
 		fcb->new_times = FALSE;
+	job->no_memory = xc_error(error) == XC_NO_MEMORY;
 	fcb->vcb->dirty = TRUE;
 }
 
-void
+/* FALSE: no memory is left, the dates stay to be written. */
+BOOLEAN
 save_times(struct fcb *fcb)
 {
-	if (fcb->new_times)
-		core_run(do_save_times, fcb);
+	struct times_job	job = { fcb, TRUE };	/* the core may not even be called */
+
+	if (!fcb->new_times)
+		return TRUE;
+	core_run(do_save_times, &job);
+	if (job.no_memory)
+		fcb->waiting = fcb->vcb->waiting = TRUE;
+	return !job.no_memory;
 }
 
 /* --- Content to the disk --- */
@@ -296,11 +313,16 @@ do_store(void *arg)
 		return;
 	}
 	/* what has its own place takes no block: it must not fail because the others are promised */
+	/* and its location must be known afterwards: no error is possible any more */
+	job->status = STATUS_INSUFFICIENT_RESOURCES;
+	if (!map_room(fcb, (ULONG)((end - first) / bs)))
+		return;
 	own = was >= 0 && !(fcb->st.shared && xc_is_shared(fcb->ip, first, end - first));
 	error = xc_allocate(fcb->ip, job->off, job->valid - job->off,
 			    own ? XC_ALL_PROMISED : promised + fcb->copies);
 	job->status = core_status(error);
-	if (error && !xc_writable(vcb->vol))
+	if (job->status == STATUS_INSUFFICIENT_RESOURCES ||	/* not begun */
+	    (error && !xc_writable(vcb->vol)))
 		return;
 	/* even after a failure, a part may have received blocks: fill them */
 	status = map_load(fcb, fcb->ip, first, ROUND_UP(job->valid, bs));
@@ -719,12 +741,17 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	/* wait for the current paging writes before giving their blocks back */
 	ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
 	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
-	set_sizes(fcb, size);
-	map_cut(fcb, ROUND_UP(size, fcb->vcb->info.block_size));
 	status = STATUS_SUCCESS;
 	/* also when it grows on the disk: no write may be left to bring it to this size */
 	if (size != fcb->disk_size || !fcb->trimmed)
 		status = run_size_job(do_resize, fcb, size);
+	if (status == STATUS_INSUFFICIENT_RESOURCES) {		/* nothing is changed */
+		ExReleaseResourceLite(&fcb->map_lock);
+		ExReleaseResourceLite(&fcb->paging);
+		return status;
+	}
+	set_sizes(fcb, size);
+	map_cut(fcb, ROUND_UP(size, fcb->vcb->info.block_size));
 	if (NT_SUCCESS(status))
 		fcb->trimmed = TRUE;
 	ExReleaseResourceLite(&fcb->map_lock);
@@ -902,7 +929,8 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 	if (failed) {
 		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
 		fcb->lost_to = fcb->lost ? max(fcb->lost_to, end) : end;
-		fcb->lost = status;
+		/* told like any other error: trying again would find nothing left to write */
+		fcb->lost = status == STATUS_INSUFFICIENT_RESOURCES ? STATUS_IO_DEVICE_ERROR : status;
 	} else if (fcb->lost) {
 		if (off <= fcb->lost_from && end > fcb->lost_from)
 			fcb->lost_from = end;
@@ -916,6 +944,32 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 		fcb->waiting = fcb->vcb->waiting = TRUE;	/* one more try, then told */
 }
 
+/*
+ * The cache forgets that a page is to be written once its write has failed, for lack of memory too:
+ * wait here for memory. Up to 5 s, then not again before a write has succeeded.
+ */
+static NTSTATUS
+write_paging(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
+{
+	struct vcb	*vcb = fcb->vcb;
+	LARGE_INTEGER	pause = { .QuadPart = -10 * 10000LL };
+	NTSTATUS	status;
+	ULONG		i;
+
+	for (i = 0; ; i++) {
+		status = write_direct(fcb, mdl, off, len);
+		if (status != STATUS_INSUFFICIENT_RESOURCES || i >= (vcb->starved ? 20U : 500U))
+			break;
+		KeDelayExecutionThread(KernelMode, FALSE, &pause);
+	}
+	if (status == STATUS_INSUFFICIENT_RESOURCES)
+		vcb->starved = TRUE;
+	else if (NT_SUCCESS(status))
+		vcb->starved = FALSE;
+	note_write(fcb, off, len, status);
+	return status;
+}
+
 static NTSTATUS
 write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *sent)
 {
@@ -927,12 +981,13 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 				  (sp->Flags & SL_WRITE_THROUGH);
 	BOOLEAN		quick = (vcb->flags & VCB_HOTPLUG) &&
 				  !(sp->MinorFunction & IRP_MN_MDL);
+	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
 	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
+	ULONG		i;
 
 	if (irp->Flags & IRP_PAGING_IO) {
-		status = write_direct(fcb, irp->MdlAddress, off.QuadPart, len);
-		note_write(fcb, off.QuadPart, len, status);
+		status = write_paging(fcb, irp->MdlAddress, off.QuadPart, len);
 		if (NT_SUCCESS(status))
 			irp->IoStatus.Information = len;
 		return status;
@@ -975,7 +1030,9 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	__try {
 		if (off.HighPart == -1 && off.LowPart == FILE_WRITE_TO_END_OF_FILE)
 			off = fcb->header.FileSize;
-		if (off.QuadPart < 0 || off.QuadPart > MAXLONGLONG - (1LL << 32) ||
+		if (vcb->closing)
+			status = STATUS_VOLUME_DISMOUNTED;
+		else if (off.QuadPart < 0 || off.QuadPart > MAXLONGLONG - (1LL << 32) ||
 		    (!cached && (off.QuadPart & (vcb->sector - 1))))
 			status = STATUS_INVALID_PARAMETER;
 		else if (!FsRtlCheckLockForWriteAccess(fcb->lock, irp))
@@ -992,8 +1049,21 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 			 */
 			if (cached && (through || (quick && len >= PAGE_SIZE &&
 						   !(off.QuadPart & (PAGE_SIZE - 1))))) {
-				CcFlushCache(&fcb->section, &off, len, &ios);
+				/*
+				 * The cache has it: an error would have the program append it
+				 * twice. Without memory, it goes to the disk as soon as possible.
+				 */
+				for (i = 0; i < 20; i++) {
+					CcFlushCache(&fcb->section, &off, len, &ios);
+					if (ios.Status != STATUS_INSUFFICIENT_RESOURCES || !through)
+						break;
+					KeDelayExecutionThread(KernelMode, FALSE, &pause);
+				}
 				status = ios.Status;
+				if (status == STATUS_INSUFFICIENT_RESOURCES && !through) {
+					fcb->waiting = vcb->waiting = TRUE;
+					status = STATUS_SUCCESS;
+				}
 			} else if (cached && quick) {
 				fcb->waiting = vcb->waiting = TRUE;
 			}
@@ -1090,8 +1160,9 @@ flush_file(struct fcb *fcb)
 
 	if (fcb->section.DataSectionObject)
 		CcFlushCache(&fcb->section, NULL, 0, &ios);
-	save_times(fcb);
-	if (fcb->lost) {
+	if (!save_times(fcb) && NT_SUCCESS(ios.Status))
+		ios.Status = STATUS_INSUFFICIENT_RESOURCES;
+	if (fcb->lost && ios.Status != STATUS_INSUFFICIENT_RESOURCES) {
 		ExAcquireFastMutex(&fcb->lost_lock);
 		if (NT_SUCCESS(ios.Status) &&
 		    fcb->lost_from < (ULONGLONG)fcb->header.FileSize.QuadPart)
@@ -1114,8 +1185,9 @@ tell_lost_file(struct fcb *fcb, PUNICODE_STRING path)
 	tell_lost(fcb->vcb, path);
 }
 
+/* last: what fails is lost */
 NTSTATUS
-flush_volume(struct vcb *vcb)
+flush_volume(struct vcb *vcb, BOOLEAN last)
 {
 	NTSTATUS	status = STATUS_SUCCESS, one;
 	PLIST_ENTRY	e, next;
@@ -1132,7 +1204,8 @@ flush_volume(struct vcb *vcb)
 			ExReleaseResourceLite(&fcb->resource);
 			if (!NT_SUCCESS(one)) {
 				status = one;
-				tell_lost_file(fcb, NULL);
+				if (last || one != STATUS_INSUFFICIENT_RESOURCES)
+					tell_lost_file(fcb, NULL);
 			}
 		}
 		next = e->Flink;
@@ -1206,7 +1279,7 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return status;
 	if (fcb->kind == FCB_VOLUME) {
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		status = flush_volume(vcb);
+		status = flush_volume(vcb, FALSE);
 		ExReleaseResourceLite(&vcb->lock);
 	} else if (fcb->kind == FCB_FILE) {
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
@@ -1236,7 +1309,7 @@ fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		if (!vcb->writable || (vcb->flags & VCB_DISMOUNTED))
 			continue;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		flush_volume(vcb);
+		flush_volume(vcb, FALSE);
 		trace("shutdown, files written", 0);
 		commit(vcb, TRUE);
 		ExReleaseResourceLite(&vcb->lock);
@@ -1279,7 +1352,11 @@ finish_closes(void)
 	}
 }
 
-/* What write_file() left for later. The volume is not locked during the transfers. */
+/*
+ * What write_file() left for later. The volume is not locked during the transfers. Programs can write
+ * without end: after a second the rest waits for the next time, because the commit comes after this
+ * and because no volume can be mounted or dismounted meanwhile.
+ */
 static void
 flush_waiting(struct vcb *vcb)
 {
@@ -1287,7 +1364,10 @@ flush_waiting(struct vcb *vcb)
 	PLIST_ENTRY	e;
 	NTSTATUS	status;
 	ULONG		i, n;
+	BOOLEAN		later = FALSE;		/* no memory: in a second */
+	LARGE_INTEGER	begun, now;
 
+	KeQuerySystemTimePrecise(&begun);
 	vcb->waiting = FALSE;
 	do {
 		n = 0;
@@ -1309,12 +1389,20 @@ flush_waiting(struct vcb *vcb)
 			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
 			ExReleaseResourceLite(&fcb->resource);
 			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-			if (!NT_SUCCESS(status))
+			if (status == STATUS_INSUFFICIENT_RESOURCES && !fcb->deleted)
+				later = fcb->waiting = vcb->waiting = TRUE;
+			else if (!NT_SUCCESS(status))
 				tell_lost_file(fcb, NULL);
+			later |= fcb->waiting;		/* once per file, or this could last */
 			put_fcb(fcb);
 			ExReleaseResourceLite(&vcb->lock);
 		}
-	} while (n);
+		KeQuerySystemTimePrecise(&now);
+		/* fewer than that: all were seen */
+	} while (n == RTL_NUMBER_OF(some) && !later &&
+		 (ULONGLONG)(now.QuadPart - begun.QuadPart) < 10000000);
+	if (n == RTL_NUMBER_OF(some))
+		vcb->waiting = TRUE;
 }
 
 static void

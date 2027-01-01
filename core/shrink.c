@@ -27,7 +27,6 @@
 
 #define COPY_BYTES	(1U << 20)
 #define STEP_BYTES	(8U << 20)	/* per call: the caller holds locks */
-#define STEP_PIECES	256
 #define STEP_INODES	200
 #define MAX_PASSES	12
 #define MAX_NAMES	1000		/* of one file: they change in one batch */
@@ -922,7 +921,7 @@ move_blocks(
 	struct xfs_bmbt_irec	map;
 	xfs_fileoff_t		off = 0;
 	xfs_extlen_t		left = STEP_BYTES >> mp->m_sb.sb_blocklog;
-	int			fork, pieces = STEP_PIECES, found, error = 0;
+	int			fork, pieces = XC_SHRINK_PIECES, found, error = 0;
 
 	*from = *end = 0;
 	/* the copies go to blocks that must be free since a batch that is on the disk */

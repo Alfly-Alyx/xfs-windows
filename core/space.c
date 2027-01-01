@@ -185,7 +185,7 @@ xc_next_free(
 	uint64_t		*off,
 	uint64_t		*len)
 {
-	return GUARD(vol, do_next_free(vol, off, len));
+	return READ(vol, do_next_free(vol, off, len));
 }
 
 int

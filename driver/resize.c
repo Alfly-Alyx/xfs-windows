@@ -221,10 +221,14 @@ do_step(void *arg)
 	struct resize_job	*job = arg;
 	struct fcb		*fcb = job->fcb;
 	struct vcb		*vcb = job->vcb;
-	struct xc_moved		moved;
+	struct xc_moved		moved = { 0 };
 
 	job->error = -EIO;
 	if (!vcb->vol)
+		return;
+	/* each piece that moves can split a part of the map in three */
+	job->error = -ENOMEM;
+	if (fcb && fcb->mapped && !map_room(fcb, 2 * XC_SHRINK_PIECES))
 		return;
 	job->error = xc_shrink_move(vcb->vol, &moved);
 	/* a part of the file can have moved before the error */
@@ -282,7 +286,7 @@ do_shrink(void *arg)
 static NTSTATUS
 can_resize(struct vcb *vcb)
 {
-	if (vcb->flags & (VCB_DISMOUNTED | VCB_LOST))
+	if (vcb->closing || (vcb->flags & (VCB_DISMOUNTED | VCB_LOST)))
 		return STATUS_VOLUME_DISMOUNTED;
 	if ((vcb->flags & VCB_LOCKED) || vcb->masked)
 		return STATUS_ACCESS_DENIED;
@@ -316,12 +320,24 @@ new_size(struct vcb *vcb, ULONGLONG size)
 static NTSTATUS
 bitlocker_allows(struct vcb *vcb, ULONGLONG size)
 {
-	ULONG	i;
+	struct xc_range	areas[RTL_NUMBER_OF(vcb->areas)];
+	ULONG		i, nr = vcb->nr_areas;
+	BOOLEAN		yes, known;
+	NTSTATUS	status = has_bitlocker(vcb, &yes);
 
-	if (!has_bitlocker(vcb))
-		return STATUS_SUCCESS;
+	if (!NT_SUCCESS(status) || !yes)
+		return status;
 	/* they can have changed since the mount */
-	if (!find_areas(vcb) || !vcb->nr_areas)
+	RtlCopyMemory(areas, vcb->areas, sizeof(areas));
+	vcb->no_memory = FALSE;
+	known = find_areas(vcb);
+	if (vcb->no_memory) {
+		RtlCopyMemory(vcb->areas, areas, sizeof(areas));
+		vcb->nr_areas = nr;
+		vcb->no_memory = FALSE;
+		return STATUS_INSUFFICIENT_RESOURCES;
+	}
+	if (!known || !vcb->nr_areas)
 		return STATUS_NOT_SUPPORTED;
 	for (i = 0; i < vcb->nr_areas; i++)
 		if (vcb->areas[i].off + vcb->areas[i].len > size)
@@ -405,13 +421,17 @@ grow_later(struct vcb *vcb)
 		status = commit(vcb, TRUE);
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 	if (vcb->grow_to == to && NT_SUCCESS(status) && changed && !(vcb->flags & VCB_LOCKED)) {
-		vcb->proven = to;
-		vcb->grow_to = 0;
 		status = can_resize(vcb);
 		if (NT_SUCCESS(status))
 			status = run(do_grow, &job);
+		/* without memory, nothing was begun: again in a second */
+		if (status != STATUS_INSUFFICIENT_RESOURCES || late) {
+			vcb->proven = to;
+			vcb->grow_to = 0;
+		}
 		trace("larger under BitLocker", status);
-	} else if (vcb->grow_to == to && (late || !NT_SUCCESS(status))) {
+	} else if (vcb->grow_to == to && (late ||
+			(!NT_SUCCESS(status) && status != STATUS_INSUFFICIENT_RESOURCES))) {
 		vcb->grow_to = 0;
 		trace("not larger under BitLocker", status);
 	}
@@ -422,7 +442,7 @@ static NTSTATUS
 grow(struct vcb *vcb, ULONGLONG bytes)
 {
 	GET_LENGTH_INFORMATION	length;
-	BOOLEAN			later, changed;
+	BOOLEAN			later = FALSE, changed;
 	struct resize_job	job = { .vcb = vcb, .bytes = bytes };
 	NTSTATUS		status;
 
@@ -450,7 +470,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
 		vcb->proven = max(min(vcb->size, vcb->coded), vcb->info.size);
 		trace("encrypted, MiB", (ULONG)(vcb->coded >> 20));
 	}
-	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb);
+	if (NT_SUCCESS(status) && job.disk > vcb->proven)
+		status = has_bitlocker(vcb, &later);
 	if (NT_SUCCESS(status) && vcb->shrinking)
 		core_run(do_end, vcb);
 	if (later) {
@@ -522,7 +543,7 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
 		if (NT_SUCCESS(status))
 			status = bitlocker_allows(vcb, bytes);
 		if (NT_SUCCESS(status))
-			status = flush_volume(vcb);
+			status = flush_volume(vcb, FALSE);
 		if (NT_SUCCESS(status))
 			status = run(do_begin, &job);
 		ExReleaseResourceLite(&vcb->lock);

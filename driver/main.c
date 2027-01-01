@@ -288,6 +288,7 @@ static void
 do_init(void *arg)
 {
 	xc_free_owned = krt_free_owned;
+	xc_can_begin = krt_ready;
 	*(int *)arg = xc_init();
 }
 

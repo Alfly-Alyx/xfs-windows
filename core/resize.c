@@ -355,7 +355,7 @@ xc_smallest(
 	struct xc_vol		*vol,
 	uint64_t		*bytes)
 {
-	return GUARD(vol, do_smallest(vol, bytes));
+	return READ(vol, do_smallest(vol, bytes));
 }
 
 void

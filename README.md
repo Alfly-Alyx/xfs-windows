@@ -55,6 +55,10 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
 - On a full volume, a write is refused at once. Only a program that maps a file in memory (some
   databases) can't be told: if it writes into a hole of this file, or into blocks shared with
   another file, Windows reports the lost write later. The other file is not changed.
+- When Windows has no memory left, an operation is refused before it changes anything, and can be done
+  again. To finish what has begun, the driver always keeps 4 MiB of memory.
+- `mountvol /R` does not forget the letter of an unplugged disk whose partition was made by Linux, until
+  Windows restarts.
 
 ## Installation
 

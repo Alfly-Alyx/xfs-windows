@@ -320,7 +320,8 @@ xc_disk_sync(
 		return 0;
 	list = malloc(s->nr * sizeof(*list));
 	room = (s->nr < SYNC_CHUNKS ? s->nr : SYNC_CHUNKS) * CHUNK_SIZE;
-	buf = malloc(room);
+	while (!(buf = malloc(room)) && room > CHUNK_SIZE)
+		room = (room / CHUNK_SIZE + 1) / 2 * CHUNK_SIZE;
 	if (!list || !buf) {
 		free(list);
 		free(buf);

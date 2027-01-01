@@ -15,7 +15,7 @@
 
 static UCHAR	data[4 << 20];
 static ULONG	line, moves;
-static BOOLEAN	quiet;
+static BOOLEAN	quiet, hungry;		/* hungry: Windows often has no memory left */
 
 /* Content: byte o of the file is (seed + o / 509) & 255. */
 static void fill(ULONGLONG off, ULONG len, ULONG seed)
@@ -120,6 +120,7 @@ static WCHAR *widen(const char *path, WCHAR *out)
 static LONGLONG size_of(const char *path);
 static BOOLEAN	full;		/* the disk has already been full */
 BOOLEAN	names_kept;
+static BOOLEAN	read_only_kept;		/* attributes refused on a full disk */
 
 static NTSTATUS through_link(struct open *o, NTSTATUS s)
 {
@@ -1061,6 +1062,13 @@ static NTSTATUS stranger(const char *how)
 		check(NT_SUCCESS(mount()), "nouveau montage");
 		writes = disk.writes;
 		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, nouveau montage");
+		/* the old file is still open: the new mount works all the same */
+		check(open_as(&other, "nouveau", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0) == STATUS_SUCCESS, "fichier cree, nouveau montage");
+		check(NT_SUCCESS(write_at(&other, data, 65536, 0, TRUE)), "ecriture, nouveau montage");
+		close(&other);
+		check(NT_SUCCESS(delete_file("nouveau", 'd')), "effacement, nouveau montage");
+		writes = disk.writes;
+		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, encore");
 		/* only the handle that dismounted the volume may still write to it */
 		check(!host_disk_read(kept, n, 0), "lu");
 		check(NT_SUCCESS(write_at(&v, kept, n, 0, TRUE)) == dismounted, "ancien volume");
@@ -1070,6 +1078,25 @@ static NTSTATUS stranger(const char *how)
 	close(&v);
 	run_background();
 	return delete_file("etranger", 'd');
+}
+
+/* A read-only file is neither written nor deleted, as on NTFS. */
+static void read_only(const char *a)
+{
+	FILE_DISPOSITION_INFORMATION	d = { TRUE };
+	struct open	o;
+	NTSTATUS	s;
+
+	check(open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0) == STATUS_ACCESS_DENIED, "ecrire dans un fichier en lecture seule");
+	check(open_as(&o, a, FILE_APPEND_DATA, FILE_OPEN_IF, 0) == STATUS_ACCESS_DENIED, "allonger un fichier en lecture seule");
+	check(open_as(&o, a, FILE_WRITE_ATTRIBUTES, FILE_OVERWRITE, 0) == STATUS_ACCESS_DENIED, "remplacer un fichier en lecture seule");
+	check(open_as(&o, a, DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE) == STATUS_CANNOT_DELETE, "fichier en lecture seule, supprime a la fermeture");
+	s = open_as(&o, a, DELETE, FILE_OPEN, 0);
+	check(NT_SUCCESS(s), "ouvrir un fichier en lecture seule pour le supprimer");
+	if (NT_SUCCESS(s)) {
+		check(set(&o, FileDispositionInformation, &d, sizeof(d), NULL, FALSE) == STATUS_CANNOT_DELETE, "supprimer un fichier en lecture seule");
+		close(&o);
+	}
 }
 
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
@@ -1181,6 +1208,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			check(i.LastWriteTime.QuadPart == want, "date de modification");
 			check((i.FileAttributes & 7) == (seed & 7), "attributs");
 			close(&o);
+			if ((seed & 1) && !(i.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				read_only(a);
 		}
 	} else if (!strcmp(op, "sync")) {
 		s = open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0);
@@ -1381,6 +1410,9 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "mask")) {		/* mask 1, mask 0; mask 2: the program ends */
 		s = mask(atoi(a));
+	} else if (!strcmp(op, "hungry")) {
+		hungry = a[0] == '1';
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "flaky")) {		/* accepts a writes, refuses b, then accepts again */
 		disk.before = atoi(a);
 		disk.broken = atoi(b);
@@ -1468,12 +1500,20 @@ void write_test(const char *ops)
 			continue;
 		}
 		busy_close = !rnd(5);
+		cache_forgets = hungry;		/* as Windows does, for lack of memory too */
+		if (hungry && rnd(3))
+			starve = rnd(2) ? rnd(8) : rnd(200);
 		s = one(op, a, b, text);
+		starve = -1;
 		busy_close = FALSE;
 		if (s == STATUS_DISK_FULL)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
-			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION))) {
+			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION) ||
+			     (read_only_kept && s == STATUS_ACCESS_DENIED) ||
+			     (!strcmp(op, "unlink") && s == STATUS_NOT_A_REPARSE_POINT))) {
+			if (!strcmp(op, "attr"))
+				read_only_kept = TRUE;
 			if (!strcmp(op, "mv") || !strcmp(op, "rm") || !strcmp(op, "unlink"))
 				names_kept = TRUE;
 			host_printf("F %u %lld\n", line, size_of(a));
@@ -1485,10 +1525,13 @@ void write_test(const char *ops)
 				return;
 		}
 		host_trace(!disk.flaky && (!strcmp(op, "commit") || !strcmp(op, "remount") || !strcmp(op, "lock")) ? 'C' : 'O', line, NULL, 0);
+		if (hungry && rnd(2))
+			starve = rnd(40);
 		if (!quiet && !rnd(4))
 			lazy_writer(1 + rnd(4));
 		if (!quiet && !rnd(4))
 			run_background();
+		starve = -1;
 	}
 	mask(2);
 	s = eject();
@@ -1497,6 +1540,8 @@ void write_test(const char *ops)
 	if (s)
 		check(FALSE, "ejection a la fin");
 	check_clean("fin");
+	if (refused)
+		host_printf("%u refus faute de memoire\n", refused);
 	host_printf("%u operations, %u signalements, %u deplacements, %u sans attente, %u TRIM pendant autre chose, %llu Mio en TRIM\n", line, reports, moves, asynchronous, slow_trims,
 		    disk.trimmed >> 20);
 }

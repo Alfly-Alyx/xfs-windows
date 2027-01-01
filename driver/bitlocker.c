@@ -37,6 +37,15 @@ static const UCHAR	to_go[2][16] = {
 	{ 0x3b, 0x4d, 0xa8, 0x92, 0x80, 0xdd, 0x0e, 0x4d, 0x9e, 0x4e, 0xb1, 0xe3, 0x28, 0x4e, 0xae, 0xd8 },
 };
 
+/* No answer for lack of memory is not an answer: see mount_volume(). */
+NTSTATUS
+seen(NTSTATUS status, BOOLEAN *no_memory)
+{
+	if (status == STATUS_INSUFFICIENT_RESOURCES)
+		*no_memory = TRUE;
+	return status;
+}
+
 static BOOLEAN
 same(const void *a, const void *b, SIZE_T len)
 {
@@ -66,12 +75,12 @@ bitlocker_at(const UCHAR *buf)
 
 /* start: place of the partition on the disk. FALSE: encrypted, but the places are not known. */
 static BOOLEAN
-read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
+read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf, BOOLEAN *no_memory)
 {
 	ULONGLONG	place, coded;
 	ULONG		sectors, at, i;
 
-	if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start)))
+	if (!NT_SUCCESS(seen(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start), no_memory)))
 		return TRUE;
 	at = bitlocker_at(buf);
 	if (!at)
@@ -84,7 +93,8 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 	}
 	/* after a power cut, the three copies can differ */
 	for (i = 3; i--;) {
-		if (!NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start + vcb->areas[i].off)) ||
+		if (!NT_SUCCESS(seen(disk_read(disk, vcb->sector, buf, SECTOR_MAX,
+					       start + vcb->areas[i].off), no_memory)) ||
 		    !same(buf, SIGNATURE, 8))
 			coded = 0;
 		else
@@ -105,7 +115,7 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
  * does not accept a volume made of several parts.
  */
 static PDEVICE_OBJECT
-disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start)
+disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start, BOOLEAN *no_memory)
 {
 	VOLUME_DISK_EXTENTS	where;
 	WCHAR			text[48], digits[12];
@@ -113,8 +123,8 @@ disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start)
 	PDEVICE_OBJECT		disk;
 
 	if (vcb->sector > SECTOR_MAX ||
-	    !NT_SUCCESS(disk_ioctl(vcb->target, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0,
-				   &where, sizeof(where))) || where.NumberOfDiskExtents != 1)
+	    !NT_SUCCESS(seen(disk_ioctl(vcb->target, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+					NULL, 0, &where, sizeof(where)), no_memory)) || where.NumberOfDiskExtents != 1)
 		return NULL;
 	RtlIntegerToUnicodeString(where.Extents[0].DiskNumber, 10, &number);
 	RtlAppendUnicodeToString(&name, L"\\Device\\Harddisk");
@@ -122,7 +132,8 @@ disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start)
 	RtlAppendUnicodeToString(&name, L"\\Partition0");
 	*start = where.Extents[0].StartingOffset.QuadPart;
 	/* access to the attributes only: causes no mount */
-	return NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, file, &disk)) ? disk : NULL;
+	return NT_SUCCESS(seen(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, file,
+							&disk), no_memory)) ? disk : NULL;
 }
 
 /* What the disk holds under BitLocker, not decrypted. */
@@ -133,10 +144,11 @@ read_under_bitlocker(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 	PDEVICE_OBJECT		disk;
 	PFILE_OBJECT		file;
 	ULONGLONG		start;
+	BOOLEAN			no_memory = FALSE;
 
-	disk = disk_under(vcb, &file, &start);
+	disk = disk_under(vcb, &file, &start, &no_memory);
 	if (!disk)
-		return status;
+		return no_memory ? STATUS_INSUFFICIENT_RESOURCES : status;
 	status = disk_read(disk, vcb->sector, buf, len, start + off);
 	ObDereferenceObject(file);
 	return status;
@@ -154,13 +166,15 @@ find_areas(struct vcb *vcb)
 
 	vcb->nr_areas = 0;
 	vcb->coded = MAXLONGLONG;
-	disk = disk_under(vcb, &file, &start);
+	disk = disk_under(vcb, &file, &start, &vcb->no_memory);
 	if (!disk)
 		return TRUE;
 	buf = ExAllocatePoolWithTag(NonPagedPoolNx, SECTOR_MAX, TAG_FSD);
 	if (buf) {
-		known = read_places(vcb, disk, start, buf);
+		known = read_places(vcb, disk, start, buf, &vcb->no_memory);
 		ExFreePoolWithTag(buf, TAG_FSD);
+	} else {
+		vcb->no_memory = TRUE;
 	}
 	ObDereferenceObject(file);
 	trace("places of BitLocker", vcb->nr_areas);
@@ -168,23 +182,27 @@ find_areas(struct vcb *vcb)
 }
 
 /* Now, not when the volume was mounted. */
-BOOLEAN
-has_bitlocker(struct vcb *vcb)
+NTSTATUS
+has_bitlocker(struct vcb *vcb, BOOLEAN *yes)
 {
 	PDEVICE_OBJECT		disk;
 	PFILE_OBJECT		file;
 	ULONGLONG		start;
 	PUCHAR			buf;
-	BOOLEAN			yes = FALSE;
+	BOOLEAN			no_memory = FALSE;
 
-	disk = disk_under(vcb, &file, &start);
+	*yes = FALSE;
+	disk = disk_under(vcb, &file, &start, &no_memory);
 	if (!disk)
-		return FALSE;
+		return no_memory ? STATUS_INSUFFICIENT_RESOURCES : STATUS_SUCCESS;
 	buf = ExAllocatePoolWithTag(NonPagedPoolNx, SECTOR_MAX, TAG_FSD);
 	if (buf) {
-		yes = NT_SUCCESS(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start)) && bitlocker_at(buf);
+		*yes = NT_SUCCESS(seen(disk_read(disk, vcb->sector, buf, SECTOR_MAX, start), &no_memory)) &&
+		       bitlocker_at(buf);
 		ExFreePoolWithTag(buf, TAG_FSD);
+	} else {
+		no_memory = TRUE;
 	}
 	ObDereferenceObject(file);
-	return yes;
+	return no_memory ? STATUS_INSUFFICIENT_RESOURCES : STATUS_SUCCESS;
 }

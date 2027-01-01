@@ -84,7 +84,8 @@ typedef struct {
 
 /*
  * When a user logs on: if this open volume is damaged, have Windows offer its repair. Windows only
- * gives this access to the volume to administrators. Without data.
+ * gives this access to the volume to administrators. Out: nothing, or a ULONG, the error of the alert
+ * before this one.
  */
 #define FSCTL_XFSWIN_ALERT	CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF5E, METHOD_BUFFERED, \
 					 FILE_READ_DATA)

@@ -4,7 +4,7 @@
  * are already there, and Windows offers to repair them. Started by a scheduled task, as SYSTEM.
  * Windows only listens once Explorer runs, for some seconds. /NOW: without waiting, and the exit code
  * tells what was found: XFS volumes, plus 256 for each one that the driver told Windows about, plus 65536 times
- * the last error of a disk that could not be looked at.
+ * the last error of a disk that could not be looked at, or of the alert before this one.
  */
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -50,7 +50,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 	WCHAR		root[] = L"A:\\", dev[] = L"\\\\.\\A:", fs[32];
 	LONGLONG	t;
 	HANDLE		h;
-	DWORD		n, error = 0;
+	DWORD		n, error = 0, last = 0;
 	int		i, found = 0;
 	BOOL		at_once;
 
@@ -82,8 +82,11 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 		if (h == INVALID_HANDLE_VALUE)
 			continue;
 		/* the driver refuses if the volume is healthy */
-		if (DeviceIoControl(h, FSCTL_XFSWIN_ALERT, NULL, 0, NULL, 0, &n, NULL))
+		if (DeviceIoControl(h, FSCTL_XFSWIN_ALERT, NULL, 0, &last, sizeof(last), &n, NULL)) {
 			found += 256;
+			if (n && last)
+				error = last;
+		}
 		CloseHandle(h);
 	}
 	return !at_once ? 0 : (int)(error << 16 | found);

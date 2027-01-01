@@ -105,10 +105,16 @@ DWORD find_areas(const VOLUME *vol)
 	BYTE			*buf;
 
 	areas.nr = 0;
-	/* an encryption program without a disk under its volume: not BitLocker */
 	if (!DeviceIoControl(vol->Handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &e, sizeof(e),
-			     &got, NULL) && GetLastError() != ERROR_MORE_DATA)
-		return ERROR_SUCCESS;
+			     &got, NULL)) {
+		rc = GetLastError();
+		/* an encryption program without a disk under its volume: not BitLocker */
+		if (rc == ERROR_INVALID_FUNCTION || rc == ERROR_NOT_SUPPORTED || rc == ERROR_INVALID_PARAMETER)
+			return ERROR_SUCCESS;
+		/* no answer, for lack of memory for example: it can be BitLocker */
+		if (rc != ERROR_MORE_DATA)
+			return rc;
+	}
 	if (!e.NumberOfDiskExtents)
 		return ERROR_SUCCESS;
 	wsprintfW(name, L"\\\\.\\PhysicalDrive%lu", e.Extents[0].DiskNumber);

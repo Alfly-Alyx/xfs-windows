@@ -26,6 +26,11 @@ struct open_job {
 	ULONG			attributes;
 	ULONG			tag;
 	BOOLEAN			created;
+	/* what a new file needs, before it exists: nothing is refused after that */
+	struct fcb		*new_fcb;
+	struct ccb		*new_ccb;
+	struct name		*new_name;
+	PWCH			new_path;
 	char			utf8[NAME_CHARS * 3];	/* last name; root: empty */
 	LONG			len;
 	ULONG			cut;		/* not in chars: the last name (SL_OPEN_TARGET_DIRECTORY), or a last '\\' */
@@ -34,17 +39,54 @@ struct open_job {
 	struct lookup		lookup;
 };
 
+static NTSTATUS
+make_room(struct open_job *job)
+{
+	struct fcb	*fcb = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*fcb), TAG_FSD);
+	NTSTATUS	status;
+
+	if (!fcb)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	status = init_fcb(fcb, job->vcb, job->make_dir ? FCB_DIR : FCB_FILE);
+	if (!NT_SUCCESS(status)) {
+		ExFreePoolWithTag(fcb, TAG_FSD);
+		return status;
+	}
+	job->new_fcb = fcb;
+	job->new_ccb = fsd_alloc(sizeof(*job->new_ccb));
+	job->new_name = fsd_alloc(sizeof(*job->new_name));
+	job->new_path = fsd_alloc((job->path_chars + 1 + job->lookup.chars) * sizeof(WCHAR));
+	return job->new_ccb && job->new_name && job->new_path ? STATUS_SUCCESS :
+			STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static void
+free_room(struct open_job *job)
+{
+	if (job->new_fcb) {
+		uninit_fcb(job->new_fcb);
+		ExFreePoolWithTag(job->new_fcb, TAG_FSD);
+	}
+	fsd_free(job->new_ccb);
+	fsd_free(job->new_name);
+	fsd_free(job->new_path);
+}
+
 /* job->ino: the directory; job->lookup: the name that is not in it. */
 static NTSTATUS
 make_file(struct open_job *job, struct xc_inode **ipp)
 {
 	struct make	make = { .vcb = job->vcb, .dir = job->ino, .name = job->utf8,
 				 .is_dir = job->make_dir };
+	NTSTATUS	status;
 	int		error;
 
 	job->len = name_to_utf8(job->lookup.name, job->lookup.chars, job->utf8);
 	if (job->len <= 0 || job->len > XC_NAME_MAX)
 		return STATUS_OBJECT_NAME_INVALID;
+	status = make_room(job);
+	if (!NT_SUCCESS(status))
+		return status;
 	make.len = job->len;
 	error = make_inode(&make);
 	if (error)
@@ -196,6 +238,12 @@ do_open(void *arg)
 	if (!job->fcb)
 		job->attributes = attributes_of(job->vcb, ip, &job->st, job->parent,
 						&job->tag);
+	if (!job->created && krt_refused()) {	/* these attributes can be wrong */
+		job->fcb = NULL;
+		job->status = STATUS_INSUFFICIENT_RESOURCES;
+		xc_iput(ip);
+		return;
+	}
 	if (job->fcb)
 		xc_iput(ip);
 	else
@@ -260,7 +308,7 @@ reparse(struct open_job *job, PIRP irp, PFILE_OBJECT file, struct ccb *related)
 
 /* The name by which this file was just found. vcb->lock exclusive. */
 static struct name *
-get_name(struct fcb *fcb, const struct open_job *job)
+get_name(struct fcb *fcb, struct open_job *job)
 {
 	struct name	*name;
 	PLIST_ENTRY	e;
@@ -282,8 +330,15 @@ get_name(struct fcb *fcb, const struct open_job *job)
 		name->refs++;
 		return name;
 	}
-	name = fsd_alloc(sizeof(*name));
-	path = fsd_alloc(job->path_chars * sizeof(WCHAR));
+	if (job->created) {
+		name = job->new_name;
+		path = job->new_path;
+		job->new_name = NULL;
+		job->new_path = NULL;
+	} else {
+		name = fsd_alloc(sizeof(*name));
+		path = fsd_alloc(job->path_chars * sizeof(WCHAR));
+	}
 	if (!name || !path) {
 		fsd_free(name);
 		fsd_free(path);
@@ -339,6 +394,30 @@ attach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file, ACCESS_MASK access,
 	return STATUS_SUCCESS;
 }
 
+static void
+detach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
+{
+	IoRemoveShareAccess(file, &fcb->share);
+	fcb->handles--;
+	fcb->vcb->handles--;
+	if (ccb->name)
+		ccb->name->handles--;
+}
+
+/* This open fails in the end: Windows will close nothing. */
+static void
+undo_attach(PFILE_OBJECT file)
+{
+	struct fcb	*fcb = FCB(file);
+
+	detach(fcb, CCB(file), file);
+	fcb->vcb->opens--;
+	free_ccb(CCB(file));
+	file->FsContext = file->FsContext2 = NULL;
+	file->SectionObjectPointer = NULL;
+	put_fcb(fcb);
+}
+
 static NTSTATUS
 open_volume(struct vcb *vcb, PFILE_OBJECT file, ACCESS_MASK access, USHORT share,
 	    ULONG options)
@@ -367,6 +446,12 @@ new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
 	NTSTATUS	status;
 	uint32_t	type = job->st.mode & XC_IFMT;
 
+	if (job->created) {
+		fcb = job->new_fcb;
+		job->new_fcb = NULL;
+		fcb->mapped = TRUE;		/* nothing yet */
+		goto fill;
+	}
 	fcb = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*fcb), TAG_FSD);
 	if (!fcb)
 		return STATUS_INSUFFICIENT_RESOURCES;
@@ -376,6 +461,7 @@ new_fcb(struct vcb *vcb, struct open_job *job, struct fcb **out)
 		ExFreePoolWithTag(fcb, TAG_FSD);
 		return status;
 	}
+fill:
 	fcb->ip = job->ip;
 	job->ip = NULL;
 	fcb->st = job->st;
@@ -534,7 +620,12 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 	}
 	fcb->opens++;			/* kept until put_fcb() */
 
-	ccb = fsd_alloc(sizeof(*ccb));
+	if (job->created) {
+		ccb = job->new_ccb;
+		job->new_ccb = NULL;
+	} else {
+		ccb = fsd_alloc(sizeof(*ccb));
+	}
 	if (ccb)
 		ccb->name = get_name(fcb, job);
 	status = ccb && ccb->name ? check_open(fcb, ccb->name, job, options, disposition,
@@ -560,12 +651,7 @@ open_file(struct vcb *vcb, struct open_job *job, PIRP irp, struct ccb *related,
 	if (replace && !job->created) {
 		status = empty_existing(fcb, file, job->new_attributes);
 		if (!NT_SUCCESS(status)) {
-			detach(fcb, ccb, file);
-			vcb->opens--;
-			fcb->opens--;
-			free_ccb(ccb);
-			file->FsContext = file->FsContext2 = NULL;
-			file->SectionObjectPointer = NULL;
+			undo_attach(file);
 			put_fcb(fcb);
 			return status;
 		}
@@ -610,19 +696,25 @@ finish_target(struct vcb *vcb, PIRP irp, PFILE_OBJECT file, ULONG at)
 {
 	struct target_job	*job = fsd_alloc(sizeof(*job));
 	USHORT			bytes = file->FileName.Length - (USHORT)(at * sizeof(WCHAR));
+	NTSTATUS		status;
 
 	if (!job)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	RtlMoveMemory(file->FileName.Buffer, file->FileName.Buffer + at, bytes);
-	file->FileName.Length = bytes;
 	job->lookup.vcb = vcb;
 	job->lookup.dir_ino = FCB(file)->st.ino;
-	job->lookup.name = file->FileName.Buffer;
+	job->lookup.name = file->FileName.Buffer + at;
 	job->lookup.chars = bytes / sizeof(WCHAR);
-	core_run(do_look, job);
+	status = core_run(do_look, job);
+	if (NT_SUCCESS(status) && xc_error(job->error) == XC_NO_MEMORY)
+		status = STATUS_INSUFFICIENT_RESOURCES;
+	if (!NT_SUCCESS(status))
+		goto out;
+	RtlMoveMemory(file->FileName.Buffer, file->FileName.Buffer + at, bytes);
+	file->FileName.Length = bytes;
 	irp->IoStatus.Information = job->error ? FILE_DOES_NOT_EXIST : FILE_EXISTS;
+out:
 	fsd_free(job);
-	return STATUS_SUCCESS;
+	return status;
 }
 
 static void
@@ -747,13 +839,17 @@ do_create(struct vcb *vcb, PIRP irp)
 		if (from && !chars && FCB(related)->kind == FCB_LINK)
 			job->open_link = TRUE;
 		status = open_file(vcb, job, irp, from, access, must_be_dir);
-		if (NT_SUCCESS(status) && status != STATUS_REPARSE && target)
+		if (NT_SUCCESS(status) && status != STATUS_REPARSE && target) {
 			status = finish_target(vcb, irp, file, last);
+			if (!NT_SUCCESS(status))
+				undo_attach(file);
+		}
 		if (job->ip)
 			core_run(do_forget, job->ip);
 	}
 	if (job->link)
 		ExFreePoolWithTag(job->link, TAG_FSD);
+	free_room(job);
 	fsd_free(job->path);
 	fsd_free(job);
 	return status;
@@ -793,16 +889,6 @@ fsd_create(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	return status;
 }
 
-static void
-detach(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
-{
-	IoRemoveShareAccess(file, &fcb->share);
-	fcb->handles--;
-	fcb->vcb->handles--;
-	if (ccb->name)
-		ccb->name->handles--;
-}
-
 /* Delete, or save. Returns TRUE if the journal must be written without waiting. */
 static BOOLEAN
 finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
@@ -826,7 +912,9 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 		fcb->waiting = FALSE;
 		status = flush_file(fcb);
 		ExReleaseResourceLite(&fcb->resource);
-		if (!NT_SUCCESS(status))
+		if (status == STATUS_INSUFFICIENT_RESOURCES)
+			fcb->waiting = vcb->waiting = TRUE;
+		else if (!NT_SUCCESS(status))
 			tell_lost_file(fcb, &ccb->name->path);
 	} else {
 		save_times(fcb);

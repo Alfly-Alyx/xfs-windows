@@ -949,7 +949,10 @@ int
 xc_commit(
 	struct xc_vol		*vol)
 {
-	return CHANGE(vol, xc_op_done(vol, true, journal_commit(&vol->journal)));
+	if (!vol->journal.on || vol->journal.refused)
+		return CHANGE(vol, 0);
+	/* never refused for lack of memory: each operation leaves what it needs */
+	return GUARD(vol, xc_op_done(vol, true, journal_commit(&vol->journal)));
 }
 
 static int
@@ -997,7 +1000,7 @@ xc_remove(
 	const char		*name,
 	unsigned int		len)
 {
-	return CHANGE(VOL(dir), FIRST(fixed_name(dir, name, len), do_remove(dir, name, len)));
+	return CHANGE_FOR(XC_TO_FINISH, VOL(dir), FIRST(fixed_name(dir, name, len), do_remove(dir, name, len)));
 }
 
 static int
@@ -1061,7 +1064,7 @@ xc_is_shared(
 	uint64_t		off,
 	uint64_t		len)
 {
-	return GUARD(VOL(ip), do_is_shared(ip, off, len));
+	return READ(VOL(ip), do_is_shared(ip, off, len));
 }
 
 int
@@ -1122,7 +1125,8 @@ xc_setattr(
 	/* reading must not fail because its date can't be noted */
 	if (what == XC_SET_ATIME && fixed(ip))
 		return 0;
-	return CHANGE(VOL(ip), FIRST(fixed(ip), do_setattr(ip, st, what)));
+	return CHANGE_FOR(what & ~(XC_SET_ATIME | XC_SET_MTIME | XC_SET_CTIME) ? XC_TO_CHANGE : XC_TO_FINISH,
+			VOL(ip), FIRST(fixed(ip), do_setattr(ip, st, what)));
 }
 
 int
@@ -1137,7 +1141,11 @@ xc_renumber(
 	struct xc_inode		*ip,
 	uint64_t		ino)
 {
-	int			error = GUARD(VOL(ip), do_refresh(ip, ino));
+	int			error;
+
+	if (!VOL(ip)->dead && !HAS_MEMORY(XC_TO_READ))
+		return -ENOMEM;			/* never after a change in the same job */
+	error = GUARD(VOL(ip), do_refresh(ip, ino));
 
 	/* what it holds is from before: to write it would undo the change, or reach another file */
 	return error ? xc_kill_vol(VOL(ip)) : 0;
@@ -1150,7 +1158,7 @@ xc_getxattr(
 	void			*buf,
 	unsigned int		*len)
 {
-	return GUARD(VOL(ip), do_getxattr(ip, name, buf, len));
+	return READ(VOL(ip), do_getxattr(ip, name, buf, len));
 }
 
 int

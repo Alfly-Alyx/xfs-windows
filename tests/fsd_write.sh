@@ -6,6 +6,7 @@
 # after each cut, the driver mounts the disk before Linux, and can be cut off as well.
 # RETAILLE=1: the volume changes its size all along.
 # REFUS=1: from time to time the disk refuses writes, then accepts them again.
+# FAIM=1: Windows often refuses all memory for a while, in the middle of anything.
 # MORCEAUX=n: instead, n files in very many pieces, cut shorter and deleted while others take their blocks.
 # PLEINS=n: instead, n times to the last free block, directories and files being created there.
 # With PLEINS, also large writes waiting in the cache when the free blocks are all apart.
@@ -55,6 +56,9 @@ one()	# seed sector external free-space mkfs options
 		awk -v g="$g" 'BEGIN { srand(g) } { print } $1 != "have" && NR % 40 == 0 {
 			r = rand(); n = 520 + int(rand() * 500)
 			print r < .5 ? "size " n : r < .75 ? "ready " n : r < .95 ? "cut" : "give-up" }' ops >o && mv o ops
+	fi
+	if [ -n "${FAIM:-}" ]; then
+		awk '$1 != "have" && !n++ { print "hungry 1" } { print }' ops >o && mv o ops
 	fi
 	# the driver always keeps 2048 blocks
 	bs=$(grep -o 'size=1024' <<<"$*" | head -1); bs=${bs#size=}
@@ -111,7 +115,7 @@ if [ -n "${MORCEAUX:-}" ]; then
 	[ ! -e "$T/echec" ]; exit
 fi
 # the disk changes under open files: nothing more may reach it (no cut: these files come and go)
-if [ -z "${REFUS:-}${MASQUE:-}" ]; then
+if [ -z "${REFUS:-}${MASQUE:-}${FAIM:-}" ]; then
 	ETRANGER=$COUPURES COUPURES=0
 	OPS="strangers $G" essai $((G + 8)) 512 "" "" & OPS="strangers $((G + 1))" essai $((G + 9)) 4096 oui "" -s size=4096 -b size=4096 &
 	OPS="strangers $((G + 2))" essai $((G + 10)) 512 "" "" -b size=1024 -m rmapbt=1 -d agcount=3 &

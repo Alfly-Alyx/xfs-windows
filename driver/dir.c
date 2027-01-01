@@ -188,11 +188,18 @@ do_list(void *arg)
 		ccb->eof = TRUE;
 		error = lookup_name(&job->lookup);
 		if (error) {
+			if (xc_error(error) == XC_NO_MEMORY)
+				ccb->eof = FALSE;
 			if (xc_error(error) != XC_NOT_FOUND)
 				job->status = core_status(error);
 			return;
 		}
 		attributes = get_stat(job, job->lookup.ino, &st);
+		if (krt_refused()) {
+			ccb->eof = FALSE;
+			job->status = STATUS_INSUFFICIENT_RESOURCES;
+			return;
+		}
 		put_entry(job, job->lookup.found, job->lookup.found_chars,
 			  job->lookup.ino, &st, attributes);
 		return;
@@ -219,6 +226,11 @@ do_list(void *arg)
 				continue;
 			attributes = job->class == FileNamesInformation ? 0 :
 					get_stat(job, e->ino, &st);
+			if (krt_refused()) {		/* the rest later */
+				if (!job->nr)
+					job->status = STATUS_INSUFFICIENT_RESOURCES;
+				return;
+			}
 			if (!put_entry(job, job->wide, chars, e->ino, &st, attributes))
 				return;
 			if (job->single || job->status == STATUS_BUFFER_OVERFLOW) {
@@ -317,6 +329,8 @@ list_directory(PIRP irp, PIO_STACK_LOCATION sp)
 
 	if (NT_SUCCESS(status))
 		status = job->status;
+	if (first && status == STATUS_INSUFFICIENT_RESOURCES)
+		ccb->started = FALSE;
 	if (NT_SUCCESS(status) && !job->nr)
 		status = first ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
 	if (job->nr && (NT_SUCCESS(status) || status == STATUS_BUFFER_OVERFLOW)) {

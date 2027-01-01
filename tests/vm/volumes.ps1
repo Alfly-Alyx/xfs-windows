@@ -185,12 +185,25 @@ public static class Busy {
       using (var v = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) ok = dismount ? DeviceIoControl(v, 0x90020, null, 0, null, 0, out n, IntPtr.Zero) : FlushFileBuffers(v);
       if (ok) turns++; if (dismount) Thread.Sleep(300); }
     stop = true; foreach (var x in t) x.Join();
-    return files + ", " + errors + ", " + wrong; } }
+    return files + ", " + errors + ", " + wrong; }
+  // four files stay open and grow through the cache, then the volume is dismounted: all that was accepted must be there
+  public static string Accepted(string volume, string top, int turns) {
+    long writes = 0; int errors = 0, wrong = 0, late = 0; string first = "";
+    for (int turn = 0; turn < turns; turn++) { var done = new long[4]; var t = new Thread[4]; int go = turn; bool down = false;
+      for (int k = 0; k < 4; k++) { int w = k; t[k] = new Thread(() => { try { using (var f = new FileStream(top + go + "-" + w, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1))
+          for (var b = new byte[3000]; ; ) { for (int i = 0; i < b.Length; i++) b[i] = (byte)((done[w] + i) * 31 >> 3); bool after = Volatile.Read(ref down); f.Write(b, 0, b.Length); done[w] += b.Length; Interlocked.Increment(ref writes); if (after) { Interlocked.Increment(ref late); break; } } }
+        catch (Exception e) { Interlocked.Increment(ref errors); lock (t) if (first == "") first = (e.HResult & 0xffff) + ""; } }); t[k].Start(); }
+      Thread.Sleep(40 + turn * 7 % 150); int n;
+      using (var v = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) if (!DeviceIoControl(v, 0x90020, null, 0, null, 0, out n, IntPtr.Zero)) return "demontage refuse " + Marshal.GetLastWin32Error();
+      Volatile.Write(ref down, true); foreach (var x in t) x.Join();
+      for (int k = 0; k < 4; k++) { string p = top + turn + "-" + k; byte[] b = File.Exists(p) ? File.ReadAllBytes(p) : new byte[0]; bool ok = b.Length == done[k]; for (long i = 0; ok && i < b.Length; i++) ok = b[i] == (byte)(i * 31 >> 3); if (!ok) { wrong++; Console.WriteLine("  {0} : {1} octets au lieu de {2}", p, b.Length, done[k]); } File.Delete(p); } }
+    return writes + " ecritures, " + errors + " refus (erreur " + first + "), " + late + " acceptees apres, " + wrong + " fichiers faux"; } }
 '@
 "create vdisk file=$Files\VIDE.vhdx maximum=700 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 1
 Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' VIDE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
 $n = 0; Check 'vidages : fichiers, refus, faux' ([Busy]::Run('V:', 'V:\vidages', 45, $false, [ref]$n)) '*, 0, 0'; Check 'vidages, nombre' ($n -gt 20) True; "  $n vidages"
 $n = 0; "  demontages : fichiers, refus : $([Busy]::Run('V:', 'V:\demontages', 20, $true, [ref]$n))"; Check 'demontages, nombre' ($n -gt 10) True; "  $n demontages"
+Check 'ecrit pendant un demontage force : accepte donc garde' ([Busy]::Accepted('V:', 'V:\garde', 60)) '*, 240 refus *, 0 acceptees apres, 0 fichiers faux'
 Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk VIDE detach
 
 Title 'peripheriques gardes en memoire apres le demontage'
@@ -237,7 +250,7 @@ public class Heard : NativeWindow {
   public static bool Any() { lock (all) return all.Count > 0; }
   public static string Get() { lock (all) { int left = 0, back = 0; foreach (var g in all) { if (g.StartsWith("d07433c1")) left++; if (g.StartsWith("d07433c0")) back++; } all.Clear(); return "parti " + left + ", revenu " + back; } }
   public static void Listen(string letter) { var ready = new ManualResetEvent(false); string error = ""; var t = new Thread(() => { var w = new Heard(); w.CreateHandle(new CreateParams()); using (var h = CreateFileW(@"\\.\" + letter + ":", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-      var f = new byte[56]; f[0] = 56; f[4] = 6; BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()).CopyTo(f, 16); if (RegisterDeviceNotificationW(w.Handle, f, 0) == IntPtr.Zero) error = "erreur " + Marshal.GetLastWin32Error(); } ready.Set(); Application.Run(); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); ready.WaitOne(); if (error != "") throw new Exception(error); } }
+      var f = new byte[56]; f[0] = 56; f[4] = 6; BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()).CopyTo(f, 16); if (RegisterDeviceNotificationW(w.Handle, f, 0) == IntPtr.Zero) error = "erreur " + Marshal.GetLastWin32Error(); } ready.Set(); Application.Run(); GC.KeepAlive(w); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); ready.WaitOne(); if (error != "") throw new Exception(error); } }
 '@
 function Alert { $w = Get-Date; $p = [Diagnostics.Process]::Start("$env:ProgramFiles\XFS for Windows\xfsalert.exe", '/NOW'); $end = $p.WaitForExit(20000); $c = $(if ($end) { $p.ExitCode } else { $p.Kill(); 0 }); "xfsalert : fini $end, $($c -band 255) volumes XFS, $(($c -shr 8) -band 255) signales, erreur $($c -shr 16), $([int]((Get-Date) - $w).TotalMilliseconds) ms" }
 'DOSSIER', 'RACINE' | % { Copy-Item $Files\$_.vhdx $Files\CHK$_.vhdx }

@@ -9,6 +9,7 @@
 #ifndef XFSWIN_CORE_H
 #define XFSWIN_CORE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define XC_NAME_MAX	255	/* bytes, without a final zero */
@@ -98,6 +99,21 @@ int xc_umount(struct xc_vol *vol);
 
 /* Set by the driver: frees what malloc() gave while libxfs_owner had this value. */
 extern void (*xc_free_owned)(void *owner);
+/*
+ * Set by the driver. 0: too little memory is left for an operation to reach its end, and the
+ * functions below return -ENOMEM without having changed anything.
+ */
+enum xc_need {
+	XC_TO_READ,
+	XC_TO_CHANGE,
+	XC_TO_FINISH,		/* nobody can be told that it failed */
+	XC_TO_KEEP,		/* one more change before the next commit */
+};
+extern int (*xc_can_begin)(enum xc_need need);
+/* Memory that the next commit of all volumes will ask for, besides its own buffers. */
+extern uint64_t xc_commit_needs;
+/* Set by malloc() when it refuses: this is then the error of an abandoned volume. */
+extern bool xc_no_memory;
 void xc_get_info(struct xc_vol *vol, struct xc_info *info);
 
 int xc_iget(struct xc_vol *vol, uint64_t ino, struct xc_inode **ipp);
@@ -219,6 +235,7 @@ struct xc_moved {
 	uint64_t	ino, new_ino;	/* the file, and its number from now on */
 	uint64_t	off, len;	/* the part of its content that has a new place */
 };
+#define XC_SHRINK_PIECES	256		/* at most, for each call */
 int xc_shrink_begin(struct xc_vol *vol, uint64_t bytes,
 		void (*changed)(void *ctx, uint64_t ino, uint64_t new_ino), void *ctx);
 int xc_shrink_find(struct xc_vol *vol, uint64_t *ino);

@@ -9,6 +9,9 @@ function Now($name) { "$((Get-Partition -DiskNumber (Number $name) -EA 0 | ? Dri
 function Seen($l) { [bool]("$l" -and ((mountvol) -match "^\s+${l}:")) }
 # the values of the mount manager: letters, and "#", which means no letter
 function Kept { $k = Get-Item HKLM:\SYSTEM\MountedDevices; "$(@($k.Property | ? { $_ -notlike '\??\*' } | % { $_ -replace '\\DosDevices\\' -replace '^(#.{9}).*', '$1' } | sort) -join ' ')" }
+# "mountvol /R", then by hand what it keeps for a Linux type: see the limits in README.md
+function Forget { mountvol /R; $was = Kept; $k = Get-Item HKLM:\SYSTEM\MountedDevices; $here = @(Get-Volume | ? DriveLetter | % { "\DosDevices\$($_.DriveLetter):" })
+  $k.Property | ? { $_ -like '#*' -or ($_ -like '\DosDevices\?:' -and $_ -notin $here) } | % { Remove-ItemProperty -LiteralPath $k.PSPath -Name $_ }; Write-Host "  oubliee : $was ; $(Kept)" }
 function Relation($l, $was) { if (!$l) { 'aucune' } elseif ($l -eq $was) { 'la meme' } else { 'une autre' } }
 
 function Make($name, $style, $fs, $type) {
@@ -31,11 +34,14 @@ function Follow($name) {
   $m = Attach $name; "revenu, l'autre parti = $(if ($m) { 'une lettre' } else { 'aucune' })"; if (!$m) { return }
   mountvol "${m}:" /D; Start-Sleep 1; Update-HostStorageCache; Start-Sleep 4; "lettre retiree = $(Relation (Now $name) $m)"; Write-Host "  sans lettre : $(Kept)"
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"; Detach $name; "encore = $(Relation (Attach $name) $m)"
-  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\"; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $(Kept)"
+  $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1; Add-PartitionAccessPath -InputObject $p -AccessPath "${m}:\" -EA 0 -EV wrong; $k = Kept; Start-Sleep 2; "remise = $(Relation (Now $name) $m)"; Write-Host "  remise : $m, d'apres Windows $(Seen $m) $(Test-Path "${m}:\garde") ; $k ; $(Kept) ; $wrong"
+  "retenue = $((Kept) -match "${m}:")"
+  if ((Kept) -notmatch "${m}:") { Update-HostStorageCache; Start-Sleep 2; Write-Host "  pas retenue : $(Now $name), $(Seen $m), acces $((Get-Partition -DiskNumber (Number $name) -EA 0).AccessPaths) ; $((mountvol) -match '^ +(\\\\|[A-Z]:|\*)' -replace '\s+', ' ')"
+    $v = (Get-Partition -DiskNumber (Number $name) -EA 0).AccessPaths | ? { $_ -like '\\?\*' } | select -First 1; Write-Host "  par mountvol $v : $(mountvol "${m}:" /D) $(mountvol "${m}:" $v) $(Seen $m) ; $(Kept)" }
   Detach $name; "rebranche ensuite = $(Relation (Attach $name) $m)"
   Detach $name; mountvol /N; "mountvol /N, disque connu = $(Relation (Attach $name) $m)"; Detach $name
-  mountvol /R; Write-Host "  oubliee : $(Kept)"; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
-  mountvol /R; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
+  Forget; "mountvol /N, disque inconnu = $(Relation (Attach $name) $m)"; Detach $name; mountvol /E
+  Forget; $l = Attach $name; "mountvol /E, disque inconnu = $(if ($l) { 'une lettre' } else { 'aucune' })"; Detach $name; mountvol /R }
 
 $dir = "$env:ProgramFiles\XFS for Windows"
 Title 'preparation'; Make PRIS MBR NTFS
@@ -44,4 +50,12 @@ foreach ($style in 'MBR', 'GPT') {
   foreach ($type in 'Linux', 'Windows') {
     Title "$style, XFS, partition de type $type"; $name = "XFS$style$($type.Substring(0, 3))"; Make $name $style XFS $(if ($type -eq 'Linux') { $linux[$style] }); $xfs = @(Follow $name)
     for ($i = 0; $i -lt [Math]::Max($ntfs.Count, $xfs.Count); $i++) { $a, $b = "$($xfs[$i])" -split ' = '; Check "$style $type, $a" "$b" (("$($ntfs[$i])" -split ' = ')[1]) } } }
+# Windows Server 2025 did not always keep the letter given again to such a partition
+Title 'MBR, partition de type Linux : lettre remise, 15 fois'
+$name = 'XFSMBRLin'; $l = Attach $name; $lost = 0
+foreach ($i in 1..15) {
+  mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1
+  Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $k = Kept; $now = "$(Now $name) $(Seen $l) $(Test-Path "${l}:\garde")"; Detach $name; $after = Kept; $back = Attach $name
+  if ($back -ne $l) { $lost++; "  tour $i : $l, sans lettre <$none>, remise $now, garde <$k>, retire <$after>, revenu <$back> ; $wrong"; Add-PartitionAccessPath -InputObject (Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1) -AccessPath "${l}:\" -EA 0 } }
+Check 'lettre perdue' $lost 0; Detach $name
 ''; "echecs : $script:bad"; exit $script:bad

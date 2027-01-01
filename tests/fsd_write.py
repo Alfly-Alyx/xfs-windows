@@ -118,8 +118,9 @@ class Model:
         elif op == "rm":
             self.drop(a[0])
         elif op == "mv":
-            if a[1] in t and a[0] != a[1]:
-                self.drop(a[1])
+            old = self.found(a[1])          # the file there, perhaps in another case
+            if old in t and a[0] != old:
+                self.drop(old)
             for p in [p for p in t if p == a[0] or p.startswith(a[0] + "/")]:
                 t[a[1] + p[len(a[0]):]] = t.pop(p)
             return [a[0], a[1]]
