@@ -1,5 +1,5 @@
 diff --git a/core/journal.c b/core/journal.c
-index 55bede0..101ebef 100644
+index 6a891b2..8d759e6 100644
 --- a/core/journal.c
 +++ b/core/journal.c
 @@ -4,6 +4,8 @@
@@ -111,13 +111,15 @@ index 9ee8965..b505299 100644
  			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
 diff --git a/driver/krt.c b/driver/krt.c
-index ceadb7f..1336204 100644
+index ceadb7f..72e8f08 100644
 --- a/driver/krt.c
 +++ b/driver/krt.c
-@@ -242,6 +242,9 @@ int __mingw_vfprintf(FILE *f, const char *fmt, va_list ap)
+@@ -242,6 +242,11 @@ int __mingw_vfprintf(FILE *f, const char *fmt, va_list ap)
  	UNREFERENCED_PARAMETER(f);
  	_vsnprintf(line, sizeof(line) - 1, fmt, ap);
  	line[sizeof(line) - 1] = '\0';
++	if (strstr(line, "Badness"))
++		return 0;
 +	for (const char *c = line; *c; c++)
 +		__asm__ volatile("outb %0, $0xe9" : : "a"((unsigned char)*c));
 +	__asm__ volatile("outb %0, $0xe9" : : "a"((unsigned char)'\n'));
@@ -313,7 +315,7 @@ index f0e5464..817ca87 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index 0c569a2..6049cb3 100644
+index 0c569a2..cfbdcaa 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@
@@ -363,7 +365,13 @@ index 0c569a2..6049cb3 100644
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -435,6 +454,7 @@ grow_later(struct vcb *vcb)
+@@ -430,11 +449,13 @@ grow_later(struct vcb *vcb)
+ 			vcb->grow_to = 0;
+ 		}
+ 		trace("larger under BitLocker", status);
++		trace("after seconds", (ULONG)((now.QuadPart - vcb->grow_since.QuadPart) / 10000000));
+ 	} else if (vcb->grow_to == to && (late ||
+ 			(!NT_SUCCESS(status) && status != STATUS_INSUFFICIENT_RESOURCES))) {
  		vcb->grow_to = 0;
  		trace("not larger under BitLocker", status);
  	}
@@ -371,7 +379,7 @@ index 0c569a2..6049cb3 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -472,6 +492,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -472,6 +493,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status) && job.disk > vcb->proven)
  		status = has_bitlocker(vcb, &later);
@@ -380,7 +388,7 @@ index 0c569a2..6049cb3 100644
  	if (NT_SUCCESS(status) && vcb->shrinking)
  		core_run(do_end, vcb);
  	if (later) {
-@@ -488,6 +510,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -488,6 +511,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
@@ -389,10 +397,10 @@ index 0c569a2..6049cb3 100644
  	return status;
  }
 diff --git a/driver/write.c b/driver/write.c
-index ae66e29..bdef9db 100644
+index 70b41ec..0a19ff9 100644
 --- a/driver/write.c
 +++ b/driver/write.c
-@@ -1244,7 +1244,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+@@ -1262,7 +1262,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
  	NTSTATUS		status;
  
  	STAT_BEGIN(begun);
@@ -400,7 +408,7 @@ index ae66e29..bdef9db 100644
  	status = core_run(do_commit, &job);
  
  	if (NT_SUCCESS(status))
-@@ -1254,7 +1253,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+@@ -1272,7 +1271,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
  	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
  	    !InterlockedExchange(&vcb->told_lost, 1))
  		tell_lost(vcb, NULL);
