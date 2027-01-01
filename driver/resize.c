@@ -334,10 +334,23 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
  * asks for the pointers and the bitmap of the volume, then this room changes at once from what the
  * disk holds to its decryption, noise. The new groups of XFS, written before that, would be lost, and
  * the volume with them. So a known text is put at both ends of the new room, and XFS only grows once
- * neither can be read any more. Without that, the volume keeps its size: nothing is lost.
+ * neither can be read any more, or once the disk under BitLocker holds something else: what it writes
+ * there is encrypted already. Without that, the volume keeps its size: nothing is lost.
  */
 #define PROOF_SIZE	4096
 #define PROOF_TIME	(120 * 10000000ULL)
+
+/* Anywhere in the page: a part of it can change before the others. */
+static BOOLEAN
+shows(const UCHAR *buf, const char *text)
+{
+	ULONG	i;
+
+	for (i = 0; i < PROOF_SIZE; i += 16)
+		if (RtlCompareMemory(buf + i, text, 16) == 16)
+			return TRUE;
+	return FALSE;
+}
 
 /* To read, no lock is held: BitLocker could wait for it, as in trim_step(). */
 static NTSTATUS
@@ -363,9 +376,11 @@ proof(struct vcb *vcb, ULONGLONG from, ULONGLONG to, BOOLEAN write, BOOLEAN *cha
 			continue;
 		}
 		status = vol_read(vcb, vcb->sector, buf, PROOF_SIZE, at[i]);
-		for (j = 0; j < PROOF_SIZE; j += sizeof(text))
-			if (RtlCompareMemory(buf + j, text, sizeof(text)) == sizeof(text))
-				*changed = FALSE;
+		if (!NT_SUCCESS(status) || !shows(buf, text))
+			continue;
+		status = read_under_bitlocker(vcb, buf, PROOF_SIZE, at[i]);
+		if (NT_SUCCESS(status) && shows(buf, text))
+			*changed = FALSE;
 	}
 	ExFreePoolWithTag(buf, TAG_FSD);
 	return status;
@@ -424,12 +439,15 @@ grow(struct vcb *vcb, ULONGLONG bytes)
 				    sizeof(length));
 	if (NT_SUCCESS(status)) {
 		job.disk = length.Length.QuadPart;
-		if (bytes > job.disk || bytes < vcb->info.total_blocks * vcb->info.block_size)
+		if (bytes > job.disk || bytes < vcb->info.size)
 			status = STATUS_INVALID_PARAMETER;
 	}
 	if (NT_SUCCESS(status) && !vcb->grow_to && vcb->nr_areas) {
-		/* what was added before a power cut can still be waiting for BitLocker */
-		vcb->proven = max(min(vcb->size, vcb->coded), vcb->info.total_blocks * vcb->info.block_size);
+		/*
+		 * What was added before a power cut can still be waiting for BitLocker. Its copies can
+		 * also be late: never below the end of XFS.
+		 */
+		vcb->proven = max(min(vcb->size, vcb->coded), vcb->info.size);
 		trace("encrypted, MiB", (ULONG)(vcb->coded >> 20));
 	}
 	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb);

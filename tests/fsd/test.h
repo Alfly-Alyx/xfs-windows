@@ -5,6 +5,8 @@
 
 #include "ntos.h"
 
+extern BOOLEAN	names_kept;	/* no room to move, delete or convert a name: later lines find it where it was */
+
 int	atoi(const char *);
 int	sscanf(const char *, const char *, ...);
 

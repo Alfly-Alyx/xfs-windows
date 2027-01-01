@@ -495,6 +495,47 @@ stamp(
 	}
 }
 
+/*
+ * Any system that writes to the volume writes its journal first: after our last record, or over it
+ * if this is an older copy of the disk.
+ */
+bool
+journal_ours(
+	struct journal		*j)
+{
+	struct xlog		*log = &j->log;
+	struct xlog_rec_header	*h;
+	uint64_t		base = BBTOB((uint64_t)log->l_logBBstart);
+	uint32_t		size;
+	__be32			*word;
+	uint32_t		cycle;
+	bool			ours = false;
+
+	if (!j->on)
+		return true;
+	if (j->error || j->refused)
+		return false;		/* what the disk kept of it is unknown */
+	size = max(BBSIZE, (int)j->mp->m_sb.sb_sectsize);
+	h = calloc(1, size);
+	if (!h)
+		return false;
+	word = (__be32 *)h;
+	if (!xc_disk_look(j->fd, h, size, base + BBTOB((uint64_t)log->l_curr_block))) {
+		cycle = be32_to_cpu(word[0] == cpu_to_be32(XLOG_HEADER_MAGIC_NUM) ? word[1] : word[0]);
+		ours = cycle != log->l_curr_cycle;
+	}
+	if (ours && j->written) {
+		cycle = log->l_curr_cycle;
+		if (log->l_prev_block >= log->l_curr_block && --cycle == XLOG_HEADER_MAGIC_NUM)
+			cycle--;
+		ours = !xc_disk_look(j->fd, h, size, base + BBTOB((uint64_t)log->l_prev_block)) &&
+		       h->h_magicno == cpu_to_be32(XLOG_HEADER_MAGIC_NUM) &&
+		       h->h_lsn == cpu_to_be64(xlog_assign_lsn(cycle, log->l_prev_block));
+	}
+	free(h);
+	return ours;
+}
+
 static void
 write_record(
 	struct writer		*w)
@@ -534,6 +575,7 @@ write_record(
 		w->error = xc_disk_write(j->fd, w->buf + first, total - first, base);
 
 	log->l_prev_block = log->l_curr_block;
+	j->written = true;
 	log->l_curr_block += BTOBB(total);
 	if (log->l_curr_block >= log->l_logBBsize) {
 		log->l_curr_block -= log->l_logBBsize;
@@ -884,6 +926,7 @@ journal_begin_new(
 	j->log.l_curr_cycle = cycle;
 	j->log.l_curr_block = used;
 	j->log.l_prev_block = 0;
+	j->written = false;
 	j->new_super = super;
 	j->super_size = size;
 	/* the content of this batch is only in the cache of libxfs: nothing went to the disk */

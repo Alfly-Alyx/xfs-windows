@@ -259,8 +259,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	if (dev == global.device || !buf)
 		return STATUS_INVALID_PARAMETER;
 	/* blocks smaller than the sectors of the disk: count in sectors */
-	free = vcb->info.free_blocks;
-	free -= min(free, (ULONGLONG)max(vcb->reserved - vcb->held, 0));
+	free = free_for_users(vcb);
 	unit = max(vcb->info.block_size, vcb->sector);
 	per = (ULONG)(unit / vcb->sector);
 #define UNITS(blocks)	((LONGLONG)((blocks) * vcb->info.block_size / unit))

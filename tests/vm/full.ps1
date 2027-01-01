@@ -44,6 +44,17 @@ public class Full {
     return bad.Count == 0 ? "aucun" : bad.Count + " : " + string.Join(", ", bad.ToArray(), 0, Math.Min(6, bad.Count)); }
   public void Clean() { foreach (var n in names) try { if (Directory.Exists(root + n)) Directory.Delete(root + n, true); } catch { } foreach (var k in files.Keys) File.Delete(root + k); File.Delete(root + "creux"); File.Delete(root + "bourrage"); } }
 '@
+# what a virtual disk gives back after a TRIM, as with NTFS: it only frees whole pieces of its own
+function Size($name) { [int]((Get-Item "$Files\$name.vhdx").Length / 1MB) }
+foreach ($max in 300, 1500) { $after = @{}
+  foreach ($fs in 'NTFS', 'XFS') { $name = "TRIM$fs$max"; Title "TRIM, disque virtuel de $max Mio, $fs"
+    "create vdisk file=$Files\$name.vhdx maximum=$max type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2
+    if ($fs -eq 'XFS') { "  formatage : $(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' $name 4096 1 2>&1)"; Start-Sleep 2 }
+    $b = New-Object byte[] (1MB); (New-Object Random 3).NextBytes($b); $f = [IO.File]::Create('V:\gros'); for ($i = 0; $i -lt $max * 0.7; $i++) { $f.Write($b, 0, $b.Length) }; $f.Close(); Write-VolumeCache V
+    $full = Size $name; Remove-Item V:\gros; Write-VolumeCache V; Start-Sleep 5; $deleted = Size $name
+    "  TRIM : $(if ($fs -eq 'XFS') { Defrag V: /L } else { "$(Optimize-Volume -DriveLetter V -ReTrim -Verbose 4>&1)" })"; Start-Sleep 2; $trimmed = Size $name; Disk $name detach; Start-Sleep 2; $after[$fs] = Size $name
+    "  taille : $full Mio plein, $deleted Mio efface, $trimmed Mio apres le TRIM, $($after[$fs]) Mio detache" }
+  Check "$max Mio, place rendue comme avec NTFS, a 64 Mio pres" ($after.XFS -le $after.NTFS + 64) True }
 foreach ($bs in 1024, 4096) { $name = "CLONE$bs"; Disk $name attach; $l = Letter $name; $f = New-Object Full "${l}:\", $bs, 5
   foreach ($round in 1..3) { foreach ($what in 'fichiers', 'creux', 'clone') { Title "blocs de $bs, $what, tour $round"
     $left = $(if ($what -eq 'creux') { 21000 * $bs * $round / 2 } else { 12MB * $round }); $f.Fill($left); $t = Get-Date; $f.Run($what)

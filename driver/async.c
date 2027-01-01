@@ -95,7 +95,8 @@ start_transfer(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, BOOLEAN writ
 	if (!e || e->disk < 0 || off + len > e->off + e->len)
 		return FALSE;
 	disk = e->disk + (off - e->off);
-	if (((disk | len) & (vcb->sector - 1)) || (vcb->masked && disk < MASK_SIZE))
+	if (((disk | len) & (vcb->sector - 1)) || (vcb->masked && disk < MASK_SIZE) ||
+	    (writing && !vol_kept(vcb)))
 		return FALSE;
 	l = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*l), TAG_FSD);
 	if (!l)

@@ -58,6 +58,10 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
 - Pas d'attributs étendus, de flux nommés, de compression, de chiffrement ni de
   `fsutil hardlink list`.
 - `xfsdefrag` ne déplace pas les fichiers qui partagent des blocs (`cp --reflink`).
+- Sur un volume plein, une écriture est refusée tout de suite. Seul un programme qui projette un
+  fichier en mémoire (certaines bases de données) ne peut pas être prévenu : s'il écrit dans un
+  trou de ce fichier, ou dans des blocs partagés avec un autre fichier, Windows signale plus tard
+  l'écriture perdue. L'autre fichier n'est pas modifié.
 
 ## Installation
 
@@ -209,6 +213,8 @@ ordinaire. Tant que le volume est verrouillé, rien n'y est monté, vérifié ni
   avec VolFormat. TRIM ne marche que sur une partition ou un disque chiffré, si les options de
   VeraCrypt l'autorisent. Si VeraCrypt ne donne pas le type du disque, `xfsdefrag X: /D`
   défragmente, et la tâche planifiée ne fait rien.
+  Démonter le volume dans VeraCrypt avant de changer de carte mémoire : VeraCrypt ne signale le
+  changement à aucun système de fichiers, pas même à NTFS.
 - **BitLocker**, sur un volume déjà en XFS : clic droit sur le lecteur, puis « Activer BitLocker
   (XFS) » ([fonctionnement](#activer-bitlocker)). Les fichiers restent en place.
 - **BitLocker**, sur un nouveau volume : le chiffrer d'abord en NTFS, le déverrouiller, puis le formater en XFS

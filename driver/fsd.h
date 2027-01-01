@@ -132,6 +132,9 @@ struct vcb {				/* extension of the volume device */
 	ERESOURCE	lock;
 	ULONG		flags;
 	LONG		opens, handles;
+	BOOLEAN		removable;		/* see media_kept() */
+	ULONG		media;
+	LONG64		media_seen;
 	PFILE_OBJECT	locker;
 	LIST_ENTRY	link;			/* global.vcbs */
 	LIST_ENTRY	fcbs;
@@ -216,6 +219,7 @@ NTSTATUS core_status(int error);
 BOOLEAN	find_areas(struct vcb *vcb);
 BOOLEAN	is_bitlocker_file(const UNICODE_STRING *path);
 BOOLEAN	has_bitlocker(struct vcb *vcb);
+NTSTATUS read_under_bitlocker(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off);
 
 /* mask.c */
 #define MASK_SIZE	512
@@ -242,6 +246,7 @@ void	luks_free(struct crypt *c);
 void	luks_forget(PFILE_OBJECT owner);
 NTSTATUS luks_unlock(PIRP irp, PIO_STACK_LOCATION sp);
 NTSTATUS luks_look(PIRP irp, PIO_STACK_LOCATION sp);
+struct vcb *mounted_on(PDEVICE_OBJECT device);
 void	luks_start(void);
 
 /* disk.c */
@@ -255,6 +260,9 @@ NTSTATUS disk_mdl(PDEVICE_OBJECT dev, UCHAR major, PMDL mdl, ULONG skip, ULONG l
 NTSTATUS disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out,
 		ULONG out_len);
 NTSTATUS disk_write(PDEVICE_OBJECT dev, PVOID buf, ULONG len, ULONGLONG off);
+NTSTATUS media_count(PDEVICE_OBJECT dev, PULONG count);
+BOOLEAN	media_kept(struct vcb *vcb);		/* with vcb->disk_use */
+BOOLEAN	vol_kept(struct vcb *vcb);
 NTSTATUS disk_flush(PDEVICE_OBJECT dev);
 /* The same for the disk of a volume: STATUS_NO_SUCH_DEVICE once it has left. */
 NTSTATUS vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off);
@@ -336,6 +344,7 @@ NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
 void	refresh_stat(struct fcb *fcb);		/* in core_run */
 void	update_free(struct vcb *vcb);		/* in core_run */
 LONG64	spare_blocks(struct vcb *vcb);
+ULONGLONG free_for_users(struct vcb *vcb);
 BOOLEAN	room_for(struct vcb *vcb, LONG64 promised);
 void	save_times(struct fcb *fcb);
 int	read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off);

@@ -807,8 +807,7 @@ set_size(struct vcb *vcb, struct fcb *fcb, PFILE_OBJECT file, FILE_INFORMATION_C
 	__try {
 		if (class == FileAllocationInformation && size >= fcb->header.FileSize.QuadPart) {
 			/* nothing is reserved; refusing avoids a useless copy */
-			room = (vcb->info.free_blocks - min(vcb->info.free_blocks,
-				(ULONGLONG)max(vcb->reserved - vcb->held, 0))) * vcb->info.block_size;
+			room = free_for_users(vcb) * vcb->info.block_size;
 			if ((ULONGLONG)(size - fcb->header.FileSize.QuadPart) > room)
 				status = STATUS_DISK_FULL;
 		} else if (size != fcb->header.FileSize.QuadPart) {

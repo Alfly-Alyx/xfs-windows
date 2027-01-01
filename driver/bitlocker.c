@@ -89,6 +89,7 @@ read_places(struct vcb *vcb, PDEVICE_OBJECT disk, ULONGLONG start, PUCHAR buf)
 			coded = 0;
 		else
 			RtlCopyMemory(&coded, buf + 16, 8);
+		trace("a copy of BitLocker, MiB", (ULONG)(coded >> 20));
 		vcb->coded = min(vcb->coded, coded);
 	}
 	/* the first sectors of the volume are kept somewhere else, under this encryption */
@@ -122,6 +123,23 @@ disk_under(struct vcb *vcb, PFILE_OBJECT *file, ULONGLONG *start)
 	*start = where.Extents[0].StartingOffset.QuadPart;
 	/* access to the attributes only: causes no mount */
 	return NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, file, &disk)) ? disk : NULL;
+}
+
+/* What the disk holds under BitLocker, not decrypted. */
+NTSTATUS
+read_under_bitlocker(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
+{
+	NTSTATUS		status = STATUS_NOT_SUPPORTED;
+	PDEVICE_OBJECT		disk;
+	PFILE_OBJECT		file;
+	ULONGLONG		start;
+
+	disk = disk_under(vcb, &file, &start);
+	if (!disk)
+		return status;
+	status = disk_read(disk, vcb->sector, buf, len, start + off);
+	ObDereferenceObject(file);
+	return status;
 }
 
 /* Fills vcb->areas and vcb->coded. FALSE: this volume must not be written. */

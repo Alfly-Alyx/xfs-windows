@@ -280,6 +280,18 @@ xc_disk_write(
 }
 
 int
+xc_disk_look(
+	int			fd,
+	void			*buf,
+	uint32_t		len,
+	uint64_t		off)
+{
+	struct slot		*s = get_slot(fd);
+
+	return s && !s->disk.read(s->disk.ctx, buf, len, off) ? 0 : -EIO;
+}
+
+int
 xc_disk_flush(
 	int			fd)
 {

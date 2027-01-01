@@ -10,6 +10,7 @@
 #define COPY_CHUNK	(1U << 20)
 #define TRIM_RANGES	64
 #define HOLD_SPARE	512		/* blocks always left to new names, besides the promises */
+#define DISK_PIECE	(32ULL << 20)	/* of a virtual disk of Windows, at most */
 #define TRIM_MAX	(4ULL << 30)	/* per request to the disk */
 
 /* --- TRIM --- */
@@ -48,7 +49,8 @@ send_trim(struct vcb *vcb, struct trim_batch *b)
 	b->in.head.DataSetRangesOffset = FIELD_OFFSET(struct trim_batch, in.ranges) -
 					 FIELD_OFFSET(struct trim_batch, in);
 	b->in.head.DataSetRangesLength = b->nr * sizeof(b->in.ranges[0]);
-	b->status = vol_ioctl(vcb, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, &b->in,
+	b->status = !vol_kept(vcb) || (vcb->vpb->RealDevice->Flags & DO_VERIFY_VOLUME) ? STATUS_VERIFY_REQUIRED :
+		    vol_ioctl(vcb, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, &b->in,
 			       b->in.head.DataSetRangesOffset +
 			       b->in.head.DataSetRangesLength, NULL, 0);
 	if (NT_SUCCESS(b->status))
@@ -104,7 +106,7 @@ do_trim_begin(void *arg)
 	struct trim_job		*job = arg;
 	struct vcb		*vcb = job->vcb;
 	struct trim_batch	*b = &job->batch;
-	uint64_t		len, held;
+	uint64_t		len, held, again;
 
 	job->busy = vcb->trimming;
 	if (job->busy)
@@ -137,7 +139,10 @@ do_trim_begin(void *arg)
 			}
 			/* enough for now in this group; if nothing is held, it is too full */
 			if (held < len && b->nr) {
-				job->off += held;
+				/* the piece of the disk that is cut here: whole next time */
+				again = min(held / 2, DISK_PIECE) & ~(uint64_t)(vcb->info.block_size - 1);
+				b->bytes -= again;
+				job->off += held - again;
 				break;
 			}
 		}
@@ -218,7 +223,7 @@ trim_freed(struct vcb *vcb)
 			status = trim_step(job);
 	}
 	/* a disk that refuses will always refuse */
-	if (!NT_SUCCESS(job->batch.status))
+	if (!NT_SUCCESS(job->batch.status) && job->batch.status != STATUS_VERIFY_REQUIRED)
 		vcb->trim_on_delete = FALSE;
 	fsd_free(job);
 }
@@ -329,7 +334,7 @@ get_bitmap(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 {
 	ULONG			max = sp->Parameters.FileSystemControl.OutputBufferLength;
 	ULONG			head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), size;
-	ULONGLONG		total = vcb->info.total_blocks, left, b;
+	ULONGLONG		total = vcb->info.size / vcb->info.block_size, left, b;
 	STARTING_LCN_INPUT_BUFFER in;
 	VOLUME_BITMAP_BUFFER	*out;
 	struct bitmap_job	job = { .vcb = vcb };
@@ -570,7 +575,7 @@ move_file(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_INVALID_PARAMETER;
 	if (in->StartingVcn.QuadPart < 0 || in->StartingLcn.QuadPart < 0 || !in->ClusterCount ||
 	    (ULONGLONG)in->StartingVcn.QuadPart > MAXLONGLONG / bs - in->ClusterCount ||
-	    (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.total_blocks)
+	    (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.size / bs)
 		return STATUS_INVALID_PARAMETER;
 	status = ObReferenceObjectByHandle(in->FileHandle, 0, *__imp_IoFileObjectType,
 					   irp->RequestorMode, (PVOID *)&file, NULL);

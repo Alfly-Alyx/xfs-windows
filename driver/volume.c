@@ -486,6 +486,8 @@ mount_volume(PIO_STACK_LOCATION sp)
 	InitializeListHead(&vcb->fcbs);
 	InitializeListHead(&vcb->notify);
 	InitializeListHead(&vcb->link);
+	vcb->removable = (vpb->RealDevice->Characteristics & FILE_REMOVABLE_MEDIA) &&
+			 NT_SUCCESS(media_count(target, &vcb->media));
 	vcb->writable = can_write(vcb, super);
 	vcb->exposed = vcb->writable && !find_areas(vcb);
 	if (can_vanish(vcb))
@@ -705,7 +707,7 @@ check_volume(struct vcb *vcb)
 	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
 	NTSTATUS	status;
 
-	if (!(vcb->flags & VCB_DISMOUNTED) && (real->Flags & DO_VERIFY_VOLUME)) {
+	if (!(vcb->flags & VCB_DISMOUNTED) && (!vol_kept(vcb) || (real->Flags & DO_VERIFY_VOLUME))) {
 		status = IoVerifyVolume(real, FALSE);
 		if (!NT_SUCCESS(status) && !(vcb->flags & VCB_DISMOUNTED))
 			return status;
@@ -714,8 +716,8 @@ check_volume(struct vcb *vcb)
 }
 
 /*
- * The whole superblock: Linux changes it at each mount, and a disk that comes back with
- * another content must be read again.
+ * The whole superblock, then the end of the journal: a copy of the disk, or the same disk changed
+ * by another system in the meantime, must be read again. Called from the core.
  */
 BOOLEAN
 same_disk(struct vcb *vcb)
@@ -723,16 +725,27 @@ same_disk(struct vcb *vcb)
 	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
 	PVOID		now = ExAllocatePoolWithTag(NonPagedPoolNx, vcb->sector, TAG_FSD);
 	BOOLEAN		same = FALSE;
+	ULONG		media = 0;
+	LARGE_INTEGER	time;
 
 	if (!now)
 		return FALSE;
+	KeQuerySystemTimePrecise(&time);
+	/* the first answer can only say that the medium was replaced */
+	if (vcb->removable && !NT_SUCCESS(media_count(vcb->target, &media)))
+		(void)media_count(vcb->target, &media);
 	if (NT_SUCCESS(vol_read(vcb, vcb->sector, now, vcb->sector, 0)))
 		same = RtlCompareMemory(now, vcb->super, vcb->sector) == vcb->sector;
 	ExFreePoolWithTag(now, TAG_FSD);
-	if (same)
+	if (same && vcb->vol)
+		same = xc_same_journal(vcb->vol) != 0;
+	if (same) {
+		vcb->media = media;
+		vcb->media_seen = time.QuadPart;
 		real->Flags &= ~DO_VERIFY_VOLUME;
-	else
+	} else {
 		vcb->flags |= VCB_LOST;
+	}
 	return same;
 }
 
@@ -1055,6 +1068,8 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 			status = STATUS_ACCESS_DENIED;
 		else
 			dismount(vcb);
+		if (NT_SUCCESS(status) && !vcb->locker)
+			vcb->locker = file;
 		break;
 	}
 	ExReleaseResourceLite(&vcb->lock);
@@ -1064,6 +1079,43 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	else if (code == FSCTL_UNLOCK_VOLUME && NT_SUCCESS(status))
 		FsRtlNotifyVolumeEvent(file, FSRTL_VOLUME_UNLOCK);
 	return status;
+}
+
+/*
+ * Storage management replaced the content of this disk under us. As with the FAT of Windows, the
+ * files that are open can only be closed, and what was still in memory must not reach the disk.
+ */
+static NTSTATUS
+invalidate_volumes(PIRP irp, PIO_STACK_LOCATION sp)
+{
+	PVOID		in = irp->AssociatedIrp.SystemBuffer;
+	ULONG		len = sp->Parameters.FileSystemControl.InputBufferLength;
+	PFILE_OBJECT	file;
+	PDEVICE_OBJECT	device;
+	struct vcb	*vcb;
+	NTSTATUS	status;
+	HANDLE		handle;
+
+	if (!SeSinglePrivilegeCheck(RtlConvertLongToLuid(SE_TCB_PRIVILEGE), irp->RequestorMode))
+		return STATUS_PRIVILEGE_NOT_HELD;
+	if (!in || (len != sizeof(ULONG) && len != sizeof(HANDLE)))
+		return STATUS_INVALID_PARAMETER;
+	/* 4 bytes: from a 32-bit program */
+	handle = len == sizeof(ULONG) ? (HANDLE)(LONG_PTR)*(PLONG)in : *(PHANDLE)in;
+	status = ObReferenceObjectByHandle(handle, 0, *__imp_IoFileObjectType, irp->RequestorMode,
+					   (PVOID *)&file, NULL);
+	if (!NT_SUCCESS(status))
+		return status;
+	device = file->DeviceObject;
+	ObDereferenceObject(file);
+	while ((vcb = mounted_on(device))) {
+		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+		vcb->flags |= VCB_LOST;
+		dismount(vcb);
+		ExReleaseResourceLite(&vcb->lock);
+		release_vcb(vcb);
+	}
+	return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -1088,6 +1140,8 @@ fsd_fsctl(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 			return luks_unlock(irp, sp);
 		case FSCTL_XFSWIN_LOOK:
 			return luks_look(irp, sp);
+		case FSCTL_INVALIDATE_VOLUMES:
+			return invalidate_volumes(irp, sp);
 		default:
 			return STATUS_INVALID_DEVICE_REQUEST;
 		}

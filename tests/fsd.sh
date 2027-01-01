@@ -307,6 +307,11 @@ cp zones.img v.img; truncate -s 700M v.img
 printf '%s\n' "room 300" "room 500" "raw 300" remount "write a 0 90000000 1 n" "size 500" "grown 500 no" commit "grown 500 no" "coded 300" "grown 500" \
 	"write b 0 190000000 2 n" commit remount "hash a" "hash b" "room 700" "coded 500" remount "size 700" "grown 700" remount "hash b" >ops
 zones; r=$code; mount -o loop v.img mnt; u=$(df -m --output=size mnt | tail -1); umount mnt; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && [ "$u" -gt 550 ] && ok "BitLocker, agrandir apres une coupure :$u Mio" || { ko "BitLocker, agrandir apres une coupure (code $r, $u Mio)"; grep -a "^T " win.log; head -5 repair; }
+# the copies of BitLocker are late: what it has encrypted is seen on the disk, and XFS keeps its end
+cp zones.img v.img; truncate -s 700M v.img
+{ echo "room 300"; for i in 1 2 3; do echo "write a$i 0 70000000 $i n"; done; printf '%s\n' commit "room 500" "size 500" "coded 300" "grown 500"; for i in 4 5 6 7; do echo "write a$i 0 60000000 $i n"; done
+	printf '%s\n' commit "lag 300" "room 700" "size 700" "grown 700 no" commit "lag 300" "grown 700" commit remount; for i in {1..7}; do echo "hash a$i"; done; } >ops
+zones; r=$code; xfs_repair -n v.img >repair 2>&1 && [ $r = 0 ] && ok "BitLocker, copies en retard" || { ko "BitLocker, copies en retard (code $r)"; grep -a "^T " win.log; head -5 repair; }
 # files and directories that stay open while the size changes, and while the volume is dismounted
 rm -f v.img; truncate -s 700M v.img; mkfs.xfs -q -d agcount=7 v.img
 printf '%s\n' "held 500" remount "held 320" remount "held 690" remount "held 310" commit "dropped 0" "held 600" "held 210" remount >ops
