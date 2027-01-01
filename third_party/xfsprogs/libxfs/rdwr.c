@@ -302,6 +302,7 @@ libxfs_initbuf_map(struct xfs_buf *bp, struct xfs_buftarg *btp,
  * belong to none: they are used again for other volumes.
  */
 void	*libxfs_owner;
+void	*(*libxfs_owner_of)(struct xfs_mount *mp);
 
 static struct xfs_buf *
 __libxfs_getbufr(int blen)
@@ -870,8 +871,8 @@ __write_buf(int fd, void *buf, int len, off64_t offset, int flags)
 	return 0;
 }
 
-int
-libxfs_bwrite(
+static int
+__libxfs_bwrite(
 	struct xfs_buf	*bp)
 {
 	int		fd = bp->b_target->bt_bdev_fd;
@@ -945,6 +946,24 @@ libxfs_bwrite(
 	if (libxfs_written_hook)
 		libxfs_written_hook(bp);
 	return bp->b_error;
+}
+
+/*
+ * The cache is the one of all volumes: an operation on one of them can write the buffers of
+ * another one. What is allocated for that belongs to the volume of the buffer.
+ */
+int
+libxfs_bwrite(
+	struct xfs_buf	*bp)
+{
+	void		*owner = libxfs_owner;
+	int		error;
+
+	if (libxfs_owner_of)
+		libxfs_owner = libxfs_owner_of(bp->b_mount);
+	error = __libxfs_bwrite(bp);
+	libxfs_owner = owner;
+	return error;
 }
 
 /*

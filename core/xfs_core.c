@@ -433,6 +433,13 @@ journal_of(
 	return mp ? &container_of(mp, struct xc_vol, mp)->journal : NULL;
 }
 
+static void *
+owner_of(
+	struct xfs_mount	*mp)
+{
+	return container_of(mp, struct xc_vol, mp);
+}
+
 /* See replay.h: finish the batch when it becomes large. */
 static int
 step(
@@ -535,6 +542,7 @@ try_mount(
 
 	*replayed = 0;
 	libxfs_owner = NULL;
+	libxfs_owner_of = owner_of;
 	fd = xc_disk_open(disk);
 	if (fd < 0)
 		return fd;

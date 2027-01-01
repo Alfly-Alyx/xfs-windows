@@ -189,6 +189,7 @@ extern void	libxfs_bcache_purge(void);
 extern void	libxfs_bcache_free(void);
 extern void	libxfs_bcache_drop(dev_t dev);
 extern void	*libxfs_owner;
+extern void	*(*libxfs_owner_of)(struct xfs_mount *mp);
 extern void	libxfs_bcache_flush(void);
 extern void	libxfs_bcache_forget(struct xfs_buftarg *btp, xfs_daddr_t bno,
 				     int64_t bblen, unsigned int step);
