@@ -52,6 +52,9 @@ The driver uses the XFS code of Linux 6.6 and xfsprogs 6.6.0. It does not use Wi
   files get the owner and the rights of their directory.
 - No extended attributes, named streams, compression, encryption or `fsutil hardlink list`.
 - `xfsdefrag` does not move files that share blocks (`cp --reflink`).
+- On a full volume, a write is refused at once. Only a program that maps a file in memory (some
+  databases) can't be told: if it writes into a hole of this file, or into blocks shared with
+  another file, Windows reports the lost write later. The other file is not changed.
 
 ## Installation
 

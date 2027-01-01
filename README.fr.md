@@ -58,6 +58,10 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
 - Pas d'attributs étendus, de flux nommés, de compression, de chiffrement ni de
   `fsutil hardlink list`.
 - `xfsdefrag` ne déplace pas les fichiers qui partagent des blocs (`cp --reflink`).
+- Sur un volume plein, une écriture est refusée tout de suite. Seul un programme qui projette un
+  fichier en mémoire (certaines bases de données) ne peut pas être prévenu : s'il écrit dans un
+  trou de ce fichier, ou dans des blocs partagés avec un autre fichier, Windows signale plus tard
+  l'écriture perdue. L'autre fichier n'est pas modifié.
 
 ## Installation
 
