@@ -12,6 +12,7 @@ apt-get update >/dev/null
 apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk parted qemu-system-x86 qemu-utils \
 	ntfs-3g xfsprogs socat imagemagick tesseract-ocr python3 cryptsetup-bin >/dev/null || exit 1
 [ -w /dev/kvm ] || { echo "pas de KVM"; exit 1; }
+grep -m1 'model name' /proc/cpuinfo	# some hangs of Windows only happen on some processors
 make -j"$(nproc)" TRACE=1 driver files >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
 cp -r "build/XFS for Windows" "$here"/guest/* "$W/t"; what=veille; [ -z "${COUPE:-}" ] || what=coupe; mv "$W/t/$what.ps1" "$W/t/go.ps1"
 
