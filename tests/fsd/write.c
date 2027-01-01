@@ -471,7 +471,8 @@ static NTSTATUS move_some(const char *path)
 	MOVE_FILE_DATA	m;
 	struct open	vol, o;
 	LONGLONG	vcn = 0, free = 0, best = 0, best_at = 0, i;
-	ULONG		n;
+	ULONGLONG	size;
+	ULONG		n, unit;
 	NTSTATUS	s = open_volume(&vol);
 
 	if (!NT_SUCCESS(s))
@@ -504,6 +505,14 @@ static NTSTATUS move_some(const char *path)
 		vcn = i ? a.p.Extents[i - 1].NextVcn.QuadPart : 0;
 		m.FileHandle = &o.file;
 		m.StartingVcn.QuadPart = vcn;
+		size = xfs_size(&vol, &unit) + (64ULL << 20);	/* more than the journal */
+		if ((ULONGLONG)map.b.BitmapSize.QuadPart * unit > size) {
+			/* the map shows what was added, but XFS does not have it yet */
+			m.StartingLcn.QuadPart = map.b.BitmapSize.QuadPart - 1;
+			m.ClusterCount = 1;
+			check(fsctl(&vol, FSCTL_MOVE_FILE, &m, sizeof(m), NULL) == STATUS_DISK_FULL, "place ajoutee, pas encore a XFS");
+			host_printf("# place ajoutee refusee\n");
+		}
 		m.StartingLcn.QuadPart = best_at;
 		m.ClusterCount = (ULONG)min(min(best, n), a.p.Extents[i].NextVcn.QuadPart - vcn);
 		s = fsctl(&vol, FSCTL_MOVE_FILE, &m, sizeof(m), NULL);

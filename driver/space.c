@@ -608,8 +608,12 @@ move_file(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_INVALID_PARAMETER;
 	if (in->StartingVcn.QuadPart < 0 || in->StartingLcn.QuadPart < 0 || !in->ClusterCount ||
 	    (ULONGLONG)in->StartingVcn.QuadPart > MAXLONGLONG / bs - in->ClusterCount ||
-	    (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.size / bs)
+	    (ULONGLONG)in->StartingLcn.QuadPart > MAXLONGLONG / bs - in->ClusterCount)
 		return STATUS_INVALID_PARAMETER;
+	/* get_bitmap() shows this room, but XFS waits for BitLocker; another error, and BitLocker asks again for ever */
+	if ((ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount > vcb->info.size / bs)
+		return (ULONGLONG)in->StartingLcn.QuadPart + in->ClusterCount <= vcb->grow_to / bs ?
+			STATUS_DISK_FULL : STATUS_INVALID_PARAMETER;
 	status = ObReferenceObjectByHandle(in->FileHandle, 0, *__imp_IoFileObjectType,
 					   irp->RequestorMode, (PVOID *)&file, NULL);
 	if (!NT_SUCCESS(status))
