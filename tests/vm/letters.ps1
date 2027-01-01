@@ -50,12 +50,30 @@ foreach ($style in 'MBR', 'GPT') {
   foreach ($type in 'Linux', 'Windows') {
     Title "$style, XFS, partition de type $type"; $name = "XFS$style$($type.Substring(0, 3))"; Make $name $style XFS $(if ($type -eq 'Linux') { $linux[$style] }); $xfs = @(Follow $name)
     for ($i = 0; $i -lt [Math]::Max($ntfs.Count, $xfs.Count); $i++) { $a, $b = "$($xfs[$i])" -split ' = '; Check "$style $type, $a" "$b" (("$($ntfs[$i])" -split ' = ')[1]) } } }
-# Windows Server 2025 did not always keep the letter given again to such a partition
-Title 'MBR, partition de type Linux : lettre remise, 15 fois'
-$name = 'XFSMBRLin'; $l = Attach $name; $lost = 0
-foreach ($i in 1..15) {
-  mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1
-  Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $k = Kept; $now = "$(Now $name) $(Seen $l) $(Test-Path "${l}:\garde")"; Detach $name; $after = Kept; $back = Attach $name
-  if ($back -ne $l) { $lost++; "  tour $i : $l, sans lettre <$none>, remise $now, garde <$k>, retire <$after>, revenu <$back> ; $wrong"; Add-PartitionAccessPath -InputObject (Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1) -AccessPath "${l}:\" -EA 0 } }
-Check 'lettre perdue' $lost 0; Detach $name
+# Windows Server 2025 did not always keep the letter given again to such a partition: who forgets it?
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Dos {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, uint l);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool DefineDosDeviceW(uint f, string n, string t);
+  public static string Target(string n) { var b = new StringBuilder(500); return QueryDosDeviceW(n, b, 500) == 0 ? "rien" : b.ToString(); }
+  public static bool Remove(string n) { return DefineDosDeviceW(2, n, null); } }
+'@
+function Part { Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1 }
+function Guid_ { (Part).AccessPaths | ? { $_ -like '\\?\*' } | select -First 1 }
+Title 'MBR, partition de type Linux : lettre remise de quatre facons'
+$name = 'XFSMBRLin'; $l = Attach $name; $lost = @{}
+foreach ($i in 0..15) { $how = ('cache ancien', 'cache relu', 'mountvol', 'diskpart')[$i % 4]
+  mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $wrong = ''; $p = Part; $paths = "$($p.AccessPaths)"
+  switch ($how) {
+    'cache ancien' { Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong }
+    'cache relu' { Update-HostStorageCache; Start-Sleep 1; $p = Part; $paths += " puis $($p.AccessPaths)"; Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong }
+    'mountvol' { Update-HostStorageCache; Start-Sleep 1; $g = Guid_; $wrong = "$(mountvol "${l}:" $g)" }
+    'diskpart' { "select disk $(Number $name)", 'select partition 1', "assign letter=$l" | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { $wrong = "$($o | select -Last 3)" } } }
+  Start-Sleep 1; $k = Kept; $now = "$(Now $name) $(Seen $l) $(Test-Path "${l}:\garde")"; $dos = [Dos]::Target("${l}:"); Detach $name; $left = [Dos]::Target("${l}:"); $back = Attach $name
+  "  tour $i, $how : sans lettre <$none> chemins <$paths>, remise $now, $dos, garde <$k>, retire $left, revenu <$back> ; $wrong"
+  if ($back -ne $l) { $lost[$how]++
+    if ([Dos]::Target("${l}:") -ne 'rien') { "    lien retire : $([Dos]::Remove("${l}:"))" }
+    Update-HostStorageCache; Start-Sleep 2; $g = Guid_; "    remise par mountvol, $g : $(mountvol "${l}:" $g) $(Seen $l)" } }
+foreach ($how in 'mountvol', 'diskpart', 'cache relu', 'cache ancien') { Check "lettre perdue, $how" ([int]$lost[$how]) 0 }; Detach $name
 ''; "echecs : $script:bad"; exit $script:bad
