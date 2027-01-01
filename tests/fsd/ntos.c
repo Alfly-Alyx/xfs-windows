@@ -212,7 +212,8 @@ BOOLEAN NTAPI my_IoIsOperationSynchronous(PIRP irp)
 VOID NTAPI my_KeEnterCriticalRegion(VOID) { critical++; }
 VOID NTAPI my_KeLeaveCriticalRegion(VOID) { critical--; }
 VOID NTAPI my_KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { (void)t; e->Header.SignalState = s; }
-LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; return 0; }
+static PRKEVENT	waited;			/* as in Windows: who waits goes on, even if the event is cleared at once */
+LONG NTAPI my_KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { (void)i; (void)w; e->Header.SignalState = 1; if (e == waited) waited = NULL; return 0; }
 VOID NTAPI my_KeClearEvent(PRKEVENT e) { e->Header.SignalState = 0; }
 NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {
@@ -220,9 +221,12 @@ NTSTATUS NTAPI my_KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE
 	if (t && host_thread_wait())
 		return STATUS_TIMEOUT;
 	/* the background task may be the one that will signal it */
-	for (int i = 0; i < 100 && !((PRKEVENT)o)->Header.SignalState && host_can_run(); i++)
+	if (((PRKEVENT)o)->Header.SignalState)
+		return 0;
+	waited = o;
+	for (int i = 0; i < 100 && waited && host_can_run(); i++)
 		run_background();
-	if (!((PRKEVENT)o)->Header.SignalState)
+	if (waited)
 		fatal("attente sans fin");
 	return 0;
 }
