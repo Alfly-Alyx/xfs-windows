@@ -1030,7 +1030,9 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	__try {
 		if (off.HighPart == -1 && off.LowPart == FILE_WRITE_TO_END_OF_FILE)
 			off = fcb->header.FileSize;
-		if (off.QuadPart < 0 || off.QuadPart > MAXLONGLONG - (1LL << 32) ||
+		if (vcb->closing)
+			status = STATUS_VOLUME_DISMOUNTED;
+		else if (off.QuadPart < 0 || off.QuadPart > MAXLONGLONG - (1LL << 32) ||
 		    (!cached && (off.QuadPart & (vcb->sector - 1))))
 			status = STATUS_INVALID_PARAMETER;
 		else if (!FsRtlCheckLockForWriteAccess(fcb->lock, irp))

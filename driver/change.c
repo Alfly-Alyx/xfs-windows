@@ -813,7 +813,9 @@ set_size(struct vcb *vcb, struct fcb *fcb, PFILE_OBJECT file, FILE_INFORMATION_C
 		return STATUS_INVALID_PARAMETER;
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 	__try {
-		if (class == FileAllocationInformation && size >= fcb->header.FileSize.QuadPart) {
+		if (vcb->closing) {
+			status = STATUS_VOLUME_DISMOUNTED;
+		} else if (class == FileAllocationInformation && size >= fcb->header.FileSize.QuadPart) {
 			/* nothing is reserved; refusing avoids a useless copy */
 			room = free_for_users(vcb) * vcb->info.block_size;
 			if ((ULONGLONG)(size - fcb->header.FileSize.QuadPart) > room)

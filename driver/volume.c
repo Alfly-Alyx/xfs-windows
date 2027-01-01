@@ -601,6 +601,11 @@ dismount(struct vcb *vcb)
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
+	/*
+	 * A write can have passed check_volume() already. Under fcb->resource, either it comes before
+	 * the flush of its file, or it is refused: it is never accepted, then lost.
+	 */
+	vcb->closing = TRUE;
 	/* the last moment when Windows can be told that something could not be written */
 	for (i = 0; i < 20 && flush_volume(vcb, FALSE) == STATUS_INSUFFICIENT_RESOURCES; i++)
 		KeDelayExecutionThread(KernelMode, FALSE, &pause);

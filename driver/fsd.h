@@ -158,6 +158,7 @@ struct vcb {				/* extension of the volume device */
 	KEVENT		trim_idle;		/* it is not */
 	BOOLEAN		dirty;			/* changes to be journaled */
 	BOOLEAN		waiting;		/* some file is */
+	BOOLEAN		closing;		/* see dismount() */
 	BOOLEAN		starved;		/* a write of the cache found no memory for 5 s */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
