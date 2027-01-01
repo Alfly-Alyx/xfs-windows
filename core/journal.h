@@ -85,6 +85,7 @@ bool journal_is_out(const struct journal *j, xfs_agnumber_t agno, xfs_agblock_t 
 		xfs_extlen_t len, bool trees);
 /* False: another system wrote the journal since our last record. */
 bool journal_ours(struct journal *j);
+void journal_remember_free(struct journal *j, uint64_t off, uint64_t len);
 /* Blocks of this group that xc_hold() keeps. */
 xfs_extlen_t journal_held(struct xfs_mount *mp, xfs_agnumber_t agno);
 

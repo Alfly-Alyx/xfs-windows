@@ -1358,8 +1358,11 @@ finish_closes(void)
 	struct ccb	*ccb;
 	struct vcb	*vcb;
 	BOOLEAN		last;
+	LARGE_INTEGER	begun, now;
 
-	while ((ccb = next_close())) {
+	KeQuerySystemTimePrecise(&begun);
+	now = begun;
+	while ((ULONGLONG)(now.QuadPart - begun.QuadPart) < 10000000 && (ccb = next_close())) {
 		vcb = ccb->fcb->vcb;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 		finish_close(ccb);
@@ -1367,7 +1370,11 @@ finish_closes(void)
 		ExReleaseResourceLite(&vcb->lock);
 		if (last)
 			try_delete_vcb(vcb, 0);
+		KeQuerySystemTimePrecise(&now);
 	}
+	/* programs can close without end: the rest right after the other tasks */
+	if (!IsListEmpty(&global.closes))
+		KeSetEvent(&global.wake, IO_NO_INCREMENT, FALSE);
 }
 
 /*

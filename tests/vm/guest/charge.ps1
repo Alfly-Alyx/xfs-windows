@@ -17,7 +17,7 @@ public class Load {
   // its own files: small and large, through the cache, without it, or mapped in memory; always read again
   void Files(int id) { var r = new Random(id); var dir = root + "\\d" + id; Directory.CreateDirectory(dir); var b = VirtualAlloc(IntPtr.Zero, (IntPtr)1048576, 0x3000, 4);
     for (int i = 0; !stop; i++) { var p = dir + "\\" + i % 12; int len = r.Next(4) == 0 ? r.Next(1, 1500000) : r.Next(1, 60000), seed = r.Next(256); var want = Content(seed, len); string what = "";
-      try { what = "ecriture"; switch (r.Next(3)) {
+      try { what = "ecriture"; if (File.Exists(p)) File.SetAttributes(p, FileAttributes.Normal); switch (r.Next(3)) {
           case 0: File.WriteAllBytes(p, want); break;
           case 1: using (var f = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) f.Write(want, 0, len); break;
           default: File.Delete(p); using (var m = MemoryMappedFile.CreateFromFile(p, FileMode.CreateNew, null, len)) using (var v = m.CreateViewAccessor()) v.WriteArray(0, want, 0, len); break; }

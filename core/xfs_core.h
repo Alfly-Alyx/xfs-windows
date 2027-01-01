@@ -266,6 +266,8 @@ struct xc_range {
  * and are only free on the disk after xc_commit().
  */
 unsigned int xc_freed(struct xc_vol *vol, struct xc_range *list);
+/* Parts that the disk was not told yet: given again by the next xc_freed(). */
+void xc_freed_later(struct xc_vol *vol, const struct xc_range *list, unsigned int nr);
 int xc_has_freed(const struct xc_vol *vol);
 
 /*

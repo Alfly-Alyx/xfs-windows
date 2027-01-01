@@ -221,8 +221,8 @@ cancel(
 }
 
 /* TRIM is only advice to the disk: beyond the planned room, forget it. */
-static void
-remember_free(
+void
+journal_remember_free(
 	struct journal		*j,
 	uint64_t		off,
 	uint64_t		len)
@@ -270,7 +270,7 @@ on_free(
 	}
 	libxfs_bcache_forget(mp->m_ddev_targp, bno, len,
 			     1U << mp->m_blkbb_log);
-	remember_free(j, BBTOB(bno), BBTOB(len));
+	journal_remember_free(j, BBTOB(bno), BBTOB(len));
 	first = (uint64_t)bno >> HASH_SHIFT;
 	last = (uint64_t)(bno + len - 1) >> HASH_SHIFT;
 	if (first)

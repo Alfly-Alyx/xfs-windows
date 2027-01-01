@@ -202,25 +202,52 @@ do_take_freed(void *arg)
 		job->nr = xc_freed(vcb->vol, job->list);
 }
 
-/* Tell the disk what was just freed and still is. Without locks; the caller keeps vcb. */
+static void
+do_trim_later(void *arg)
+{
+	struct trim_job	*job = arg;
+	struct vcb	*vcb = job->vcb;
+
+	if (job->i >= job->nr || !vcb->vol)
+		return;
+	job->list[job->i].off = job->off;
+	job->list[job->i].len = job->end - job->off;
+	xc_freed_later(vcb->vol, job->list + job->i, job->nr - job->i);
+	vcb->freed = TRUE;
+}
+
+/*
+ * Tell the disk what was just freed and still is. Without locks; the caller keeps vcb. Each request
+ * can wait for the programs: after a second the rest is for the next time, like flush_waiting().
+ */
 void
 trim_freed(struct vcb *vcb)
 {
 	struct trim_job	*job;
 	NTSTATUS	status = STATUS_SUCCESS;
+	LARGE_INTEGER	begun, now;
 
 	job = fsd_alloc(sizeof(*job));
 	if (!job)
 		return;
 	job->vcb = vcb;
 	core_run(do_take_freed, job);
+	KeQuerySystemTimePrecise(&begun);
+	now = begun;
 	/* on a damaged volume, a block in use can be listed as free */
 	for (; job->i < job->nr && NT_SUCCESS(status) && vcb->trim_on_delete && !vcb->damaged &&
 	       !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED)); job->i++) {
 		job->off = job->list[job->i].off;
 		job->end = job->off + job->list[job->i].len;
-		while (job->off < job->end && NT_SUCCESS(status))
+		while (job->off < job->end && NT_SUCCESS(status) &&
+		       (ULONGLONG)(now.QuadPart - begun.QuadPart) < 10000000) {
 			status = trim_step(job);
+			KeQuerySystemTimePrecise(&now);
+		}
+		if (NT_SUCCESS(status) && job->off < job->end) {
+			core_run(do_trim_later, job);
+			break;
+		}
 	}
 	/* a disk that refuses will always refuse */
 	if (!NT_SUCCESS(job->batch.status) && job->batch.status != STATUS_VERIFY_REQUIRED)

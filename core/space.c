@@ -210,6 +210,16 @@ xc_freed(
 	return nr;
 }
 
+void
+xc_freed_later(
+	struct xc_vol		*vol,
+	const struct xc_range	*list,
+	unsigned int		nr)
+{
+	for (; vol->journal.on && nr; nr--, list++)
+		journal_remember_free(&vol->journal, list->off, list->len);
+}
+
 int
 xc_same_journal(
 	struct xc_vol		*vol)
