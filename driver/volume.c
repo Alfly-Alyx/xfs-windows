@@ -630,11 +630,31 @@ purge(struct vcb *vcb)
 	}
 }
 
-/* No more access through this volume; what follows goes through a new mount. */
-void
-dismount(struct vcb *vcb)
+/* The next open of the disk mounts it again. */
+static void
+release_vpb(struct vcb *vcb)
 {
 	PDEVICE_OBJECT	real = vcb->vpb->RealDevice;
+	KIRQL		irql;
+
+	IoAcquireVpbSpinLock(&irql);
+	if (real->Vpb == vcb->vpb && vcb->spare_vpb) {
+		vcb->spare_vpb->Type = IO_TYPE_VPB;
+		vcb->spare_vpb->Size = sizeof(VPB);
+		vcb->spare_vpb->RealDevice = real;
+		vcb->spare_vpb->Flags = vcb->vpb->Flags & VPB_REMOVE_PENDING;
+		real->Vpb = vcb->spare_vpb;
+		vcb->spare_vpb = NULL;
+	}
+	vcb->vpb->Flags &= ~(VPB_MOUNTED | VPB_LOCKED | VPB_DIRECT_WRITES_ALLOWED);
+	vcb->vpb->Flags |= VPB_PERSISTENT;
+	IoReleaseVpbSpinLock(irql);
+}
+
+/* No more access through this volume. */
+static void
+end_mount(struct vcb *vcb)
+{
 	PLIST_ENTRY	e;
 	KIRQL		irql;
 	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
@@ -658,16 +678,7 @@ dismount(struct vcb *vcb)
 	vcb->unsaved = !NT_SUCCESS(status);
 	IoAcquireVpbSpinLock(&irql);
 	vcb->flags |= VCB_DISMOUNTED;
-	if (real->Vpb == vcb->vpb) {
-		vcb->spare_vpb->Type = IO_TYPE_VPB;
-		vcb->spare_vpb->Size = sizeof(VPB);
-		vcb->spare_vpb->RealDevice = real;
-		vcb->spare_vpb->Flags = vcb->vpb->Flags & VPB_REMOVE_PENDING;
-		real->Vpb = vcb->spare_vpb;
-		vcb->spare_vpb = NULL;
-	}
-	vcb->vpb->Flags &= ~(VPB_MOUNTED | VPB_LOCKED);
-	vcb->vpb->Flags |= VPB_PERSISTENT;
+	vcb->vpb->Flags |= VPB_DIRECT_WRITES_ALLOWED;
 	IoReleaseVpbSpinLock(irql);
 
 	for (e = vcb->fcbs.Flink; e != &vcb->fcbs; e = e->Flink)
@@ -677,6 +688,14 @@ dismount(struct vcb *vcb)
 	/* before a new mount reads the disk */
 	close_core(vcb);
 	luks_erase(vcb->crypt);
+}
+
+/* What follows goes through a new mount. */
+void
+dismount(struct vcb *vcb)
+{
+	end_mount(vcb);
+	release_vpb(vcb);
 }
 
 /* global.lock exclusive. */
@@ -879,7 +898,7 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	vcb->flags |= VCB_LOCKED;
 	vcb->locker = file;
 	IoAcquireVpbSpinLock(&irql);
-	vcb->vpb->Flags |= VPB_LOCKED;
+	vcb->vpb->Flags |= VPB_LOCKED | VPB_DIRECT_WRITES_ALLOWED;
 	IoReleaseVpbSpinLock(irql);
 	return STATUS_SUCCESS;
 }
@@ -893,9 +912,13 @@ unlock_volume(struct vcb *vcb)
 	vcb->flags &= ~VCB_LOCKED;
 	vcb->locker = NULL;
 	IoAcquireVpbSpinLock(&irql);
-	vcb->vpb->Flags &= ~VPB_LOCKED;
+	vcb->vpb->Flags &= ~(VPB_LOCKED | VPB_DIRECT_WRITES_ALLOWED);
 	IoReleaseVpbSpinLock(irql);
-	if ((vcb->flags & VCB_DISMOUNTED) || vcb->crypt)
+	if (vcb->flags & VCB_DISMOUNTED) {
+		release_vpb(vcb);
+		return;
+	}
+	if (vcb->crypt)
 		return;
 	/* another content, or files still held by the cache: start all over */
 	if ((vcb->flags & VCB_REWRITTEN) || !IsListEmpty(&vcb->fcbs)) {
@@ -1138,8 +1161,12 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		else if ((vcb->flags & VCB_LOCKED) && vcb->locker != file)
 			status = STATUS_ACCESS_DENIED;
 		else
-			dismount(vcb);
-		if (NT_SUCCESS(status) && !vcb->locker)
+			end_mount(vcb);
+		/*
+		 * As with the FAT of Windows, nobody mounts the disk again until this handle is closed or
+		 * gives the volume back: it can be writing a new content, or about to lock BitLocker.
+		 */
+		if (NT_SUCCESS(status))
 			vcb->locker = file;
 		break;
 	}
@@ -1164,6 +1191,7 @@ invalidate_volumes(PIRP irp, PIO_STACK_LOCATION sp)
 	PFILE_OBJECT	file;
 	PDEVICE_OBJECT	device;
 	struct vcb	*vcb;
+	PLIST_ENTRY	e;
 	NTSTATUS	status;
 	HANDLE		handle;
 
@@ -1186,6 +1214,14 @@ invalidate_volumes(PIRP irp, PIO_STACK_LOCATION sp)
 		ExReleaseResourceLite(&vcb->lock);
 		release_vcb(vcb);
 	}
+	/* and those that a program had dismounted, and still holds */
+	ExAcquireResourceSharedLite(&global.lock, TRUE);
+	for (e = global.vcbs.Flink; e != &global.vcbs; e = e->Flink) {
+		vcb = CONTAINING_RECORD(e, struct vcb, link);
+		if (vcb->vpb->RealDevice == device && (vcb->flags & VCB_DISMOUNTED))
+			release_vpb(vcb);
+	}
+	ExReleaseResourceLite(&global.lock);
 	return STATUS_SUCCESS;
 }
 

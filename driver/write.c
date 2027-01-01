@@ -1176,7 +1176,8 @@ mounted_again(struct vcb *vcb)
 	KIRQL	irql;
 
 	IoAcquireVpbSpinLock(&irql);
-	yes = (vcb->vpb->RealDevice->Vpb->Flags & VPB_MOUNTED) != 0;
+	yes = vcb->vpb->RealDevice->Vpb != vcb->vpb &&
+	      (vcb->vpb->RealDevice->Vpb->Flags & VPB_MOUNTED);
 	IoReleaseVpbSpinLock(irql);
 	return yes;
 }

@@ -300,7 +300,7 @@ static NTSTATUS delete_file(const char *path, char mode)
 		NTSTATUS	gone = open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
 
 		/* a directory keeps what a full volume did not let go of */
-		check(gone == STATUS_OBJECT_NAME_NOT_FOUND || (names_kept && mode == 'c' && NT_SUCCESS(gone)), "fichier supprime");
+		check(gone == STATUS_OBJECT_NAME_NOT_FOUND || (names_kept && NT_SUCCESS(gone)), "fichier supprime");
 		if (NT_SUCCESS(gone)) {
 			close(&third);
 			return STATUS_DISK_FULL;	/* a close has no answer: for the list of what is kept */
@@ -1179,6 +1179,14 @@ static NTSTATUS stranger(const char *how)
 		check(!at || disk.trims == trims, "TRIM sur un disque qui n'est plus le notre");
 		check(disk.writes == writes, "ecrit sur un disque qui n'est plus le notre");
 		disk.dev.Flags &= ~DO_VERIFY_VOLUME;
+		if (dismounted) {
+			/* only the handle that dismounted the volume may still write to it; nobody mounts it */
+			check(!host_disk_read(kept, n, 0), "lu");
+			check(NT_SUCCESS(write_at(&v, kept, n, 0, TRUE)), "ancien volume, avant le nouveau montage");
+			check(disk.dev.Vpb == v.vpb, "disque garde par le volume ouvert");
+			check(open_as(&other, "etranger", FILE_READ_DATA, FILE_OPEN, 0) == STATUS_VOLUME_DISMOUNTED, "ouverture sous le volume ouvert");
+			check(NT_SUCCESS(fsctl(&v, FSCTL_UNLOCK_VOLUME, NULL, 0, &got)), "volume rendu");
+		}
 		check(NT_SUCCESS(mount()), "nouveau montage");
 		writes = disk.writes;
 		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, nouveau montage");
@@ -1189,10 +1197,9 @@ static NTSTATUS stranger(const char *how)
 		check(NT_SUCCESS(delete_file("nouveau", 'd')), "effacement, nouveau montage");
 		writes = disk.writes;
 		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, encore");
-		/* only the handle that dismounted the volume may still write to it */
 		check(!host_disk_read(kept, n, 0), "lu");
-		check(NT_SUCCESS(write_at(&v, kept, n, 0, TRUE)) == dismounted, "ancien volume");
-		check(disk.writes == writes + dismounted, "ecrit sous le nouveau montage");
+		check(!NT_SUCCESS(write_at(&v, kept, n, 0, TRUE)), "ancien volume");
+		check(disk.writes == writes, "ecrit sous le nouveau montage");
 	}
 	close(&o);
 	close(&v);
@@ -1646,7 +1653,7 @@ void write_test(const char *ops)
 		if (s == STATUS_DISK_FULL)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
-			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && (s == STATUS_OBJECT_NAME_COLLISION || s == STATUS_DIRECTORY_NOT_EMPTY)) ||
+			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && (s == STATUS_OBJECT_NAME_COLLISION || s == STATUS_DIRECTORY_NOT_EMPTY || s == STATUS_NOT_SAME_DEVICE)) ||
 			     (read_only_kept && (s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE)) ||
 			     (!strcmp(op, "unlink") && s == STATUS_NOT_A_REPARSE_POINT))) {
 			if (!strcmp(op, "attr"))

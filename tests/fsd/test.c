@@ -23,6 +23,8 @@ NTSTATUS mount(void)
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
 	NTSTATUS		s;
 
+	if (disk.dev.Vpb->Flags & VPB_MOUNTED)
+		fatal("montage d'un disque deja monte");	/* Windows asks for none */
 	sp->Parameters.MountVolume.Vpb = disk.dev.Vpb;
 	sp->Parameters.MountVolume.DeviceObject = &disk.dev;
 	disk.refs++;			/* the I/O manager only takes it back after a failure */
@@ -749,11 +751,36 @@ static void rules(void)
 	expect(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage");
 	expect(write_volume(&v, 4096), STATUS_SUCCESS, "ecriture apres le demontage");
 	expect(fsctl(&v, FSCTL_IS_VOLUME_MOUNTED, NULL, 0, NULL), STATUS_VOLUME_DISMOUNTED, "FSCTL_IS_VOLUME_MOUNTED");
-	check(disk.dev.Vpb != v.vpb, "nouveau VPB apres le demontage");
+	/* nobody mounts the disk again under this program */
+	check(disk.dev.Vpb == v.vpb && (v.vpb->Flags & VPB_MOUNTED), "VPB garde apres le demontage");
+	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_VOLUME_DISMOUNTED, "ouverture pendant le formatage");
+	expect(try_open(L"", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_VOLUME_DISMOUNTED, "volume pendant le formatage");
+	expect(write_volume(&v, 4096), STATUS_SUCCESS, "ecriture encore permise");
+	expect(fsctl(&v, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "deverrouillage apres le demontage");
+	check(disk.dev.Vpb != v.vpb, "nouveau VPB apres le deverrouillage");
 	remount();
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_SUCCESS, "nouveau montage, ancienne poignee ouverte");
 	close(&v);
 	check(devices == 2, "ancien volume libere");
+
+	/* dismounted without a lock: until the handle is closed */
+	expect(open_path(&v, L"", FILE_READ_DATA | FILE_WRITE_DATA, 0), STATUS_SUCCESS, "volume");
+	expect(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage sans verrou");
+	check(disk.dev.Vpb == v.vpb, "VPB garde sans verrou");
+	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_VOLUME_DISMOUNTED, "ouverture avant la fermeture");
+	close(&v);
+	check_clean("demontage, puis fermeture");
+	remount();
+
+	/* unplugged meanwhile */
+	expect(open_path(&v, L"", FILE_READ_DATA | FILE_WRITE_DATA, 0), STATUS_SUCCESS, "volume");
+	expect(fsctl(&v, FSCTL_LOCK_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "verrou");
+	expect(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL), STATUS_SUCCESS, "demontage");
+	expect(pnp(IRP_MN_SURPRISE_REMOVAL), STATUS_SUCCESS, "arrachage pendant le formatage");
+	check(disk.dev.Vpb != v.vpb, "VPB rendu a l'arrachage");
+	close(&v);
+	check_clean("arrachage pendant le formatage");
+	remount();
 
 	/* write then close without dismounting: the content read is stale */
 	expect(open_path(&v, L"", FILE_READ_DATA | FILE_WRITE_DATA, 0), STATUS_SUCCESS, "volume");

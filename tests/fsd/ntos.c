@@ -24,7 +24,7 @@ void check(BOOLEAN ok, const char *what)
 	}
 }
 
-static void fatal(const char *what)
+void fatal(const char *what)
 {
 	host_printf("ERREUR GRAVE %s\n", what);
 	host_exit(3);

@@ -255,6 +255,9 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
 	} __except (filter(GetExceptionCode())) {
 		status = GetExceptionCode();
 		irp->IoStatus.Information = 0;
+		/* nothing here refuses to wait: this is how the cache of Windows can say it has no memory */
+		if (status == STATUS_CANT_WAIT)
+			status = STATUS_INSUFFICIENT_RESOURCES;
 	}
 	if (!sent) {
 		tell_windows(dev, irp);

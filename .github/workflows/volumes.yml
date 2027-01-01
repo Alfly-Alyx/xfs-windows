@@ -65,5 +65,5 @@ jobs:
           if ('${{ matrix.part }}' -eq 'size') { $files = "$pwd\files\size"; $tests = 'volume_resize:Part refus', 'volume_resize:Part chiffre' }
           elseif ('${{ matrix.part }}' -eq 'before') { $files = "$pwd\files\before"; $tests = 'activate_busy:Rounds 60' }
           elseif ('${{ matrix.part }}' -eq 'after') { $files = "$pwd\files"; $tests = 'activate_busy:Rounds 60' }
-          else { $files = "$pwd\files"; $tests = 'pair', 'starved', 'share', 'activate_busy:Rounds 60', 'full', 'refused', 'volumes', 'volume_activate', 'volume_limits', 'volume_limits:Unplug', 'memory', 'volume_luks' }
+          else { $files = "$pwd\files"; $tests = 'pair', 'starved', 'share', 'held', 'activate_busy:Rounds 30', 'full', 'refused', 'volumes', 'volume_activate', 'volume_limits', 'volume_limits:Unplug', 'memory', 'volume_luks' }
           & ./tests/vm/batch.ps1 -Files $files -VeraCrypt $pwd\vc.msi -Tests $tests

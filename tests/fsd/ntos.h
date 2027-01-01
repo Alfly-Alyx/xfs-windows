@@ -40,6 +40,7 @@ extern LONG		held;			/* resources not released */
 extern LONG		critical;		/* open critical regions */
 extern LONG		pools, pools_core;	/* live blocks */
 extern LONGLONG	pool_bytes;
+void fatal(const char *what);
 void show_pools(int n);
 LONG pools_beside_buffers(void);
 extern LONG		devices;		/* volumes created */

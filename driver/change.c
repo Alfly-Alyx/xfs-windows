@@ -273,9 +273,9 @@ delete_name(struct fcb *fcb, struct name *name, PFILE_OBJECT file)
 			break;
 		KeDelayExecutionThread(KernelMode, FALSE, &pause);
 	}
+	name->deleting = FALSE;		/* if it stays, it can be opened again */
 	if (!NT_SUCCESS(status))
 		return status;
-	name->deleting = FALSE;
 	RemoveEntryList(&name->link);		/* this name is free */
 	InitializeListHead(&name->link);
 	if (job.gone) {

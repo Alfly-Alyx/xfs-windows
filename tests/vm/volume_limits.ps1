@@ -198,6 +198,8 @@ $device = { "\Device\Harddisk$(Number PART)\Partition$((Get-Partition -DiskNumbe
 
 if (!$Unplug) {
 Title 'TRIM dans une partition VeraCrypt, option laissee desactivee'
+# an earlier test on this machine can have set it
+$key = 'HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt'; Set-ItemProperty $key VeraCryptConfig ([int](Get-ItemProperty $key).VeraCryptConfig -band -bnot 0x280) -Type DWord; [Raw]::Reread()
 $u = Unlock (& $device) V; Format-Xfs; Fill
 $z = [Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]; Check 'TRIM : option de VeraCrypt demandee' (Defrag V: /L) '4, *VeraCrypt*'; Check 'ce qui convient au disque' (Defrag V: /O) '0, *'; "  fsutil : $(fsutil behavior query disabledeletenotify)"
 "  morceaux de 64 Kio a zero sur le disque : $z avant, $([Raw]::Look("\\.\PhysicalDrive$disk", $part.Offset, $size - $size % 65536)[1]) apres"; $u = Lock V
