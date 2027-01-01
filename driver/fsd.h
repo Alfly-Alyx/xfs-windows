@@ -165,6 +165,7 @@ struct vcb {				/* extension of the volume device */
 	LONG		alerted;		/* alert.c, or already damaged at the mount */
 	LONG		told_lost;		/* and that the journal could not be written */
 	BOOLEAN		suspect;		/* see write_result() */
+	BOOLEAN		unsaved;		/* dismounted before everything was written */
 	LONG		announced;		/* Windows knows that it is mounted */
 	volatile LONG64	reserved;		/* blocks promised to the DELAYED parts, and held */
 	volatile LONG64	held;			/* blocks that a TRIM in progress keeps */
@@ -397,6 +398,8 @@ BOOLEAN	same_disk(struct vcb *vcb);		/* volume.c, in core_run */
 /* volume.c: in the first three, vcb->lock is exclusive */
 NTSTATUS init_fcb(struct fcb *fcb, struct vcb *vcb, enum fcb_kind kind);
 void uninit_fcb(struct fcb *fcb);
+void purge_file(struct fcb *fcb, ULONGLONG from, ULONGLONG size, LONGLONG until);
+LONGLONG soon(void);
 void	put_fcb(struct fcb *fcb);		/* gives back one fcb->opens */
 struct fcb *find_fcb(struct vcb *vcb, uint64_t ino);
 void	list_fcb(struct fcb *fcb);
@@ -482,6 +485,9 @@ handler_t fsd_create, fsd_cleanup, fsd_close, fsd_read, fsd_write, fsd_directory
 	fsd_query_info, fsd_set_info, fsd_query_volume, fsd_fsctl, fsd_lock, fsd_pnp,
 	fsd_set_volume, fsd_flush, fsd_shutdown;
 
+BOOLEAN NTAPI fast_prepare(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, ULONG key, PMDL *mdl,
+			   PIO_STATUS_BLOCK ios, PDEVICE_OBJECT dev);
+BOOLEAN NTAPI fast_written(PFILE_OBJECT file, PLARGE_INTEGER off, PMDL mdl, PDEVICE_OBJECT dev);
 BOOLEAN NTAPI fast_check(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, BOOLEAN wait,
 		ULONG key, BOOLEAN reading, PIO_STATUS_BLOCK ios, PDEVICE_OBJECT dev);
 BOOLEAN NTAPI fast_basic(PFILE_OBJECT file, BOOLEAN wait, PFILE_BASIC_INFORMATION buf,

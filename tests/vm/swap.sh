@@ -7,7 +7,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd); top=$here/../..; cd "$top" || exit 1
 rm -rf out; mkdir out; out=$PWD/out
-W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/t" "$W/mnt"; ROUNDS=${ROUNDS:-ininigigiminii}
+W=${W:-/mnt/w}; mkdir -p "$W/m" "$W/t" "$W/mnt"; ROUNDS=${ROUNDS:-gmgnigmgniigin}
 export DEBIAN_FRONTEND=noninteractive
 if [ -z "${DISKS_ONLY:-}" ]; then
 	apt-get update >/dev/null
@@ -43,15 +43,23 @@ for i in 1 2 3 4 5; do
 done
 F=$(qemu-img info "$VHD" | sed -n 's/^file format: //p'); [ "$F" = raw ] && F=vpc
 qemu-img create -q -f qcow2 -b "$VHD" -F "$F" "$W/win.qcow2" || exit 1
-touch "$W/win.raw"
-qemu-storage-daemon --blockdev driver=file,node-name=f,filename="$W/win.qcow2" --blockdev driver=qcow2,node-name=q,file=f \
-	--export type=fuse,id=e,node-name=q,mountpoint="$W/win.raw",writable=on --daemonize --pidfile "$W/qsd.pid" || exit 1
-L=$(losetup -fP --show "$W/win.raw"); partprobe "$L"; sleep 1
-P=$(lsblk -bnro NAME,SIZE "$L"p* | sort -k2 -n | tail -1 | cut -d' ' -f1)
-ntfs-3g -o remove_hiberfile "/dev/$P" "$W/m" || exit 1
+windows()	# mount (monter) or unmount (demonter) the Windows partition on $W/m, with FUSE and a loop
+{
+	if [ "$1" = monter ]; then
+		touch "$W/win.raw"
+		qemu-storage-daemon --blockdev driver=file,node-name=f,filename="$W/win.qcow2" --blockdev driver=qcow2,node-name=q,file=f \
+			--export type=fuse,id=e,node-name=q,mountpoint="$W/win.raw",writable=on --daemonize --pidfile "$W/qsd.pid" || return 1
+		L=$(losetup -fP --show "$W/win.raw"); partprobe "$L"; sleep 1
+		P=$(lsblk -bnro NAME,SIZE "$L"p* | sort -k2 -n | tail -1 | cut -d' ' -f1)
+		ntfs-3g -o remove_hiberfile "/dev/$P" "$W/m" || ntfs-3g -o ro "/dev/$P" "$W/m"
+	else
+		sync; umount "$W/m"; losetup -d "$L"; sleep 2; kill "$(cat "$W/qsd.pid")"
+		while [ -e "$W/qsd.pid" ] && kill -0 "$(cat "$W/qsd.pid")" 2>/dev/null; do sleep 1; done
+	fi
+}
+windows monter || exit 1
 cp -r "$W/t" "$W/m/t"; mkdir -p "$W/m/Windows/Panther"; cp "$here/guest/unattend.xml" "$W/m/Windows/Panther/unattend.xml"
-GPT=$(blkid -p -s PTTYPE -o value "$L")
-sync; umount "$W/m"; losetup -d "$L"; sleep 2; kill "$(cat "$W/qsd.pid")"; while [ -e "$W/qsd.pid" ] && kill -0 "$(cat "$W/qsd.pid")" 2>/dev/null; do sleep 1; done
+GPT=$(blkid -p -s PTTYPE -o value "$L"); windows demonter
 fw=()
 if [ "$GPT" = gpt ]; then
 	apt-get install -y ovmf >/dev/null; cp /usr/share/OVMF/OVMF_VARS_4M.fd "$W/v.fd"
@@ -83,6 +91,8 @@ if kill -0 $Q 2>/dev/null; then
 	mon "screendump $W/s.ppm"; sleep 1; convert "$W/s.ppm" -resize 300% "$W/s.png"; echo "==== ecran :"; tesseract "$W/s.png" - 2>/dev/null | grep .; mon quit; sleep 3; kill -9 $Q 2>/dev/null
 fi
 echo "==== fin de Windows, $((SECONDS - begin)) s"
+windows monter && { cp "$W"/m/Windows/Minidump/*.dmp "$out/" 2>/dev/null; windows demonter; }
+for f in "$out"/*.dmp; do [ -f "$f" ] && { echo "ecran bleu : $f"; python3 "$here/dump.py" "$f" build/xfsfsd-debug.sys; }; done
 fi
 
 # --- what Linux finds

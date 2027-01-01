@@ -71,6 +71,7 @@ extern WCHAR		last_report[600];
 void	lazy_writer(ULONG n);
 ULONG	dirty_pages(void);
 extern BOOLEAN	mapping;		/* Windows is creating the section of a file */
+extern LONG	stuck;			/* a page is held: so many purges fail */
 extern BOOLEAN	cache_forgets;		/* a page that can't be written is not tried again */
 void	run_background(void);		/* until it sleeps, or a TRIM lasts */
 extern BOOLEAN	trim_lasts;

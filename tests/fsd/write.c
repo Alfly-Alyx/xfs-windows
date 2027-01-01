@@ -67,6 +67,8 @@ static NTSTATUS write_end(struct open *o, ULONG len, LONGLONG off, PMDL mdl)
 	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
 	NTSTATUS		s;
 
+	check(!fsd->FastIoDispatch->MdlWriteComplete(&o->file, &sp->Parameters.Write.ByteOffset, mdl, o->vpb->DeviceObject),
+	      "fin d'une ecriture en deux temps, sans controle");
 	irp->MdlAddress = mdl;
 	sp->Parameters.Write.Length = len;
 	sp->Parameters.Write.ByteOffset.QuadPart = off;
@@ -1039,6 +1041,7 @@ static NTSTATUS stranger(const char *how)
 	check(NT_SUCCESS(write_at(&o, data, 900000, 4096, FALSE)), "ecriture gardee en memoire");
 	check(NT_SUCCESS(write_begin(&o, data, 70000, 8192, &mdl)), "ecriture en deux temps, debut");
 
+	stuck = rnd(2) ? rnd(300) : 0;
 	if (dismounted) {
 		check(NT_SUCCESS(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got)), "demontage force");
 	} else if (!strcmp(how, "invalidate")) {
@@ -1092,6 +1095,7 @@ static NTSTATUS stranger(const char *how)
 			check(!host_disk_write(kept, n, at), "remis");
 	}
 
+	stuck = 0;
 	writes = disk.writes;
 	fill(0, 65536, 3);
 	check(NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)) == same, "ecriture directe");
@@ -1099,6 +1103,7 @@ static NTSTATUS stranger(const char *how)
 	check(NT_SUCCESS(write_end(&o, 70000, 8192, mdl)) == same, "ecriture en deux temps, fin");
 	check(NT_SUCCESS(set_size(&o, 5000000)) == same, "taille");
 	check(NT_SUCCESS(flush(&o)) == same, "vidage du fichier");
+	check(NT_SUCCESS(flush(&v)) == (same || dismounted), "vidage du volume");
 	lazy_writer(1);
 	run_background();
 	if (!same) {

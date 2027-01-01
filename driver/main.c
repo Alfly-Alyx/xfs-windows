@@ -384,6 +384,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	global.fast_io.FastIoQueryNetworkOpenInfo = fast_network;
 	global.fast_io.MdlRead = FsRtlMdlReadDev;
 	global.fast_io.MdlReadComplete = FsRtlMdlReadCompleteDev;
+	global.fast_io.PrepareMdlWrite = fast_prepare;
+	global.fast_io.MdlWriteComplete = fast_written;
 	driver->FastIoDispatch = &global.fast_io;
 
 	/* No DriverUnload: a filesystem stays loaded. */

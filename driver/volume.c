@@ -573,9 +573,49 @@ mount_volume(PIO_STACK_LOCATION sp)
 
 /* --- Dismount --- */
 
+/*
+ * Take the pages of a file, from `from` to its end, away from the cache, as many as possible. Never the whole file in one
+ * call: with no offset, Windows waits without end for a page that somebody still holds, and a
+ * program that reads while the disk is unplugged can hold one (found by the AppleFS driver).
+ * until: when to stop insisting.
+ */
+void
+purge_file(struct fcb *fcb, ULONGLONG from, ULONGLONG size, LONGLONG until)
+{
+	LARGE_INTEGER	off = { .QuadPart = ROUND_UP(from, PAGE_SIZE) }, now, pause = { .QuadPart = -100000 };	/* 10 ms */
+	ULONG		len;
+
+	size = ROUND_UP(size, PAGE_SIZE) + PAGE_SIZE;
+	while (fcb->section.DataSectionObject && (ULONGLONG)off.QuadPart < size) {
+		len = (ULONG)min(size - off.QuadPart, 1UL << 30);
+		KeQuerySystemTimePrecise(&now);
+		if (CcPurgeCacheSection(&fcb->section, &off, len, FALSE)) {
+			off.QuadPart += len;
+			/* a file with a size of some exabytes: what is left does not matter */
+			if (now.QuadPart > until + 20000000)
+				break;
+		} else if (now.QuadPart < until) {
+			KeDelayExecutionThread(KernelMode, FALSE, &pause);
+		} else {
+			off.QuadPart += len;
+		}
+	}
+}
+
+/* One second from now, for purge_file() */
+LONGLONG
+soon(void)
+{
+	LARGE_INTEGER	now;
+
+	KeQuerySystemTimePrecise(&now);
+	return now.QuadPart + 10000000;
+}
+
 static void
 purge(struct vcb *vcb)
 {
+	LONGLONG	until = soon();
 	PLIST_ENTRY	e, next;
 	struct fcb	*fcb;
 
@@ -584,8 +624,7 @@ purge(struct vcb *vcb)
 		fcb->opens++;		/* the purge can close files */
 		if (fcb->section.ImageSectionObject)
 			MmFlushImageSection(&fcb->section, MmFlushForWrite);
-		if (fcb->section.DataSectionObject)
-			CcPurgeCacheSection(&fcb->section, NULL, 0, FALSE);
+		purge_file(fcb, 0, fcb->header.FileSize.QuadPart, until);
 		next = e->Flink;
 		put_fcb(fcb);
 	}
@@ -600,6 +639,7 @@ dismount(struct vcb *vcb)
 	KIRQL		irql;
 	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
 	ULONG		i;
+	NTSTATUS	status = STATUS_SUCCESS;
 
 	if (vcb->flags & VCB_DISMOUNTED)
 		return;
@@ -609,12 +649,13 @@ dismount(struct vcb *vcb)
 	 */
 	vcb->closing = TRUE;
 	/* the last moment when Windows can be told that something could not be written */
-	for (i = 0; i < 20 && flush_volume(vcb, FALSE) == STATUS_INSUFFICIENT_RESOURCES; i++)
+	for (i = 0; i < 20 && (status = flush_volume(vcb, FALSE)) == STATUS_INSUFFICIENT_RESOURCES; i++)
 		KeDelayExecutionThread(KernelMode, FALSE, &pause);
 	if (i == 20)
-		flush_volume(vcb, TRUE);
-	if (vcb->dirty)
-		commit(vcb, FALSE);
+		status = flush_volume(vcb, TRUE);
+	if (vcb->dirty && !NT_SUCCESS(commit(vcb, FALSE)))
+		status = STATUS_UNEXPECTED_IO_ERROR;
+	vcb->unsaved = !NT_SUCCESS(status);
 	IoAcquireVpbSpinLock(&irql);
 	vcb->flags |= VCB_DISMOUNTED;
 	if (real->Vpb == vcb->vpb) {

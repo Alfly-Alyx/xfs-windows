@@ -226,6 +226,34 @@ fsd_lock(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 
 /* --- FastIo and cache manager --- */
 
+/*
+ * A write in two steps: FALSE sends Windows to write_file(), which knows whether the volume is still
+ * there and whether the disk must have the data at once. Without these, Windows could call its own.
+ */
+BOOLEAN NTAPI
+fast_prepare(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, ULONG key, PMDL *mdl,
+	     PIO_STATUS_BLOCK ios, PDEVICE_OBJECT dev)
+{
+	UNREFERENCED_PARAMETER(file);
+	UNREFERENCED_PARAMETER(off);
+	UNREFERENCED_PARAMETER(len);
+	UNREFERENCED_PARAMETER(key);
+	UNREFERENCED_PARAMETER(mdl);
+	UNREFERENCED_PARAMETER(ios);
+	UNREFERENCED_PARAMETER(dev);
+	return FALSE;
+}
+
+BOOLEAN NTAPI
+fast_written(PFILE_OBJECT file, PLARGE_INTEGER off, PMDL mdl, PDEVICE_OBJECT dev)
+{
+	UNREFERENCED_PARAMETER(file);
+	UNREFERENCED_PARAMETER(off);
+	UNREFERENCED_PARAMETER(mdl);
+	UNREFERENCED_PARAMETER(dev);
+	return FALSE;
+}
+
 BOOLEAN NTAPI
 fast_check(PFILE_OBJECT file, PLARGE_INTEGER off, ULONG len, BOOLEAN wait, ULONG key,
 	   BOOLEAN reading, PIO_STATUS_BLOCK ios, PDEVICE_OBJECT dev)
