@@ -1360,6 +1360,7 @@ VOID NTAPI my_CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL 
 	i->Status = STATUS_SUCCESS;
 	i->Information = l;
 }
+VOID NTAPI my_CcMdlWriteAbort(PFILE_OBJECT f, PMDL m) { (void)f; host_free(mdl_va(m)); my_IoFreeMdl(m); }
 VOID NTAPI my_CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m)
 {
 	struct cache	*c = cache_of(f->SectionObjectPointer);
@@ -1369,10 +1370,12 @@ VOID NTAPI my_CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m)
 	/* once the volume is dismounted, these pages belong to no file any more */
 	if (f->PrivateCacheMap && c && o->QuadPart + m->ByteCount <= c->size && (f->Vpb->Flags & VPB_MOUNTED))
 		change(f, o->QuadPart, m->ByteCount, mdl_va(m));
-	if (f->Flags & FO_WRITE_THROUGH)
+	if (f->Flags & FO_WRITE_THROUGH) {
 		my_CcFlushCache(f->SectionObjectPointer, o, m->ByteCount, &ios);
-	host_free(mdl_va(m));
-	my_IoFreeMdl(m);
+		if (!NT_SUCCESS(ios.Status))
+			RtlRaiseStatus(ios.Status);	/* the MDL is not freed */
+	}
+	my_CcMdlWriteAbort(f, m);
 }
 VOID NTAPI my_CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG l, PMDL *m, PIO_STATUS_BLOCK i) { (void)f; (void)o; (void)l; (void)m; (void)i; fatal("CcMdlRead non simule"); }
 VOID NTAPI my_CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { (void)f; (void)m; fatal("CcMdlReadComplete non simule"); }
@@ -1638,7 +1641,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
 	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName),
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
-	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(MmCanFileBeTruncated),
+	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(CcMdlWriteAbort), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
 	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),
 	S(ExSetResourceOwnerPointer), S(ExReleaseResourceForThreadLite), S(ExConvertExclusiveToSharedLite), S(IoIsOperationSynchronous), S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
