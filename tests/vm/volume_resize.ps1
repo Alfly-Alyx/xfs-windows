@@ -1,6 +1,6 @@
 # The size of an XFS volume changed by the tools of Windows, by VeraCrypt, and under BitLocker, on a
 # disposable machine in test mode, with the driver of tests/vm/probe.patch.
-#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt -VeraCrypt msi
+#   volume_resize.ps1 -Files directory -Part outils|chiffre|veracrypt|suite -VeraCrypt msi
 param($Files, $Part, $VeraCrypt)
 $source = Get-Content -Raw $PSScriptRoot\volume_tools.ps1
 . ([scriptblock]::Create($source.Substring(0, $source.IndexOf('$p = Start-Process msiexec'))))
@@ -268,6 +268,17 @@ if ($Part -eq 'veracrypt') {
   [Probe]::Log() | Out-Null; $e = Start-Process "$vc\VeraCryptExpander.exe" -PassThru; $r = [Expander]::Run($e.Id, "$Files\coffre.hc", $pass, '600'); Check 'VeraCryptExpander' $r '*fin :*'; if (!$e.HasExited) { Picture expander; $e.Kill() }; Trace $true; "  fichier : $((Get-Item $Files\coffre.hc).Length / 1MB) Mio"
   Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Start-Sleep 1; "  volume $([Probe]::Length($v)), $(Total V)"; Check 'XFS agrandi par VeraCrypt' ((New-Object IO.DriveInfo V).TotalSize -gt 500MB) True; Check 'fichiers abimes' (Wrong-V) 0
   Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0; Check 'deverrouille' (Vc "$vc\VeraCrypt.exe" $open) 0; Start-Sleep 1; Check 'fichiers abimes' (Wrong-V) 0; Check 'verification' (Check-Volume V) $sound; Check 'verrouille' (Vc "$vc\VeraCrypt.exe" $close) 0
+}
+# two volumes made smaller one right after the other, XFS then NTFS: does Windows itself refuse the second one?
+if ($Part -eq 'suite') {
+  Install; $a = New-Copy SA; $c = New-Copy SB; New-Ntfs SC V; New-Ntfs SD W; $tally = @{}
+  foreach ($pair in @("$a", "$c", 'XFS'), @('V', 'W', 'NTFS'), @("$a", 'V', 'XFS puis NTFS'), @('V', "$a", 'NTFS puis XFS')) { foreach ($wait in 0, 2, 10, 60) { foreach ($i in 1..3) {
+    if ($wait -eq 60 -and $i -gt 1) { continue }
+    Title "$($pair[2]), $wait s entre les deux, tour $i"; [Probe]::Log() | Out-Null
+    foreach ($j in 0, 1) { if ($j) { Start-Sleep $wait }; $t = Get-Date; $r = Ask-Diskpart $pair[$j] 'shrink desired=60'; "  $($pair[$j]) : $r ; $([Math]::Round(((Get-Date) - $t).TotalSeconds, 1)) s ; defragsvc $((Get-Service defragsvc).Status), vds $((Get-Service vds).Status)"
+      $tally["$($pair[2]), $wait s, volume $($j + 1), code $(($r -split ' ')[0])"]++; if ($r -notlike '0 :*') { Trace $true; Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $t } -EA 0 | select -First 6 | % { "    journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" } } }
+    Start-Sleep 15; foreach ($l in $pair[0], $pair[1]) { "  extend $l : $(Ask-Diskpart $l 'extend')"; Start-Sleep 5 } } } }
+  Title 'bilan'; $tally.Keys | sort | % { "  $($tally[$_]) x $_" }; foreach ($l in $a, $c) { Check 'fichiers' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound }
 }
 Title 'fin'
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"; "echecs : $script:bad"; exit $script:bad

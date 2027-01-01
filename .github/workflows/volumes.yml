@@ -23,7 +23,7 @@ jobs:
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
-    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ outils, chiffre, veracrypt ] } }
+    strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ outils, chiffre, veracrypt, suite ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
