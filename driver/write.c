@@ -929,7 +929,8 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 	if (failed) {
 		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
 		fcb->lost_to = fcb->lost ? max(fcb->lost_to, end) : end;
-		fcb->lost = status;
+		/* told like any other error: trying again would find nothing left to write */
+		fcb->lost = status == STATUS_INSUFFICIENT_RESOURCES ? STATUS_IO_DEVICE_ERROR : status;
 	} else if (fcb->lost) {
 		if (off <= fcb->lost_from && end > fcb->lost_from)
 			fcb->lost_from = end;
@@ -1159,7 +1160,7 @@ flush_file(struct fcb *fcb)
 		CcFlushCache(&fcb->section, NULL, 0, &ios);
 	if (!save_times(fcb) && NT_SUCCESS(ios.Status))
 		ios.Status = STATUS_INSUFFICIENT_RESOURCES;
-	if (fcb->lost) {
+	if (fcb->lost && ios.Status != STATUS_INSUFFICIENT_RESOURCES) {
 		ExAcquireFastMutex(&fcb->lost_lock);
 		if (NT_SUCCESS(ios.Status) &&
 		    fcb->lost_from < (ULONGLONG)fcb->header.FileSize.QuadPart)

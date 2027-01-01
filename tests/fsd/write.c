@@ -1218,6 +1218,7 @@ void write_test(const char *ops)
 			continue;
 		}
 		busy_close = !rnd(5);
+		cache_forgets = hungry;		/* as Windows does, for lack of memory too */
 		if (hungry && rnd(3))
 			starve = rnd(2) ? rnd(8) : rnd(200);
 		s = one(op, a, b, text);
