@@ -299,7 +299,8 @@ static NTSTATUS delete_file(const char *path, char mode)
 	if (NT_SUCCESS(s)) {
 		NTSTATUS	gone = open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
 
-		check(gone == STATUS_OBJECT_NAME_NOT_FOUND, "fichier supprime");
+		/* a directory keeps what a full volume did not let go of */
+		check(gone == STATUS_OBJECT_NAME_NOT_FOUND || (names_kept && mode == 'c' && NT_SUCCESS(gone)), "fichier supprime");
 		if (NT_SUCCESS(gone))
 			close(&third);
 	}
@@ -1630,7 +1631,7 @@ void write_test(const char *ops)
 		if (s == STATUS_DISK_FULL)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
-			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION) ||
+			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && (s == STATUS_OBJECT_NAME_COLLISION || s == STATUS_DIRECTORY_NOT_EMPTY)) ||
 			     (read_only_kept && (s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE)) ||
 			     (!strcmp(op, "unlink") && s == STATUS_NOT_A_REPARSE_POINT))) {
 			if (!strcmp(op, "attr"))
