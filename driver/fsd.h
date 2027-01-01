@@ -186,6 +186,8 @@ struct global {
 	ERESOURCE	core;
 	ERESOURCE	letters;	/* automount.c; taken alone */
 	LIST_ENTRY	hidden;
+	FAST_MUTEX	arrivals_lock;
+	LIST_ENTRY	arrivals;	/* what automount.c has not looked at yet, in order */
 	CACHE_MANAGER_CALLBACKS cache;
 	FAST_IO_DISPATCH fast_io;
 	LIST_ENTRY	vcbs;			/* under global.lock */

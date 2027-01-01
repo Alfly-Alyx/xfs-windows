@@ -27,7 +27,7 @@ static const GUID volume_removal = { 0xcb3a4005, 0x46f0, 0x11d0,
 #define MOUNTED_DEVICES	L"\\Registry\\Machine\\System\\MountedDevices"
 
 struct arrival {
-	PIO_WORKITEM	item;
+	LIST_ENTRY	link;		/* global.arrivals, under global.arrivals_lock */
 	UNICODE_STRING	name;
 	BOOLEAN		hidden, removed;
 };
@@ -303,18 +303,25 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 	fsd_free(name);
 }
 
+/*
+ * Takes the oldest event, not the one that queued it: Windows runs several work items at once, and
+ * the departure of a disk handled after its return would take its letter away for good.
+ */
 static VOID NTAPI
-look_at_volume(PDEVICE_OBJECT unused, PVOID context)
+look_at_volume(PDEVICE_OBJECT unused, PVOID item)
 {
-	struct arrival	*a = context;
+	struct arrival	*a;
 	PFILE_OBJECT	file;
 	PDEVICE_OBJECT	dev;
 
 	UNREFERENCED_PARAMETER(unused);
-	/* access to the attributes only: causes no mount */
-	trace(a->removed ? "volume left" : "volume arrived", 0);
 	KeEnterCriticalRegion();
 	ExAcquireResourceExclusiveLite(&global.letters, TRUE);
+	ExAcquireFastMutex(&global.arrivals_lock);
+	a = CONTAINING_RECORD(RemoveHeadList(&global.arrivals), struct arrival, link);
+	ExReleaseFastMutex(&global.arrivals_lock);
+	/* access to the attributes only: causes no mount */
+	trace(a->removed ? "volume left" : "volume arrived", 0);
 	if (a->removed) {
 		volume_left(&a->name);
 	} else if (NT_SUCCESS(IoGetDeviceObjectPointer(&a->name, FILE_READ_ATTRIBUTES,
@@ -325,7 +332,7 @@ look_at_volume(PDEVICE_OBJECT unused, PVOID context)
 	}
 	ExReleaseResourceLite(&global.letters);
 	KeLeaveCriticalRegion();
-	IoFreeWorkItem(a->item);
+	IoFreeWorkItem(item);
 	fsd_free(a);
 }
 
@@ -334,6 +341,7 @@ on_interface(PVOID notification, PVOID context)
 {
 	PDEVICE_INTERFACE_CHANGE_NOTIFICATION	n = notification;
 	struct arrival				*a;
+	PIO_WORKITEM				item;
 	BOOLEAN					removed;
 
 	removed = context && RtlCompareMemory(&n->Event, &volume_removal, sizeof(GUID)) == sizeof(GUID);
@@ -348,11 +356,15 @@ on_interface(PVOID notification, PVOID context)
 	a->name.Buffer = (PWCH)(a + 1);
 	a->name.Length = a->name.MaximumLength = n->SymbolicLinkName->Length;
 	RtlCopyMemory(a->name.Buffer, n->SymbolicLinkName->Buffer, a->name.Length);
-	a->item = IoAllocateWorkItem(global.device);
-	if (a->item)
-		IoQueueWorkItem(a->item, look_at_volume, DelayedWorkQueue, a);
-	else
+	item = IoAllocateWorkItem(global.device);
+	if (!item) {
 		fsd_free(a);
+		return STATUS_SUCCESS;
+	}
+	ExAcquireFastMutex(&global.arrivals_lock);
+	InsertTailList(&global.arrivals, &a->link);
+	ExReleaseFastMutex(&global.arrivals_lock);
+	IoQueueWorkItem(item, look_at_volume, DelayedWorkQueue, item);		/* one for each event */
 	return STATUS_SUCCESS;
 }
 

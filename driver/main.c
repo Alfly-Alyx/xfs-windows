@@ -339,6 +339,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 	ExInitializeResourceLite(&global.core);
 	ExInitializeResourceLite(&global.letters);
 	InitializeListHead(&global.hidden);
+	ExInitializeFastMutex(&global.arrivals_lock);
+	InitializeListHead(&global.arrivals);
 	status = IoCreateDevice(driver, 0, &name, FILE_DEVICE_DISK_FILE_SYSTEM, 0,
 				FALSE, &global.device);
 	if (NT_SUCCESS(status)) {
