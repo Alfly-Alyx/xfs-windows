@@ -50,4 +50,12 @@ foreach ($style in 'MBR', 'GPT') {
   foreach ($type in 'Linux', 'Windows') {
     Title "$style, XFS, partition de type $type"; $name = "XFS$style$($type.Substring(0, 3))"; Make $name $style XFS $(if ($type -eq 'Linux') { $linux[$style] }); $xfs = @(Follow $name)
     for ($i = 0; $i -lt [Math]::Max($ntfs.Count, $xfs.Count); $i++) { $a, $b = "$($xfs[$i])" -split ' = '; Check "$style $type, $a" "$b" (("$($ntfs[$i])" -split ' = ')[1]) } } }
+# Windows Server 2025 did not always keep the letter given again to such a partition
+Title 'MBR, partition de type Linux : lettre remise, 15 fois'
+$name = 'XFSMBRLin'; $l = Attach $name; $lost = 0
+foreach ($i in 1..15) {
+  mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $p = Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1
+  Add-PartitionAccessPath -InputObject $p -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $k = Kept; $now = "$(Now $name) $(Seen $l) $(Test-Path "${l}:\garde")"; Detach $name; $after = Kept; $back = Attach $name
+  if ($back -ne $l) { $lost++; "  tour $i : $l, sans lettre <$none>, remise $now, garde <$k>, retire <$after>, revenu <$back> ; $wrong"; Add-PartitionAccessPath -InputObject (Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1) -AccessPath "${l}:\" -EA 0 } }
+Check 'lettre perdue' $lost 0; Detach $name
 ''; "echecs : $script:bad"; exit $script:bad
