@@ -670,20 +670,58 @@ shrink_back(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 }
 
 /*
- * Grow, in the cache only. What lies between the old end and `start`, where new data begins, must
- * read as zeros: only the end of the last block or page can contain something else.
+ * Zeros in the cache, from the end of the content to the end of its block and of its page: nothing
+ * else can contain something. Also on the disk, if there is something there.
+ * Not CcZeroData(): it is made for what was never written, and Windows Server 2022 and 2025 sometimes
+ * leave the old content in the page.
  */
 static NTSTATUS
-extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size)
+clean_end(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG from, ULONGLONG end, BOOLEAN on_disk)
 {
 	static const UCHAR	zeros[PAGE_SIZE];
-	ULONGLONG	old = fcb->header.FileSize.QuadPart;
-	ULONGLONG	end = min(start, ROUND_UP(old, max(fcb->vcb->info.block_size, PAGE_SIZE)));
-	LARGE_INTEGER	at = { .QuadPart = old };
-	struct extent	*e;
-	IO_STATUS_BLOCK	ios = { 0 };
-	BOOLEAN		clean = FALSE, on_disk = FALSE;
+	LARGE_INTEGER	at = { .QuadPart = from };
+	IO_STATUS_BLOCK	ios;
 	ULONG		run;
+
+	for (; at.QuadPart < (LONGLONG)end; at.QuadPart += run) {
+		run = (ULONG)min(end - at.QuadPart, PAGE_SIZE - (at.QuadPart & (PAGE_SIZE - 1)));
+		CcCopyWrite(file, &at, run, TRUE, (PVOID)zeros);
+	}
+	if (!on_disk)
+		return STATUS_SUCCESS;
+	at.QuadPart = from;
+	CcFlushCache(&fcb->section, &at, (ULONG)(end - from), &ios);
+	return ios.Status;
+}
+
+/* Can something else than zeros follow byte `at`, up to the end of its page? */
+static BOOLEAN
+may_follow(struct fcb *fcb, ULONGLONG at, BOOLEAN *on_disk)
+{
+	struct extent	*e;
+	BOOLEAN		some;
+
+	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
+	e = find_extent(fcb, at);
+	*on_disk = e && e->disk >= 0;
+	some = (e && e->disk != XC_HOLE) || fcb->section.DataSectionObject;
+	ExReleaseResourceLite(&fcb->map_lock);
+	return some;
+}
+
+#define END_OF_PAGE(fcb, at)	ROUND_UP(at, max((fcb)->vcb->info.block_size, PAGE_SIZE))
+
+/*
+ * Grow, in the cache only. What lies between the old end and `start`, where new data begins, must
+ * read as zeros.
+ * mapping: Windows is creating the section of the file (CreateFileMapping). To open the cache would
+ * wait for that same section, for ever: only tell the new size. cut_end() has already cleaned the file.
+ */
+static NTSTATUS
+extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size, BOOLEAN mapping)
+{
+	ULONGLONG	old = fcb->header.FileSize.QuadPart, end = min(start, END_OF_PAGE(fcb, old));
+	BOOLEAN		clean = FALSE, on_disk = FALSE;
 	NTSTATUS	status;
 
 	if (!fcb->trimmed) {
@@ -692,13 +730,8 @@ extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size)
 			return status;
 		fcb->trimmed = TRUE;
 	}
-	if (old < end) {
-		ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
-		e = find_extent(fcb, old);
-		on_disk = e && e->disk >= 0;
-		clean = (e && e->disk != XC_HOLE) || fcb->section.DataSectionObject;
-		ExReleaseResourceLite(&fcb->map_lock);
-	}
+	if (old < end && !mapping)
+		clean = may_follow(fcb, old, &on_disk);
 	set_sizes(fcb, size);
 	status = STATUS_SUCCESS;
 	__try {
@@ -706,20 +739,9 @@ extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size)
 			start_cache(fcb, file);
 		if (CcIsFileCached(file))
 			CcSetFileSizes(file, (PCC_FILE_SIZES)&fcb->header.AllocationSize);
-		/*
-		 * Not CcZeroData(): it is made for what was never written, and Windows Server 2022
-		 * and 2025 sometimes leave the old content in the page.
-		 */
-		for (; clean && at.QuadPart < (LONGLONG)end; at.QuadPart += run) {
-			run = (ULONG)min(end - at.QuadPart, PAGE_SIZE - (at.QuadPart & (PAGE_SIZE - 1)));
-			CcCopyWrite(file, &at, run, TRUE, (PVOID)zeros);
-		}
 		/* before the journal says that the file is longer: the power can fail in between */
-		if (on_disk) {
-			at.QuadPart = old;
-			CcFlushCache(&fcb->section, &at, (ULONG)(end - old), &ios);
-			status = ios.Status;
-		}
+		if (clean)
+			status = clean_end(fcb, file, old, end, on_disk);
 	} __except (expected(GetExceptionCode())) {
 		status = GetExceptionCode();
 	}
@@ -728,8 +750,35 @@ extend(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG start, ULONGLONG size)
 	return status;
 }
 
+/*
+ * The file is going to end at `size`, inside a page: what follows becomes zeros while it still belongs
+ * to the file, because nobody writes it afterwards. Without memory, nothing is changed. Another failure
+ * does not matter: a full or damaged disk must not keep a file from getting shorter, and extend() does
+ * it too.
+ */
+static NTSTATUS
+cut_end(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
+{
+	ULONGLONG	end = min((ULONGLONG)fcb->header.FileSize.QuadPart, END_OF_PAGE(fcb, size));
+	BOOLEAN		on_disk;
+	NTSTATUS	status = STATUS_SUCCESS;
+
+	if (size >= end || !may_follow(fcb, size, &on_disk) ||
+	    !NT_SUCCESS(reserve_copies(fcb, size, end)))
+		return STATUS_SUCCESS;
+	__try {
+		if (!file->PrivateCacheMap)
+			start_cache(fcb, file);
+		clean_end(fcb, file, size, end, on_disk);
+	} __except (expected(GetExceptionCode())) {
+		status = GetExceptionCode();
+	}
+	release_copies(fcb);
+	return status == STATUS_INSUFFICIENT_RESOURCES ? status : STATUS_SUCCESS;
+}
+
 NTSTATUS
-set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
+set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size, BOOLEAN mapping)
 {
 	ULONGLONG	old = fcb->header.FileSize.QuadPart;
 	LARGE_INTEGER	now = { .QuadPart = size };
@@ -740,7 +789,11 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	if (size > MAXLONGLONG - (1LL << 32))
 		return STATUS_INVALID_PARAMETER;
 	if (size > old) {
-		status = extend(fcb, file, size, size);
+		status = reserve_copies(fcb, old, min(size, END_OF_PAGE(fcb, old)));
+		if (!NT_SUCCESS(status))
+			return status;
+		status = extend(fcb, file, size, size, mapping);
+		release_copies(fcb);
 		if (!NT_SUCCESS(status))
 			return status;
 		ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
@@ -753,6 +806,9 @@ set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 
 	if (!MmCanFileBeTruncated(&fcb->section, &now))
 		return STATUS_USER_MAPPED_FILE;
+	status = cut_end(fcb, file, size);
+	if (!NT_SUCCESS(status))
+		return status;
 	/* wait for the current paging writes before giving their blocks back */
 	ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
 	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
@@ -834,7 +890,7 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 		return status;
 	status = reserve(fcb, off.QuadPart, len);
 	if (NT_SUCCESS(status) && end > old)
-		status = extend(fcb, file, off.QuadPart, end);
+		status = extend(fcb, file, off.QuadPart, end, FALSE);
 	if (!NT_SUCCESS(status)) {
 		release_copies(fcb);
 		return status;

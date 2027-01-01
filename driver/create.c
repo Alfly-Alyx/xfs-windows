@@ -566,7 +566,7 @@ empty_existing(struct fcb *fcb, PFILE_OBJECT file, ULONG attributes)
 
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 	__try {
-		status = set_file_size(fcb, file, 0);
+		status = set_file_size(fcb, file, 0, FALSE);
 	} __finally {
 		ExReleaseResourceLite(&fcb->resource);
 	}

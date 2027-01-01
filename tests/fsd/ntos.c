@@ -1085,6 +1085,8 @@ BOOLEAN cache_keeps(PFILE_OBJECT f, PVPB vpb)
 	return TRUE;
 }
 
+BOOLEAN	mapping;
+
 VOID NTAPI my_CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES sizes, BOOLEAN pin, PCACHE_MANAGER_CALLBACKS cb, PVOID ctx)
 {
 	struct cache	*c = cache_of(f->SectionObjectPointer);
@@ -1092,6 +1094,8 @@ VOID NTAPI my_CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES sizes, BOOLEAN
 	(void)pin;
 	check(sizes->FileSize.QuadPart == sizes->ValidDataLength.QuadPart &&
 	      sizes->AllocationSize.QuadPart >= sizes->FileSize.QuadPart, "tailles donnees au cache");
+	if (mapping)
+		fatal("cache ouvert pendant la creation de la section : Windows attend sans fin");
 	if (f->PrivateCacheMap)
 		fatal("cache deja prepare pour ce fichier");
 	if (!c) {
