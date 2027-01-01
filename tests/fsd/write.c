@@ -118,6 +118,17 @@ static WCHAR *widen(const char *path, WCHAR *out)
 }
 
 static LONGLONG size_of(const char *path);
+static BOOLEAN	full;		/* the disk has already been full */
+BOOLEAN	names_kept;
+
+static NTSTATUS through_link(struct open *o, NTSTATUS s)
+{
+	if (s != STATUS_REPARSE || !names_kept)
+		return s;
+	if (o->reparse)
+		unpool(o->reparse);
+	return STATUS_OBJECT_PATH_NOT_FOUND;
+}
 
 static NTSTATUS open_as(struct open *o, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options)
 {
@@ -125,7 +136,7 @@ static NTSTATUS open_as(struct open *o, const char *path, ACCESS_MASK access, UL
 
 
 	widen(path, w);
-	return open_at(o, NULL, w, (ULONG)wcslen(w), access, ANY, disposition, options, 0);
+	return through_link(o, open_at(o, NULL, w, (ULONG)wcslen(w), access, ANY, disposition, options, 0));
 }
 
 static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, int class)
@@ -151,6 +162,7 @@ static NTSTATUS rename_link(const char *from, const char *to, BOOLEAN replace, i
 		s = set(&o, class, &u, FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + u.r.FileNameLength, NULL, replace);
 	} else {
 		s = open_at(&dir, NULL, w, (ULONG)wcslen(w), FILE_ADD_FILE, ANY, FILE_OPEN, 0, SL_OPEN_TARGET_DIRECTORY);
+		s = through_link(&dir, s);
 		if (s == STATUS_REPARSE) {		/* the directory is a link */
 			WCHAR	*real = dir.reparse;
 
@@ -231,8 +243,11 @@ static NTSTATUS delete_file(const char *path, char mode)
 	if (mode == 'o')			/* the caller has it open too */
 		return s;
 	if (mode == 'h') {
-		check(open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT) ==
-		      STATUS_DELETE_PENDING, "fichier en cours de suppression");
+		NTSTATUS	pending = open_as(&third, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+
+		check(pending == STATUS_DELETE_PENDING || !NT_SUCCESS(s), "fichier en cours de suppression");
+		if (pending == STATUS_SUCCESS)
+			close(&third);
 		close(&other);
 	}
 	if (NT_SUCCESS(s)) {
@@ -644,6 +659,150 @@ static NTSTATUS during(const char *path, const char *text)
 	return s;
 }
 
+static NTSTATUS invalidate(void)
+{
+	static FILE_OBJECT	volume, owner;
+	HANDLE			h = &volume;
+	NTSTATUS		s = 0;
+	int			i;
+
+	volume.DeviceObject = &disk.dev;
+	for (i = 0; i < 2; i++) {
+		PIRP			irp = new_irp(IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &owner);
+		PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+
+		sp->Parameters.FileSystemControl.FsControlCode = FSCTL_INVALIDATE_VOLUMES;
+		sp->Parameters.FileSystemControl.InputBufferLength = sizeof(h);
+		irp->AssociatedIrp.SystemBuffer = &h;
+		no_privilege = !i;
+		s = send(fs_device, irp);
+		check(i || s == STATUS_PRIVILEGE_NOT_HELD, "invalider sans privilege");
+		free_irp(irp);
+	}
+	return s;
+}
+
+static uint64_t big(const UCHAR *p, int n)
+{
+	uint64_t	v = 0;
+
+	while (n--)
+		v = v << 8 | *p++;
+	return v;
+}
+
+/*
+ * The disk is no longer ours, or may not be: with a file open and data in memory, nothing may be
+ * written after that. same: it is still ours, and everything goes on.
+ */
+static NTSTATUS stranger(const char *how)
+{
+	static UCHAR	sector[4096], kept[4096];
+	struct open	o, other, v;
+	ULONG		n = disk.sector, writes, trims = 0, got;
+	uint64_t	at = 0;
+	NTSTATUS	s;
+	BOOLEAN		swap = !strncmp(how, "swap-", 5);	/* only the disk knows, at the next request */
+	BOOLEAN		silent = !strncmp(how, "silent-", 7);	/* nobody says anything, a count changes */
+	BOOLEAN		same = !strcmp(how += swap ? 5 : silent ? 7 : 0, "same"), dismounted = !strcmp(how, "dismount");
+
+	check(!host_disk_read(sector, n, 0), "premier secteur");
+	if (silent) {				/* a card reader */
+		disk.dev.Characteristics |= FILE_REMOVABLE_MEDIA;
+		check(NT_SUCCESS(eject()) && NT_SUCCESS(mount()), "lecteur de cartes");
+	}
+	disk.log_from = ((big(sector + 48, 8) >> sector[124]) * big(sector + 84, 4) +
+			 (big(sector + 48, 8) & ((1ULL << sector[124]) - 1))) << sector[120];
+	disk.log_to = disk.log_from + (big(sector + 96, 4) << sector[120]);
+	s = open_as(&o, "etranger", FILE_READ_DATA | FILE_WRITE_DATA | DELETE, FILE_OPEN_IF, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	fill(0, 300000, 1);
+	check(NT_SUCCESS(write_at(&o, data, 300000, 0, FALSE)), "ecriture avant");
+	check(NT_SUCCESS(open_at(&v, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0)), "volume");
+	check(NT_SUCCESS(flush(&v)), "vidage");
+	check(disk.log_last && disk.log_next, "journal vu");
+	fill(0, 900000, 2);
+	check(NT_SUCCESS(write_at(&o, data, 900000, 4096, FALSE)), "ecriture gardee en memoire");
+
+	if (dismounted) {
+		check(NT_SUCCESS(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got)), "demontage force");
+	} else if (!strcmp(how, "invalidate")) {
+		writes = disk.writes;
+		check(NT_SUCCESS(invalidate()), "volumes invalides");
+		check(disk.writes == writes, "rien d'ecrit en invalidant");
+	} else {
+		at = !strcmp(how, "after") ? disk.log_next : !strcmp(how, "before") ? disk.log_last : 0;
+		check(!host_disk_read(kept, n, at), "lu");
+		memcpy(sector, kept, n);
+		if (!strcmp(how, "after"))		/* another system went on with the journal */
+			check(!host_disk_read(sector, n, disk.log_last), "lu");
+		else if (!strcmp(how, "before"))	/* an older copy of the disk */
+			memset(sector, 0, n);
+		else if (!same)
+			sector[200]++;
+		check(!host_disk_write(sector, n, at), "ecrit");
+		writes = disk.writes;
+		trims = disk.trims;
+		if (silent) {
+			disk.media_count++;
+			disk.later += 5000000;
+		}
+		if (swap || silent) {
+			disk.changed = swap;
+			switch (rnd(5)) {
+			case 0: write_at(&o, data, 65536, 0, TRUE); break;
+			case 1: flush(&o); break;
+			case 2: flush(&v); break;
+			case 3: lazy_writer(1); break;
+			default: run_background();
+			}
+			check(same || disk.writes == writes, "ecrit sur le nouveau support");
+			if (!same)
+				lazy_writer(1);
+		}
+		if (!silent && (!same || !swap))
+			disk.dev.Flags |= DO_VERIFY_VOLUME;
+		if (disk.dev.Vpb->Flags & VPB_MOUNTED) {
+			s = open_as(&other, "etranger", FILE_READ_DATA, FILE_OPEN, 0);
+			if (s == STATUS_SUCCESS)
+				close(&other);
+			check(same ? s == STATUS_SUCCESS : s == STATUS_REPARSE && other.info == IO_REMOUNT, "disque verifie");
+		} else {
+			check(!same, "demonte sans raison");
+		}
+		check(same || disk.writes == writes, "rien d'ecrit en verifiant");
+		if (!same)
+			check(!host_disk_write(kept, n, at), "remis");
+	}
+
+	writes = disk.writes;
+	fill(0, 65536, 3);
+	check(NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)) == same, "ecriture directe");
+	check(NT_SUCCESS(write_at(&o, data, 65536, 65536, FALSE)) == same, "ecriture par le cache");
+	check(NT_SUCCESS(set_size(&o, 5000000)) == same, "taille");
+	check(NT_SUCCESS(flush(&o)) == same, "vidage du fichier");
+	lazy_writer(1);
+	run_background();
+	if (!same) {
+		give_up_pages();
+		check(!at || disk.trims == trims, "TRIM sur un disque qui n'est plus le notre");
+		check(disk.writes == writes, "ecrit sur un disque qui n'est plus le notre");
+		disk.dev.Flags &= ~DO_VERIFY_VOLUME;
+		check(NT_SUCCESS(mount()), "nouveau montage");
+		writes = disk.writes;
+		check(!NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)), "ancien fichier, nouveau montage");
+		/* only the handle that dismounted the volume may still write to it */
+		check(!host_disk_read(kept, n, 0), "lu");
+		check(NT_SUCCESS(write_at(&v, kept, n, 0, TRUE)) == dismounted, "ancien volume");
+		check(disk.writes == writes + dismounted, "ecrit sous le nouveau montage");
+	}
+	close(&o);
+	close(&v);
+	run_background();
+	return delete_file("etranger", 'd');
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -706,7 +865,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = open_as(&o, a, FILE_WRITE_DATA, line & 1 ? FILE_OVERWRITE_IF : FILE_SUPERSEDE, 0);
 		if (!NT_SUCCESS(s))
 			return s;
-		check(o.info == (line & 1 ? FILE_OVERWRITTEN : FILE_SUPERSEDED), "FILE_OVERWRITTEN");
+		check(o.info == (line & 1 ? FILE_OVERWRITTEN : FILE_SUPERSEDED) || (full && o.info == FILE_CREATED), "FILE_OVERWRITTEN");
 		fill(0, (ULONG)len, seed);
 		if (len)
 			s = write_at(&o, data, (ULONG)len, 0, FALSE);
@@ -766,6 +925,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			s = flush(&o);
 			close(&o);
 		}
+	} else if (!strcmp(op, "stranger")) {
+		s = stranger(a);
 	} else if (!strcmp(op, "label")) {
 		s = open_at(&o, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
 		if (NT_SUCCESS(s)) {
@@ -1019,7 +1180,6 @@ void write_test(const char *ops)
 	static char	op[20], a[5000], b[5000];
 	char		*text;
 	NTSTATUS	s;
-	BOOLEAN		full = FALSE;		/* the disk has already been full */
 
 	run_background();
 	while ((text = host_line(ops))) {
@@ -1038,7 +1198,9 @@ void write_test(const char *ops)
 		if (s == STATUS_DISK_FULL)
 			full = TRUE;
 		if (full && (s == STATUS_DISK_FULL || s == STATUS_OBJECT_NAME_NOT_FOUND ||
-			     s == STATUS_OBJECT_PATH_NOT_FOUND)) {
+			     s == STATUS_OBJECT_PATH_NOT_FOUND || (names_kept && s == STATUS_OBJECT_NAME_COLLISION))) {
+			if (!strcmp(op, "mv") || !strcmp(op, "rm") || !strcmp(op, "unlink"))
+				names_kept = TRUE;
 			host_printf("F %u %lld\n", line, size_of(a));
 		} else if (!NT_SUCCESS(s) && disk.flaky) {
 			host_printf("N %u %x\n", line, s);

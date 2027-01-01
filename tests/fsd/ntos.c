@@ -554,6 +554,7 @@ static NTSTATUS trim(PDEVICE_MANAGE_DATA_SET_ATTRIBUTES d)
 	memset(junk, 0xDB, sizeof(junk));
 	/* BitLocker can keep the request until its own files, on this volume, are changed */
 	check(!held, "TRIM avec un verrou");
+	disk.trims++;
 	trim_lasts = TRUE;
 	if (rnd(3) && host_thread_wait())
 		slow_trims++;
@@ -637,6 +638,7 @@ static void spared(LONGLONG off, ULONG len)
 			      "ecriture dans une zone de BitLocker");
 }
 
+BOOLEAN no_new_letter;			/* mountvol /N */
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 {
 	PIO_STACK_LOCATION	sp = IoGetCurrentIrpStackLocation(irp);
@@ -645,7 +647,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 
 	if (dev == &manager) {
 		if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT) {
-			((PMOUNTMGR_QUERY_AUTO_MOUNT)irp->UserBuffer)->CurrentState = Enabled;
+			((PMOUNTMGR_QUERY_AUTO_MOUNT)irp->UserBuffer)->CurrentState = no_new_letter ? Disabled : Enabled;
 			return finish(irp, STATUS_SUCCESS, 4);
 		}
 		if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER) {
@@ -695,6 +697,15 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 	}
 	if (disk.gone && sp->MajorFunction != IRP_MJ_PNP)
 		return finish(irp, STATUS_NO_SUCH_DEVICE, 0);
+	if (sp->MajorFunction == IRP_MJ_READ || sp->MajorFunction == IRP_MJ_WRITE || sp->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
+		if (disk.changed) {
+			disk.dev.Flags |= DO_VERIFY_VOLUME;
+			disk.media_count++;
+		}
+		disk.changed = FALSE;
+		if ((disk.dev.Flags & DO_VERIFY_VOLUME) && !(sp->Flags & SL_OVERRIDE_VERIFY_VOLUME))
+			return finish(irp, STATUS_VERIFY_REQUIRED, 0);
+	}
 	switch (sp->MajorFunction) {
 	case IRP_MJ_READ:
 	case IRP_MJ_WRITE:
@@ -717,6 +728,11 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			spared(off, len);
 			disk.writes++;
 			disk.written += len;
+			if ((uint64_t)off >= disk.log_from && (uint64_t)off < disk.log_to) {
+				if (*(ULONG *)mdl_va(irp->MdlAddress) == 0xbebaedfe)	/* header of a record */
+					disk.log_last = off;
+				disk.log_next = (uint64_t)off + len == disk.log_to ? disk.log_from : off + len;
+			}
 			if (!disk.writable)
 				return finish(irp, STATUS_SUCCESS, len);
 			return host_disk_write(mdl_va(irp->MdlAddress), len, off) ?
@@ -727,6 +743,9 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 			finish(irp, STATUS_IO_DEVICE_ERROR, 0) : finish(irp, STATUS_SUCCESS, len);
 	case IRP_MJ_DEVICE_CONTROL:
 		switch (sp->Parameters.DeviceIoControl.IoControlCode) {
+		case IOCTL_DISK_CHECK_VERIFY:
+			*(PULONG)irp->AssociatedIrp.SystemBuffer = disk.media_count;
+			return finish(irp, STATUS_SUCCESS, sizeof(ULONG));
 		case IOCTL_DISK_GET_DRIVE_GEOMETRY: {
 			PDISK_GEOMETRY	g = irp->UserBuffer;
 
@@ -1503,12 +1522,12 @@ VOID NTAPI my_FsRtlNotifyFullReportChange(PNOTIFY_SYNC s, PLIST_ENTRY l, PSTRING
 	memcpy(last_report, path->Buffer, min(path->Length, sizeof(last_report) - 2));
 }
 BOOLEAN NTAPI my_FsRtlCheckLockForWriteAccess(PFILE_LOCK l, PIRP i) { (void)l; (void)i; return TRUE; }
-VOID NTAPI my_KeQuerySystemTimePrecise(PLARGE_INTEGER t) { t->QuadPart = host_time(); }
+VOID NTAPI my_KeQuerySystemTimePrecise(PLARGE_INTEGER t) { t->QuadPart = host_time() + disk.later; }
 
 /* --- LUKS --- */
 BOOLEAN		no_privilege;
 PCALLBACK_FUNCTION	power_changed;
-BOOLEAN NTAPI my_SeSinglePrivilegeCheck(LUID p, KPROCESSOR_MODE m) { (void)m; check(p.LowPart == 28, "privilege"); return !no_privilege; }
+BOOLEAN NTAPI my_SeSinglePrivilegeCheck(LUID p, KPROCESSOR_MODE m) { (void)m; check(p.LowPart == 28 || p.LowPart == 7, "privilege"); return !no_privilege; }
 NTSTATUS NTAPI my_ExCreateCallback(PCALLBACK_OBJECT *c, POBJECT_ATTRIBUTES oa, BOOLEAN create, BOOLEAN many)
 {
 	(void)many;

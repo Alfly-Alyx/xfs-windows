@@ -60,9 +60,9 @@ static WCHAR *follow(PFILE_OBJECT f, REPARSE_DATA_BUFFER *r)
 			r->SymbolicLinkReparseBuffer.SubstituteNameOffset / 2;
 	ULONG	tl = r->SymbolicLinkReparseBuffer.SubstituteNameLength / 2;
 
-	/* absolute, to another disk: only reached when refused writes changed what a path means */
+	/* absolute, to another disk: only reached when refused operations changed what a path means */
 	check(r->ReparseTag == IO_REPARSE_TAG_SYMLINK && (r->SymbolicLinkReparseBuffer.Flags == 1 ?
-	      r->ReparseDataLength == 12 + 4 * tl : disk.flaky && !r->SymbolicLinkReparseBuffer.Flags), "tampon de lien");
+	      r->ReparseDataLength == 12 + 4 * tl : (disk.flaky || names_kept) && !r->SymbolicLinkReparseBuffer.Flags), "tampon de lien");
 	check(name[0] == L'\\' && unparsed <= total && (!unparsed || name[at] == L'\\'), "partie restante du chemin");
 	if (!tl || t[0] != L'\\') {			/* from the directory of the link */
 		while (at && name[at - 1] != L'\\')
@@ -807,6 +807,10 @@ static void rules(void)
 	check(!points && registry == 2, "partition Linux retiree : lettre liberee, et gardee pour son retour");
 	announce_volume(TRUE, TRUE);
 	check(registry == 2, "partition Linux deja retiree");
+	no_new_letter = TRUE;
+	announce_volume(TRUE, FALSE);
+	check(letters == 2 && !points, "lettres automatiques interdites : rien pour un volume inconnu");
+	no_new_letter = FALSE;
 	host_printf("regles : %d erreur(s)\n", errors);
 }
 

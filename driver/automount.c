@@ -222,6 +222,40 @@ volume_left(PCUNICODE_STRING name)
 	}
 }
 
+struct letter_of {
+	const MOUNTDEV_UNIQUE_ID	*id;
+	BOOLEAN				found;
+};
+
+static NTSTATUS NTAPI
+find_letter(PWSTR name, ULONG type, PVOID data, ULONG len, PVOID context, PVOID entry)
+{
+	struct letter_of	*l = context;
+
+	UNREFERENCED_PARAMETER(entry);
+	if (name && type == REG_BINARY && !_wcsnicmp(name, L"\\DosDevices\\", 12) &&
+	    len == l->id->UniqueIdLength && RtlCompareMemory(data, l->id->UniqueId, len) == len)
+		l->found = TRUE;
+	return STATUS_SUCCESS;
+}
+
+/* Did this volume already have a letter on this computer? */
+static BOOLEAN
+had_letter(PDEVICE_OBJECT dev)
+{
+	RTL_QUERY_REGISTRY_TABLE	table[2];
+	union device_name		*id = fsd_alloc(sizeof(*id));
+	struct letter_of		l = { (const MOUNTDEV_UNIQUE_ID *)id, FALSE };
+
+	if (id && NT_SUCCESS(disk_ioctl(dev, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, NULL, 0, id, sizeof(*id)))) {
+		RtlZeroMemory(table, sizeof(table));
+		table[0].QueryRoutine = find_letter;
+		RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, &l, NULL);
+	}
+	fsd_free(id);
+	return l.found;
+}
+
 static void
 ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 {
@@ -240,8 +274,15 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 	if (NT_SUCCESS(status))
 		status = open_manager(&file, &manager);
 	if (NT_SUCCESS(status)) {
-		/* nobody told it about a hidden volume; it gives back a letter that it knows */
-		if (hidden) {
+		/* "mountvol /N": no letter for a new volume, those already known keep theirs */
+		if (!NT_SUCCESS(disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT, NULL, 0,
+					   &automount, sizeof(automount))))
+			automount.CurrentState = Enabled;
+		/*
+		 * Nobody told it about a hidden volume. It gives back a letter that it knows, but
+		 * also a new one, whatever "mountvol /N" says.
+		 */
+		if (hidden && (automount.CurrentState != Disabled || had_letter(dev))) {
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) + name->name.NameLength,
 				NULL, 0);
@@ -249,10 +290,7 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 			if (NT_SUCCESS(status))
 				remember(hidden, &name->name);
 		}
-		/* "mountvol /N": no letter for a new volume, those already known keep theirs */
-		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT, NULL, 0,
-				    &automount, sizeof(automount));
-		if (!NT_SUCCESS(status) || automount.CurrentState != Disabled)
+		if (automount.CurrentState != Disabled)
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) +
 				name->name.NameLength, &letter, sizeof(letter));

@@ -177,10 +177,11 @@ promised_to_others(
 
 	if (mp->m_mine)
 		promised -= mp->m_mine;
-	if (promised <= 0)
-		return 0;
+	if (promised < 0)
+		promised = 0;
 	/* 32 bytes per block: the worst case for the tree of their file */
 	promised += promised * 32 / mp->m_sb.sb_blocksize;
+	/* the margin also lets names be deleted (XFS_TRANS_RESERVE), which can take a block first */
 	return mp->m_mine ? promised : promised + mp->m_margin;
 }
 

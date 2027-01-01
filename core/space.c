@@ -202,13 +202,20 @@ xc_freed(
 }
 
 int
+xc_same_journal(
+	struct xc_vol		*vol)
+{
+	return journal_ours(&vol->journal);
+}
+
+int
 xc_has_freed(
 	const struct xc_vol	*vol)
 {
 	return vol->journal.nr_ranges != 0;
 }
 
-#define KEPT_BLOCKS	1024U	/* and at least half */
+#define KEPT_BLOCKS	1024U	/* and at least a part of what is free */
 
 uint64_t
 xc_hold(
@@ -220,14 +227,16 @@ xc_hold(
 	struct journal		*j = &vol->journal;
 	xfs_agnumber_t		agno = xfs_daddr_to_agno(mp, BTOBB(off));
 	struct xfs_perag	*pag;
-	uint64_t		free, taken;
+	uint64_t		free, taken, kept;
 
 	if (j->nr_held == XC_MAX_HELD)
 		return 0;
 	pag = libxfs_perag_get(mp, agno);
 	free = pag->pagf_freeblks;
 	libxfs_perag_put(pag);
-	taken = journal_held(mp, agno) + max(free / 2, (uint64_t)KEPT_BLOCKS);
+	/* a small group: a virtual disk only gives back whole pieces, often of 32 MiB */
+	kept = XFS_FSB_TO_B(mp, free) < 512ULL << 20 ? free / 8 : free / 2;
+	taken = journal_held(mp, agno) + max(kept, (uint64_t)KEPT_BLOCKS);
 	len = taken < free ? min(len, (uint64_t)XFS_FSB_TO_B(mp, free - taken)) : 0;
 	if (len)
 		j->held[j->nr_held++] = (struct xc_range){ off, len };

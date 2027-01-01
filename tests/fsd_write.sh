@@ -46,7 +46,10 @@ one()	# seed sector external free-space mkfs options
 		awk -v g="$g" 'BEGIN { srand(g) } { print } $1 != "have" && ++n > 250 && rand() < .01 {
 			split("1 1 2 5 40", many); print "flaky", int(rand() * 40), many[int(rand() * 5) + 1] }' ops >o && mv o ops
 	fi
-	truncate -s 1G base.img
+	# the driver always keeps 2048 blocks
+	bs=$(grep -o 'size=1024' <<<"$*" | head -1); bs=${bs#size=}
+	[ -z "$left" ] || [ -n "${OPS:-}" ] || left=$((left + 2048 * ${bs:-4096}))
+	truncate -s ${TAILLE:-1G} base.img
 	mkfs.xfs -q "$@" base.img && mount -o loop base.img mnt || return 1
 	PLEIN=$left $P prepare ops mnt; code=$?; umount mnt; [ $code = 0 ] || return 1
 	cp --sparse=always base.img v.img
@@ -81,6 +84,9 @@ if [ -n "${PLEINS:-}" ]; then
 	OPS="promised 90000000 9000" EMIETTE=100000 essai $((G + 14)) 512 "" 1000000 -b size=1024 -m rmapbt=1 -d agcount=2 &
 	OPS="promised 172000000 16000" EMIETTE=45000 essai $((G + 15)) 512 "" 1000000 &
 	wait
+	OPS="rounds $G 4096 190000000" TAILLE=320M DELAI=500 essai $((G + 16)) 512 "" "" &
+	OPS="rounds $((G + 1)) 1024 190000000" TAILLE=320M DELAI=500 essai $((G + 17)) 512 "" "" -b size=1024 &
+	wait
 	OPS="cloned 18500000" essai $((G + 10)) 512 "" 20000000 -b size=1024 &
 	OPS="cloned 10000000" essai $((G + 11)) 512 oui 20000000 &
 	wait
@@ -93,6 +99,14 @@ if [ -n "${MORCEAUX:-}" ]; then
 	essai $((G + 4)) 512 oui 5000000 -b size=1024 -m reflink=0,rmapbt=0,finobt=0 & essai $((G + 5)) 512 "" "" -b size=1024 -d agcount=2 &
 	wait
 	[ ! -e "$T/echec" ]; exit
+fi
+# the disk changes under open files: nothing more may reach it (no cut: these files come and go)
+if [ -z "${REFUS:-}${MASQUE:-}" ]; then
+	ETRANGER=$COUPURES COUPURES=0
+	OPS="strangers $G" essai $((G + 8)) 512 "" "" & OPS="strangers $((G + 1))" essai $((G + 9)) 4096 oui "" -s size=4096 -b size=4096 &
+	OPS="strangers $((G + 2))" essai $((G + 10)) 512 "" "" -b size=1024 -m rmapbt=1 -d agcount=3 &
+	wait
+	COUPURES=$ETRANGER
 fi
 essai $G 512 "" "" & essai $((G + 1)) 512 "" "" -b size=1024 -m rmapbt=1 &
 essai $((G + 2)) 4096 oui "" -s size=4096 & essai $((G + 3)) 512 oui "" -m reflink=0,rmapbt=0,finobt=0 &

@@ -10,6 +10,7 @@ fsd_write.py promised octets noms >operations : ecritures acceptees par le cache
     noms qui veulent toute la place, avant que le cache n'ecrive
 fsd_write.py holes morceaux bloc noms >operations : pareil, dans un fichier creux puis dans un
     fichier deja tres morcele
+fsd_write.py rounds graine bloc octets >operations : volume rempli puis vide plusieurs fois
 fsd_write.py cloned octets >operations : fichier copie par reflink, puis modifie sans place
 fsd_write.py prepare operations dossier : fichiers deja la, dont des copies par
     reflink (lignes « have ») ; laisse peu de place si PLEIN=octets, et en
@@ -67,14 +68,20 @@ class Model:
         f[0][off:off + n] = pattern(off, n, seed)
         f[2] = None
 
+    def found(self, p):
+        """After a refused change of case, the file answers to both names."""
+        return p if p in self.t or not self.failed else next((q for q in self.t if q.lower() == p.lower()), p)
+
     def apply(self, line):
         """Returns the paths involved."""
         self.line += 1
         op, *a = line.split()
         t = self.t
+        if a and op != "symlink":
+            a[0] = self.found(a[0])
         if self.line in self.failed:        # disk full
             size = self.failed[self.line]
-            if size >= 0 and op in ("write", "append", "truncate", "replace"):
+            if size >= 0 and op in ("write", "append", "truncate", "replace") and not isinstance(t.get(a[0]), tuple):
                 if a[0] not in t:
                     self.new(a[0])
                 f = self.f[t[a[0]]]
@@ -103,6 +110,8 @@ class Model:
             del f[0][size:]
             f[0].extend(bytes(size - len(f[0])))
         elif op == "replace":
+            if a[0] not in t:
+                self.new(a[0])
             f = self.f[t[a[0]]]
             f[:] = bytearray(), 0, None, False
             self.write(a[0], 0, int(a[1]), int(a[2]))
@@ -134,7 +143,7 @@ class Model:
         elif op == "label":
             self.label = a[0]
             return []
-        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim", "quiet"):
+        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim", "quiet", "stranger"):
             return []
         return a[:1]
 
@@ -462,8 +471,8 @@ def check(img, opsfile, logfile):
     m, bad = Model(refusals(logfile)), []
     for i, line in enumerate(ops, 1):
         m.apply(line)
-        if line.startswith("hash") and i not in m.failed and not m.f[m.t[line.split()[1]]][3]:
-            v = m.t[line.split()[1]]
+        if line.startswith("hash") and i not in m.failed and not m.f[m.t[m.found(line.split()[1])]][3]:
+            v = m.t[m.found(line.split()[1])]
             want = [str(len(m.f[v][0])), str(sum(x == v for x in m.t.values())), sha(m.f[v][0])]
             if seen.get(i) != want:
                 bad.append(f"ligne {i}, relecture : {seen.get(i)} au lieu de {want}")
@@ -649,6 +658,47 @@ def make_holes(pieces, bs, names):
         print(f"hash creux\nhash morcele\n{again}")
 
 
+def make_rounds(seed, bs, room):
+    """A volume filled then emptied several times: its free blocks end up in pieces, and so do the
+    groups of inodes. room: free bytes at the beginning."""
+    r, mb, size = random.Random(seed), 1 << 20, 60000000
+    print(f"have source {size} 9 -\nhave clone {size} 9 source")
+    for turn in range(1, 4):
+        for what in ("fichiers", "creux", "clone"):
+            left = 21000 * bs * turn // 2 if what == "creux" else 12 * mb * turn
+            dirs, names, files, off = [], [], ["bourrage"], 0
+            while off < room - left - 9 * mb:
+                print("write bourrage", off, mb, 3, "c")
+                off += mb
+            if what == "fichiers":
+                data = [(f"promis{turn}-{i}", o, 50000, i) for i in range(left // 1000000 + 1) for o in range(0, 1000000, 50000)]
+            elif what == "creux":
+                data = [("creux", (2 * i + 1) * bs, bs, i % 250) for i in range(20000)]
+            else:
+                data = [("clone", r.randrange(size - 70000), 1 + r.randrange(66000), i % 250) for i in range(600)]
+            files += sorted({d[0] for d in data} - {"clone"})
+            many = 3 * r.choice((300, 3000, 9000))
+            step = max(1, len(data) // (many + 1))
+            for i in range(max(many, -(-len(data) // step))):
+                for name, *d in data[i * step:(i + 1) * step]:
+                    print("write", name, *d, "c")
+                if i >= many:
+                    continue
+                if i % 450 < 3:
+                    dirs.append(f"d{i % 3}-{turn}{what}{i // 3}")
+                    print("mkdir", dirs[-1])
+                names.append(f"d{i % 3}-{turn}{what}{i // 450 * 150}/{'n' * 150}{i // 3}")
+                print("create", names[-1])
+                if i % 60 < 3:
+                    print("attr", names[-1], 2)
+            print("commit\nremount")
+            for p in names + dirs:
+                print("rm", p, "d")
+            for p in files:
+                print("rm", p, "c")
+        print("remount")
+
+
 def make_cloned(filler):
     print("have source 4000000 9 -\nhave clone 4000000 9 source\nquiet 1\ncreate gros")
     for off in range(0, filler, 500000):
@@ -659,6 +709,22 @@ def make_cloned(filler):
     print("write clone 3999000 9000 77 c\nquiet 0\ncommit")
     for again in ("remount", "commit"):
         print(f"hash clone\nhash source\n{again}")
+
+
+def make_strangers(seed):
+    """Files before and after each way of losing the disk, or of fearing so."""
+    r, n = random.Random(seed), 0
+    hows = ["dismount", "invalidate"] + [s + w for s in ("", "swap-", "silent-") for w in ("sector", "after", "before", "same")]
+    for turn in range(12):
+        for how in r.sample(hows, len(hows)):
+            for i in range(r.randrange(1, 12)):
+                n += 1
+                if r.random() < .2:         # something for a TRIM
+                    print(f"write parti 0 200000 1 c\ncommit\nrm parti d")
+                print("write", f"f{r.randrange(20)}", r.randrange(300000), r.randrange(1, 200000), n % 250, r.choice("ct"))
+            print("commit")
+            print("stranger", how)
+    print("commit\nremount")
 
 
 if __name__ == "__main__":
@@ -672,6 +738,10 @@ if __name__ == "__main__":
         make_promised(*map(int, sys.argv[2:4]))
     elif sys.argv[1] == "holes":
         make_holes(*map(int, sys.argv[2:5]))
+    elif sys.argv[1] == "rounds":
+        make_rounds(*map(int, sys.argv[2:5]))
+    elif sys.argv[1] == "strangers":
+        make_strangers(int(sys.argv[2]))
     elif sys.argv[1] == "cloned":
         make_cloned(int(sys.argv[2]))
     elif sys.argv[1] == "prepare":

@@ -155,11 +155,22 @@ read_old(struct fcb *fcb, PUCHAR to, ULONGLONG off, ULONG len)
 	return STATUS_SUCCESS;
 }
 
-/* What stays free when a write is accepted: enough to grow the trees of the volume. */
+/*
+ * What always stays free, as Linux does: enough to grow the trees of the volume, and to delete a name
+ * or cut a file on a full volume, which can take a block before it gives others back.
+ */
 LONG64
 spare_blocks(struct vcb *vcb)
 {
 	return min(vcb->info.total_blocks / 100, 2048);
+}
+
+ULONGLONG
+free_for_users(struct vcb *vcb)
+{
+	LONG64	kept = max(vcb->reserved - vcb->held, 0) + spare_blocks(vcb);
+
+	return vcb->info.free_blocks - min(vcb->info.free_blocks, (ULONGLONG)kept);
 }
 
 /*
@@ -255,6 +266,7 @@ do_store(void *arg)
 	NTSTATUS		status;
 	ULONGLONG		size = fcb->disk_size;
 	LONGLONG		was = place(fcb, first);
+	BOOLEAN			own;
 	int			error;
 
 	job->status = STATUS_VOLUME_DISMOUNTED;
@@ -283,8 +295,10 @@ do_store(void *arg)
 		}
 		return;
 	}
+	/* what has its own place takes no block: it must not fail because the others are promised */
+	own = was >= 0 && !(fcb->st.shared && xc_is_shared(fcb->ip, first, end - first));
 	error = xc_allocate(fcb->ip, job->off, job->valid - job->off,
-			    promised + fcb->copies);
+			    own ? XC_ALL_PROMISED : promised + fcb->copies);
 	job->status = core_status(error);
 	if (error && !xc_writable(vcb->vol))
 		return;
@@ -997,6 +1011,18 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	return status;
 }
 
+static BOOLEAN
+mounted_again(struct vcb *vcb)
+{
+	BOOLEAN	yes;
+	KIRQL	irql;
+
+	IoAcquireVpbSpinLock(&irql);
+	yes = (vcb->vpb->RealDevice->Vpb->Flags & VPB_MOUNTED) != 0;
+	IoReleaseVpbSpinLock(irql);
+	return yes;
+}
+
 /*
  * A format tool writes to the volume itself, locked or dismounted. What the core has read is
  * then stale.
@@ -1014,7 +1040,8 @@ write_volume(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (vcb->crypt)
 		return STATUS_MEDIA_WRITE_PROTECTED;
 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-	if (!(vcb->flags & VCB_DISMOUNTED) && vcb->locker != file)
+	/* dismounted by somebody else: not under the files of the new mount */
+	if (vcb->locker != file && (!(vcb->flags & VCB_DISMOUNTED) || mounted_again(vcb)))
 		status = STATUS_ACCESS_DENIED;
 	else
 		vcb->flags |= VCB_REWRITTEN;

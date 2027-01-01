@@ -21,6 +21,7 @@ struct journal {
 	int		fd;
 	bool		on;
 	int		error;		/* first error: nothing more is written */
+	bool		written;	/* l_prev_block: a record of this mount */
 	bool		refused;	/* by the disk, between two operations: still readable */
 	uint32_t	tid;
 	xfs_lsn_t	tail;		/* 0: everything is in its place */
@@ -55,6 +56,8 @@ int journal_commit(struct journal *j);
 /* Clean end: the next mount will have nothing to replay. */
 int journal_stop(struct journal *j);
 void journal_free(struct journal *j);
+/* False: another system wrote the journal since our last record. */
+bool journal_ours(struct journal *j);
 /* Blocks of this group that xc_hold() keeps. */
 xfs_extlen_t journal_held(struct xfs_mount *mp, xfs_agnumber_t agno);
 

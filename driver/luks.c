@@ -316,7 +316,7 @@ luks_unlock(PIRP irp, PIO_STACK_LOCATION sp)
 }
 
 /* The mounted volume of this device, referenced; NULL: XFS has not mounted it. */
-static struct vcb *
+struct vcb *
 mounted_on(PDEVICE_OBJECT device)
 {
 	PLIST_ENTRY	e;

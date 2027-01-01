@@ -176,6 +176,8 @@ nothing is mounted, checked or written there.
 - **VeraCrypt**: create the volume without a filesystem, unlock it, then format it with VolFormat.
   TRIM only works on an encrypted partition or disk, if it is allowed in the options of VeraCrypt.
   Without a disk type given by VeraCrypt, `xfsdefrag X: /D` defragments, and the task does nothing.
+  Dismount the volume in VeraCrypt before you change a memory card: VeraCrypt tells no filesystem,
+  not even NTFS, that the card was replaced.
 - **BitLocker**, on a volume that is already XFS: right-click the drive, then "Turn on BitLocker
   (XFS)" ([how it works](#turning-on-bitlocker)). The files stay in place.
 - **BitLocker**, on a new volume: encrypt it with NTFS first, unlock it, then format it as XFS with

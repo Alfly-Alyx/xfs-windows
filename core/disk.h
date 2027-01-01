@@ -23,5 +23,7 @@ void xc_disk_drop(int fd, uint64_t off, uint64_t len);
 /* Immediate write, and flush of the disk cache. */
 int xc_disk_write(int fd, const void *buf, uint32_t len, uint64_t off);
 int xc_disk_flush(int fd);
+/* What the disk itself holds, whatever is kept in memory. */
+int xc_disk_look(int fd, void *buf, uint32_t len, uint64_t off);
 
 #endif

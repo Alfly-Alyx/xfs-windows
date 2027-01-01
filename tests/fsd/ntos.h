@@ -17,6 +17,9 @@ struct disk {
 	uint64_t	size;
 	ULONG		sector;
 	BOOLEAN		gone;		/* disk unplugged */
+	ULONG		media_count;	/* times it was replaced */
+	LONGLONG	later;		/* time passed in an instant */
+	BOOLEAN		changed;	/* its medium was replaced: the next request finds out */
 	BOOLEAN		writable, hotplug;
 	ULONG		broken;		/* the next writes that it refuses */
 	ULONG		before;		/* writes accepted before those */
@@ -24,7 +27,10 @@ struct disk {
 	BOOLEAN		flaky;		/* it has refused, and accepted again */
 	LONG		refs;
 	ULONG		reads, writes;
+	ULONG		trims;		/* begun */
 	uint64_t	written, trimmed;
+	uint64_t	log_from, log_to;	/* where the journal is, if a test needs it */
+	uint64_t	log_last, log_next;	/* its last record, and the place of the next one */
 };
 
 extern struct disk	disk;
@@ -38,6 +44,7 @@ LONG pools_beside_buffers(void);
 extern LONG		devices;		/* volumes created */
 extern LONG		fail_in;		/* n-th allocation refused; 0: never */
 extern BOOLEAN		fail_core;		/* including those of the core */
+extern BOOLEAN		no_new_letter;		/* mountvol /N */
 extern LONG		letters, points, registry;	/* drive letters: requested, held by the mount manager, written */
 extern PDRIVER_OBJECT	fsd;
 

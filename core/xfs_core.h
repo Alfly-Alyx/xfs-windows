@@ -149,8 +149,10 @@ int xc_rename(struct xc_inode *from, const char *name, unsigned int len,
  * (xc_map() tells where), before any other changing call. The size grows if needed. Blocks
  * shared with another file are replaced by new ones: the caller first reads what it wants to
  * keep. Neither xc_allocate() nor xc_truncate() touch the dates: see xc_setattr().
- * promised: blocks of xc_set_promises() that were kept for this very part.
+ * promised: blocks of xc_set_promises() that were kept for this very part, or XC_ALL_PROMISED if it
+ * already has its place.
  */
+#define XC_ALL_PROMISED	(1ULL << 62)
 int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len, uint64_t promised);
 /*
  * *blocks: how many are promised to contents that will be written later. Nothing else takes them,
@@ -219,9 +221,15 @@ unsigned int xc_freed(struct xc_vol *vol, struct xc_range *list);
 int xc_has_freed(const struct xc_vol *vol);
 
 /*
+ * After a doubt about the disk. 0: another system changed the volume since our last write, what is
+ * in memory is stale.
+ */
+int xc_same_journal(struct xc_vol *vol);
+
+/*
  * Nobody gets these free blocks until xc_release(), even if the volume changes in the meantime: the
  * disk is going to forget them. Returns the length really held, from off: each allocation group
- * keeps at least half of its free blocks for the files. Range given by xc_next_free().
+ * keeps a part of its free blocks for the files. Range given by xc_next_free().
  */
 #define XC_MAX_HELD	64
 uint64_t xc_hold(struct xc_vol *vol, uint64_t off, uint64_t len);

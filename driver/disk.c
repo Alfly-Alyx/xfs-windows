@@ -170,13 +170,76 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 					    &event, &ios);
 	if (!irp)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	IoGetNextIrpStackLocation(irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
+	/* as a write, a TRIM must not reach a disk that may have changed */
+	if (code != IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES)
+		IoGetNextIrpStackLocation(irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
 	status = send(dev, irp);
 	if (status == STATUS_PENDING) {
 		KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
 		status = ios.Status;
 	}
 	return status;
+}
+
+/*
+ * How many times the medium of this drive was replaced. Possible wherever a write is: nothing here
+ * waits for an APC.
+ */
+NTSTATUS
+media_count(PDEVICE_OBJECT dev, PULONG count)
+{
+	PIRP			irp = IoAllocateIrp(dev->StackSize, FALSE);
+	PIO_STACK_LOCATION	sp;
+	KEVENT			event;
+	NTSTATUS		status;
+
+	if (!irp)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	KeInitializeEvent(&event, NotificationEvent, FALSE);
+	irp->RequestorMode = KernelMode;
+	irp->Tail.Overlay.Thread = PsGetCurrentThread();
+	irp->AssociatedIrp.SystemBuffer = count;
+	sp = IoGetNextIrpStackLocation(irp);
+	sp->MajorFunction = IRP_MJ_DEVICE_CONTROL;
+	sp->Flags = SL_OVERRIDE_VERIFY_VOLUME;
+	sp->Parameters.DeviceIoControl.IoControlCode = IOCTL_DISK_CHECK_VERIFY;
+	sp->Parameters.DeviceIoControl.OutputBufferLength = sizeof(*count);
+	IoSetCompletionRoutine(irp, io_done, &event, TRUE, TRUE, TRUE);
+	(void)send(dev, irp);
+	KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
+	status = irp->IoStatus.Status;
+	if (NT_SUCCESS(status) && irp->IoStatus.Information != sizeof(*count))
+		status = STATUS_NOT_SUPPORTED;
+	IoFreeIrp(irp);
+	return status;
+}
+
+/*
+ * The disk driver of Windows only tells a file system that is mounted right on the disk that its
+ * medium was replaced, and tells it once: another program may have got the answer. Its count
+ * remains. Nobody replaces a card in less than this time: asking more often would be useless.
+ */
+#define MEDIA_STAYS	2000000		/* 200 ms */
+
+BOOLEAN
+media_kept(struct vcb *vcb)
+{
+	LARGE_INTEGER	now;
+	ULONG		count;
+
+	if (!vcb->removable)
+		return TRUE;
+	KeQuerySystemTimePrecise(&now);
+	if (now.QuadPart >= vcb->media_seen && now.QuadPart - vcb->media_seen < MEDIA_STAYS)
+		return TRUE;
+	if (!NT_SUCCESS(media_count(vcb->target, &count)) || count != vcb->media) {
+		vcb->media_seen = 0;
+		if (!(vcb->flags & VCB_DISMOUNTED))		/* not for the mount that follows */
+			vcb->vpb->RealDevice->Flags |= DO_VERIFY_VOLUME;
+		return FALSE;
+	}
+	vcb->media_seen = now.QuadPart;
+	return TRUE;
 }
 
 /*
@@ -193,6 +256,18 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
 	ExReleaseRundownProtection(&vcb->disk_use);			\
 	STAT_END(what, begun);						\
 	return status
+
+BOOLEAN
+vol_kept(struct vcb *vcb)
+{
+	BOOLEAN	kept;
+
+	if (!vcb->removable || !ExAcquireRundownProtection(&vcb->disk_use))
+		return TRUE;
+	kept = media_kept(vcb);
+	ExReleaseRundownProtection(&vcb->disk_use);
+	return kept;
+}
 
 NTSTATUS
 vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
@@ -272,6 +347,7 @@ vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG
 	FOR_VOLUME(major == IRP_MJ_READ ? STAT_READ : STAT_WRITE, vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
 			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
 			major == IRP_MJ_READ ? disk_mdl(vcb->target, major, mdl, skip, len, off, done) :
+			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
 			write_result(vcb, disk_mdl(vcb->target, major, mdl, skip, len, off, done)));
 }
 
@@ -285,6 +361,7 @@ NTSTATUS
 vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
 {
 	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
 			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
 			disk_write(vcb->target, buf, len, off)));
 }

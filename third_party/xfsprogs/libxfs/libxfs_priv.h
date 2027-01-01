@@ -270,7 +270,7 @@ _find_next_bit(const unsigned long *addr, unsigned long nbits,
 		tmp = addr[start / BITS_PER_LONG] ^ invert;
 	}
 
-	return min(start + ffs(tmp), nbits);
+	return min(start + ffs(tmp) - 1, nbits);	/* xfsfsd: ffs() counts from 1, __ffs() of Linux from 0 */
 }
 
 /*
