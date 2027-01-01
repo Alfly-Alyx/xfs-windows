@@ -42,6 +42,40 @@ static NTSTATUS write_at(struct open *o, PVOID buf, ULONG len, LONGLONG off, BOO
 	return s;
 }
 
+/* As the file sharing of Windows: the place first, then the data, and the end later. */
+static NTSTATUS write_begin(struct open *o, const void *buf, ULONG len, LONGLONG off, PMDL *mdl)
+{
+	PIRP			irp = new_irp(IRP_MJ_WRITE, IRP_MN_MDL, &o->file);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS		s;
+
+	sp->Parameters.Write.Length = len;
+	sp->Parameters.Write.ByteOffset.QuadPart = off;
+	s = send(o->vpb->DeviceObject, irp);
+	*mdl = irp->MdlAddress;
+	irp->MdlAddress = NULL;
+	check(!NT_SUCCESS(s) || (*mdl && irp->IoStatus.Information == len), "longueur preparee");
+	if (NT_SUCCESS(s))
+		memcpy((PUCHAR)(*mdl)->StartVa + (*mdl)->ByteOffset, buf, len);
+	free_irp(irp);
+	return s;
+}
+
+static NTSTATUS write_end(struct open *o, ULONG len, LONGLONG off, PMDL mdl)
+{
+	PIRP			irp = new_irp(IRP_MJ_WRITE, IRP_MN_MDL | IRP_MN_COMPLETE, &o->file);
+	PIO_STACK_LOCATION	sp = IoGetNextIrpStackLocation(irp);
+	NTSTATUS		s;
+
+	irp->MdlAddress = mdl;
+	sp->Parameters.Write.Length = len;
+	sp->Parameters.Write.ByteOffset.QuadPart = off;
+	s = send(o->vpb->DeviceObject, irp);
+	check(!irp->MdlAddress, "MDL rendu");
+	free_irp(irp);
+	return s;
+}
+
 static NTSTATUS set(struct open *o, int class, PVOID buf, ULONG len, struct open *target, BOOLEAN replace)
 {
 	PIRP			irp = new_irp(IRP_MJ_SET_INFORMATION, 0, &o->file);
@@ -703,6 +737,7 @@ static NTSTATUS stranger(const char *how)
 	ULONG		n = disk.sector, writes, trims = 0, got;
 	uint64_t	at = 0;
 	NTSTATUS	s;
+	PMDL		mdl;
 	BOOLEAN		swap = !strncmp(how, "swap-", 5);	/* only the disk knows, at the next request */
 	BOOLEAN		silent = !strncmp(how, "silent-", 7);	/* nobody says anything, a count changes */
 	BOOLEAN		same = !strcmp(how += swap ? 5 : silent ? 7 : 0, "same"), dismounted = !strcmp(how, "dismount");
@@ -723,8 +758,15 @@ static NTSTATUS stranger(const char *how)
 	check(NT_SUCCESS(open_at(&v, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0)), "volume");
 	check(NT_SUCCESS(flush(&v)), "vidage");
 	check(disk.log_last && disk.log_next, "journal vu");
+	fill(0, 100000, 4);
+	o.file.Flags |= FO_WRITE_THROUGH;
+	check(NT_SUCCESS(write_begin(&o, data, 100000, 1000, &mdl)) && NT_SUCCESS(write_end(&o, 100000, 1000, mdl)), "ecriture en deux temps");
+	o.file.Flags &= ~FO_WRITE_THROUGH;
+	check(!dirty_pages(), "ecriture en deux temps, enregistree");
+	check(NT_SUCCESS(read_at(&o, sector, 4096, 50000, FALSE, &got)) && !memcmp(sector, data + 49000, 4096), "ecriture en deux temps, relue");
 	fill(0, 900000, 2);
 	check(NT_SUCCESS(write_at(&o, data, 900000, 4096, FALSE)), "ecriture gardee en memoire");
+	check(NT_SUCCESS(write_begin(&o, data, 70000, 8192, &mdl)), "ecriture en deux temps, debut");
 
 	if (dismounted) {
 		check(NT_SUCCESS(fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got)), "demontage force");
@@ -781,6 +823,7 @@ static NTSTATUS stranger(const char *how)
 	fill(0, 65536, 3);
 	check(NT_SUCCESS(write_at(&o, data, 65536, 0, TRUE)) == same, "ecriture directe");
 	check(NT_SUCCESS(write_at(&o, data, 65536, 65536, FALSE)) == same, "ecriture par le cache");
+	check(NT_SUCCESS(write_end(&o, 70000, 8192, mdl)) == same, "ecriture en deux temps, fin");
 	check(NT_SUCCESS(set_size(&o, 5000000)) == same, "taille");
 	check(NT_SUCCESS(flush(&o)) == same, "vidage du fichier");
 	lazy_writer(1);

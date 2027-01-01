@@ -187,11 +187,12 @@ public static class Busy {
     stop = true; foreach (var x in t) x.Join();
     return files + ", " + errors + ", " + wrong; }
   // four files stay open and grow through the cache, then the volume is dismounted: all that was accepted must be there
-  public static string Accepted(string volume, string top, int turns) {
+  // share: the same files through the file sharing of Windows, which waits for each write
+  public static string Accepted(string volume, string top, int turns, string share) {
     long writes = 0; int errors = 0, wrong = 0, late = 0; string first = "";
     for (int turn = 0; turn < turns; turn++) { var done = new long[4]; var t = new Thread[4]; int go = turn; bool down = false;
-      for (int k = 0; k < 4; k++) { int w = k; t[k] = new Thread(() => { try { using (var f = new FileStream(top + go + "-" + w, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1))
-          for (var b = new byte[3000]; ; ) { for (int i = 0; i < b.Length; i++) b[i] = (byte)((done[w] + i) * 31 >> 3); bool after = Volatile.Read(ref down); f.Write(b, 0, b.Length); done[w] += b.Length; Interlocked.Increment(ref writes); if (after) { Interlocked.Increment(ref late); break; } } }
+      for (int k = 0; k < 4; k++) { int w = k; t[k] = new Thread(() => { try { using (var f = new FileStream((share ?? top) + go + "-" + w, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1, share == null ? FileOptions.None : FileOptions.WriteThrough))
+          for (var b = new byte[share == null ? 3000 : 90000]; ; ) { for (int i = 0; i < b.Length; i++) b[i] = (byte)((done[w] + i) * 31 >> 3); bool after = Volatile.Read(ref down); f.Write(b, 0, b.Length); done[w] += b.Length; Interlocked.Increment(ref writes); if (after) { Interlocked.Increment(ref late); break; } } }
         catch (Exception e) { Interlocked.Increment(ref errors); lock (t) if (first == "") first = (e.HResult & 0xffff) + ""; } }); t[k].Start(); }
       Thread.Sleep(40 + turn * 7 % 150); int n;
       using (var v = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) if (!DeviceIoControl(v, 0x90020, null, 0, null, 0, out n, IntPtr.Zero)) return "demontage refuse " + Marshal.GetLastWin32Error();
@@ -203,13 +204,15 @@ public static class Busy {
 Check 'formatage' "$(& $Files\volfmt_test.exe "$env:ProgramFiles\XFS for Windows\xfsfmt.dll" '\??\V:' VIDE 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 1
 $n = 0; Check 'vidages : fichiers, refus, faux' ([Busy]::Run('V:', 'V:\vidages', 45, $false, [ref]$n)) '*, 0, 0'; Check 'vidages, nombre' ($n -gt 20) True; "  $n vidages"
 $n = 0; "  demontages : fichiers, refus : $([Busy]::Run('V:', 'V:\demontages', 20, $true, [ref]$n))"; Check 'demontages, nombre' ($n -gt 10) True; "  $n demontages"
-Check 'ecrit pendant un demontage force : accepte donc garde' ([Busy]::Accepted('V:', 'V:\garde', 60)) '*, 240 refus *, 0 acceptees apres, 0 fichiers faux'
+Check 'ecrit pendant un demontage force : accepte donc garde' ([Busy]::Accepted('V:', 'V:\garde', 60, [NullString]::Value)) '*, 240 refus *, 0 acceptees apres, 0 fichiers faux'
+New-SmbShare essai V:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Null
+Check 'de meme par un partage' ([Busy]::Accepted('V:', 'V:\partage', 30, '\\localhost\essai\partage')) '*, 120 refus *, 0 acceptees apres, 0 fichiers faux'; Remove-SmbShare essai -Force
 Check 'verification' (Uxfs "$env:ProgramFiles\XFS for Windows\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *'; Disk VIDE detach
 
 Title 'peripheriques gardes en memoire apres le demontage'
 # mounts and dismounts several times; returns the number of devices that stay
 function Kept($open, $close) {
-  foreach ($i in 0..6) { & $open; Set-Content V:\tour $i; if ((Get-Content V:\tour) -ne "$i") { return "tour $i : volume absent" }; & $close; Start-Sleep 2; if (!$i) { $count = [Devices]::Count() } }
+  foreach ($i in 0..6) { & $open | Out-Host; Set-Content V:\tour $i; if ((Get-Content V:\tour) -ne "$i") { return "tour $i : volume absent" }; & $close | Out-Host; Start-Sleep 2; if (!$i) { $count = [Devices]::Count() } }
   Start-Sleep 3; [Devices]::Count() - $count }
 $coffre = { $u = Unlock $Files\coffre.hc V }; $ferme = { $u = Lock V }
 $xfs = Kept $coffre $ferme; & $coffre; "  $(cmd /c 'format V: /FS:NTFS /Q /Y 2>&1' | select -Last 1)"; & $ferme; $ntfs = Kept $coffre $ferme
