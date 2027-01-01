@@ -7,7 +7,6 @@ permissions: { contents: read }
 env: { VERACRYPT: 1.26.24 }
 jobs:
   build:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -22,7 +21,6 @@ jobs:
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
-    if: false
     strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ], part: [ outils, chiffre, veracrypt ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -40,7 +38,7 @@ jobs:
   # what the tools of Windows made, read by Linux
   linux:
     needs: volumes
-    if: false
+    if: always()
     strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -54,9 +52,9 @@ jobs:
               sudo mount "$p" /mnt/x; (cd /mnt/x; sha256sum -c sums.txt 2>&1 | grep -c ': OK$'); wrong=$(cd /mnt/x; sha256sum -c sums.txt 2>/dev/null | grep -vc ': OK$' || true); df -m /mnt/x; sudo umount /mnt/x
               sudo xfs_repair -n "$p" >r 2>&1 && [ "$wrong" = 0 ] && echo "OK     $f" || { echo "ECHEC  $f"; tail -20 r; bad=1; }; done; sudo losetup -d "$L"; done; exit $bad
   coupure:
-    strategy: { fail-fast: false, matrix: { coupe: [ melange ], essai: [ 1, 2 ] } }
+    strategy: { fail-fast: false, matrix: { coupe: [ taille, verrou ] } }
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
