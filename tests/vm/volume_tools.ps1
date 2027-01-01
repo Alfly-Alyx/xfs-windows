@@ -99,9 +99,11 @@ public static class Devices {
 '@
 $MiB = 1MB
 "$([Environment]::OSVersion.Version) ; $(bcdedit | Select-String testsigning)"
-$p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; Check 'VeraCrypt' $p.ExitCode '[03]*'
 . $PSScriptRoot\guest\install.ps1; $kit = "$Files\XFS for Windows"
-Check 'installation, commandes du README' (Steps $kit 0) 0
+# another test of the same batch may have installed them already
+if ((Get-Service xfsfsd -EA 0).Status -ne 'Running') {
+  $p = Start-Process msiexec -ArgumentList "/i `"$VeraCrypt`" /qn /norestart ACCEPTLICENSE=YES" -Wait -PassThru; Check 'VeraCrypt' $p.ExitCode '[03]*'
+  Check 'installation, commandes du README' (Steps $kit 0) 0 }
 Check 'driver' (Get-Service xfsfsd).Status Running
 $vc = "$env:ProgramFiles\VeraCrypt"
 function Lock($letter, $force) {

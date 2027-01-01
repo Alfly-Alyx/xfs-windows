@@ -17,11 +17,22 @@ jobs:
           for i in 1 2 3; do sudo timeout 240 apt-get update >/dev/null && break; done
           sudo apt-get install -y make clang lld llvm gcc-mingw-w64-x86-64-posix osslsigncode openssl fdisk qemu-utils xfsprogs cryptsetup-bin lvm2 >/dev/null
           make -j"$(nproc)" ${{ github.ref_name == 'volumes/profile' && 'STATS=1' || '' }} driver files build/uxfs_test.exe build/volfmt_test.exe >build.log 2>&1 || { tail -30 build.log; exit 1; }
-          mkdir files; cp -r 'build/XFS for Windows' build/uxfs_test.exe build/volfmt_test.exe files; sudo tests/vm/${{ github.ref_name == 'volumes/luks' && 'volume_luks.sh' || 'volume_disks.sh' }} files; ls -l files
+          mkdir files; cp -r 'build/XFS for Windows' build/uxfs_test.exe build/volfmt_test.exe files
+          if [[ $GITHUB_REF_NAME == volumes/batch* ]]; then
+            sudo tests/vm/volume_luks.sh files; cp -r . ../probe; mkdir files/size
+            (cd ../probe; git apply tests/vm/probe.patch; make -j"$(nproc)" driver files build/uxfs_test.exe build/volfmt_test.exe >build.log 2>&1 || { tail -30 build.log; exit 1; }
+             cp -r 'build/XFS for Windows' build/uxfs_test.exe build/volfmt_test.exe "$OLDPWD/files/size"); sudo bash tests/vm/resize_disk.sh files/size
+            # the same driver, without what holds the first sectors back: does this alone make BitLocker fail?
+            cp -r . ../before; mkdir files/before
+            (cd ../before; sed -i 's/vcb->vol && xc_hold_start(vcb->vol, job->on)/0/' driver/mask.c; if grep -q xc_hold_start driver/mask.c; then exit 1; fi; make -j"$(nproc)" driver files >build.log 2>&1 || { tail -30 build.log; exit 1; }
+             cp -r 'build/XFS for Windows' build/uxfs_test.exe build/volfmt_test.exe "$OLDPWD/files/before")
+          fi
+          sudo tests/vm/${{ github.ref_name == 'volumes/luks' && 'volume_luks.sh' || 'volume_disks.sh' }} files; ls -l files
       - uses: actions/cache/save@v4
         with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   volumes:
     needs: build
+    if: ${{ !startsWith(github.ref_name, 'volumes/batch') }}
     strategy: { fail-fast: false, matrix: { os: [ windows-2022, windows-2025 ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -35,3 +46,22 @@ jobs:
           $test = switch ($env:GITHUB_REF_NAME) { 'volumes/limits' { 'volume_limits' } 'volumes/unplug' { 'volume_limits' } 'volumes/luks' { 'volume_luks' } 'volumes/activate' { 'volume_activate' } 'volumes/speed' { 'speed' } 'volumes/policy' { 'policy' } 'volumes/profile' { 'profile' } 'volumes/refused' { 'refused' } 'volumes/memory' { 'memory' } 'volumes/letters' { 'letters' } 'volumes/full' { 'full' } 'volumes/starved' { 'starved' } 'volumes/two' { 'pair' } default { 'volumes' } }
           $more = @{}; if ($env:GITHUB_REF_NAME -eq 'volumes/unplug') { $more.Unplug = $true }
           & ./tests/vm/watch.ps1 "$pwd\tests\vm\$test.ps1" -Files $pwd\files -VeraCrypt $pwd\vc.msi @more
+  # volumes/batch: every test, one after the other, on one Windows Server 2022; volumes/batch-2025 on 2025
+  batch:
+    needs: build
+    if: ${{ startsWith(github.ref_name, 'volumes/batch') }}
+    strategy: { fail-fast: false, matrix: { part: [ all, size, before ] } }
+    runs-on: ${{ github.ref_name == 'volumes/batch-2025' && 'windows-2025' || 'windows-2022' }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: { path: files, key: "volumes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - shell: powershell
+        run: |
+          curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
+          # the driver of the second machine also answers the questions of volume_resize.ps1
+          if ('${{ matrix.part }}' -eq 'size') { $files = "$pwd\files\size"; $tests = 'volume_resize:Part refus', 'volume_resize:Part chiffre' }
+          elseif ('${{ matrix.part }}' -eq 'before') { $files = "$pwd\files\before"; $tests = 'activate_busy:Rounds 60' }
+          else { $files = "$pwd\files"; $tests = 'pair', 'starved', 'share', 'activate_busy:Rounds 60', 'full', 'refused', 'volumes', 'volume_activate', 'volume_limits', 'volume_limits:Unplug', 'memory', 'volume_luks' }
+          & ./tests/vm/batch.ps1 -Files $files -VeraCrypt $pwd\vc.msi -Tests $tests

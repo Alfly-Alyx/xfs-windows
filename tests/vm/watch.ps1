@@ -1,9 +1,9 @@
 # watch.ps1 test.ps1 ... : runs a test in another process and shows its output. When nothing comes
 # for some minutes, says which threads of the kernel wait in xfsfsd (offsets of xfsfsd-debug.sys):
 # without this, a test that never ends leaves no log at all.
-param($Test, $Files, $VeraCrypt, $Silence = 420, $Longest = 3000, [switch]$Unplug)
+param($Test, $Files, $VeraCrypt, $Silence = 420, $Longest = 3000, [switch]$Unplug, $More)
 $ProgressPreference = 'SilentlyContinue'; $out = "$pwd\sortie-essai.txt"; New-Item $out -Force | Out-Null
-$p = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$Test`" -Files `"$Files`" -VeraCrypt `"$VeraCrypt`" $(if ($Unplug) { '-Unplug' })" -RedirectStandardOutput $out -NoNewWindow -PassThru; $h = $p.Handle
+$p = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$Test`" -Files `"$Files`" -VeraCrypt `"$VeraCrypt`" $(if ($Unplug) { '-Unplug' }) $(if ($More) { "-$More" })" -RedirectStandardOutput $out -NoNewWindow -PassThru; $h = $p.Handle
 $f = New-Object IO.StreamReader ([IO.File]::Open($out, 'Open', 'Read', 'ReadWrite, Delete')), ([Console]::OutputEncoding)
 $begin = $last = Get-Date
 while ($true) {
@@ -31,4 +31,4 @@ if (!(Test-Path $kd)) { choco install windows-sdk-10-version-2004-windbg -y --no
 if (Test-Path $kd) {
   $k = Start-Process $kd "-z `"$pwd\noyau.dmp`" -y srv*C:\symboles*https://msdl.microsoft.com/download/symbols -c `"lm m xfsfsd; !stacks 2 xfsfsd; !locks; !stacks 2 fvevol; q`"" -RedirectStandardOutput pile.txt -NoNewWindow -PassThru
   if (!$k.WaitForExit(400000)) { $k.Kill() }; Get-Content pile.txt | select -First 900 } else { '  pas de kd.exe' }
-exit 1
+exit 99

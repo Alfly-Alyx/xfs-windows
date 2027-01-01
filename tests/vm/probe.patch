@@ -1,0 +1,418 @@
+diff --git a/core/journal.c b/core/journal.c
+index 6a891b2..8d759e6 100644
+--- a/core/journal.c
++++ b/core/journal.c
+@@ -4,6 +4,8 @@
+  * xfs_buf_item.c). The principle is in journal.h.
+  */
+ #include "xfs_log_recover.h"
++#include <stdio.h>
++int xc_kill_vol(void *vol);
+ #include "disk.h"
+ #include "journal.h"
+ #include "xfs_ag_resv.h"
+@@ -78,6 +80,8 @@ fail(
+ 	struct journal		*j,
+ 	int			error)
+ {
++	if (error && !j->error)
++		fprintf(stderr, "JOURNAL %d from %lx", error, (long)((char *)__builtin_return_address(0) - (char *)xc_kill_vol));
+ 	if (!j->error)
+ 		j->error = error;
+ }
+diff --git a/core/resize.c b/core/resize.c
+index 773e0b5..2953b73 100644
+--- a/core/resize.c
++++ b/core/resize.c
+@@ -172,7 +172,7 @@ do_resize(
+ 		if (error == -ENOSPC) {
+ 			/* what the preparation changed is right: keep it */
+ 			error = xfs_trans_commit(tp);
+-			return error ? xc_op_done(vol, true, error) : -ENOSPC;
++			return error ? (fprintf(stderr, "GROW step 1, %d", error), xc_op_done(vol, true, error)) : -ENOSPC;
+ 		}
+ 		if (error)
+ 			return xc_op_cancel(vol, tp, error);
+@@ -184,7 +184,7 @@ do_resize(
+ 			error = xfs_trans_alloc(mp, &M_RES(mp)->tr_growdata, 0, 0, 0, &tp);
+ 		if (error) {
+ 			xfs_perag_put(pag);
+-			return xc_op_done(vol, true, error);
++			return (fprintf(stderr, "GROW step 2, %d", error), xc_op_done(vol, true, error));
+ 		}
+ 		mp->m_maxagi = maxagi;
+ 	}
+@@ -204,7 +204,7 @@ do_resize(
+ 		}
+ 		xfs_perag_put(pag);
+ 		if (error)
+-			return xc_op_done(vol, true, error);
++			return (fprintf(stderr, "GROW step 3, %d", error), xc_op_done(vol, true, error));
+ 		if (id.nfree)
+ 			xfs_trans_mod_sb(tp, XFS_TRANS_SB_FDBLOCKS, id.nfree);
+ 	}
+@@ -217,7 +217,7 @@ do_resize(
+ 	if (!error)
+ 		error = xc_write_copies(vol, old);
+ 	if (error)
+-		return xc_op_done(vol, true, error);
++		return (fprintf(stderr, "GROW step 4, %d", error), xc_op_done(vol, true, error));
+ 
+ 	if (sb->sb_imax_pct)
+ 		M_IGEO(mp)->maxicount = XFS_FSB_TO_INO(mp,
+@@ -228,7 +228,7 @@ do_resize(
+ 		error = xfs_ag_resv_init(pag, NULL);
+ 		xfs_perag_put(pag);
+ 		if (error && error != -ENOSPC)
+-			return xc_op_done(vol, true, error);
++			return (fprintf(stderr, "GROW step 5, %d", error), xc_op_done(vol, true, error));
+ 	}
+ 	return 0;
+ }
+diff --git a/core/xfs_core.c b/core/xfs_core.c
+index 56d16dd..f7c9e3f 100644
+--- a/core/xfs_core.c
++++ b/core/xfs_core.c
+@@ -110,6 +110,7 @@ int
+ xc_kill_vol(
+ 	struct xc_vol		*vol)
+ {
++	fprintf(stderr, "KILL by %lx assert %d memory %d journal %d", (long)((char *)__builtin_return_address(0) - (char *)xc_kill_vol), assert_failed, xc_no_memory, vol->journal.error);
+ 	if (assert_failed)
+ 		xc_disk_damaged(vol->xi.data.fd);
+ 	assert_failed = false;
+@@ -123,6 +124,8 @@ xc_checked(
+ 	struct xc_vol		*vol,
+ 	int			error)
+ {
++	if (error < 0 && error != -ENOENT && error != -ENOSPC && error != -EBUSY && error != -EINVAL)
++		fprintf(stderr, "ERROR %d from %lx", error, (long)((char *)__builtin_return_address(0) - (char *)xc_kill_vol));
+ 	if (xc_error(error) == XC_CORRUPT)
+ 		xc_disk_damaged(vol->xi.data.fd);
+ 	return error;
+diff --git a/driver/disk.c b/driver/disk.c
+index 9ee8965..b505299 100644
+--- a/driver/disk.c
++++ b/driver/disk.c
+@@ -469,9 +469,15 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
+ 	FOR_VOLUME(STAT_IOCTL, disk_ioctl(vcb->target, code, in, in_len, out, out_len));
+ }
+ 
++extern ULONG probe_mode;
++
+ NTSTATUS
+ vol_write(struct vcb *vcb, PVOID buf, ULONG len, ULONGLONG off)
+ {
++	LARGE_INTEGER	wait = { .QuadPart = -10000LL * (probe_mode >> 8) };
++
++	if (probe_mode >> 8)
++		KeDelayExecutionThread(KernelMode, FALSE, &wait);
+ 	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
+ 			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
+ 			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
+diff --git a/driver/krt.c b/driver/krt.c
+index ceadb7f..72e8f08 100644
+--- a/driver/krt.c
++++ b/driver/krt.c
+@@ -242,6 +242,11 @@ int __mingw_vfprintf(FILE *f, const char *fmt, va_list ap)
+ 	UNREFERENCED_PARAMETER(f);
+ 	_vsnprintf(line, sizeof(line) - 1, fmt, ap);
+ 	line[sizeof(line) - 1] = '\0';
++	if (strstr(line, "Badness"))
++		return 0;
++	for (const char *c = line; *c; c++)
++		__asm__ volatile("outb %0, $0xe9" : : "a"((unsigned char)*c));
++	__asm__ volatile("outb %0, $0xe9" : : "a"((unsigned char)'\n'));
+ 	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
+ 		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
+ 		   "xfsfsd: %s\n", line);
+diff --git a/driver/main.c b/driver/main.c
+index f0e5464..817ca87 100644
+--- a/driver/main.c
++++ b/driver/main.c
+@@ -238,10 +238,154 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+ 	log_damaged(vcb);
+ }
+ 
++/* --- tests/vm/probe.patch, only in the builds of the tests: what Windows asks a mounted volume --- */
++
++void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
++static char		*probe_text;
++static ULONG		probe_len;
++static FAST_MUTEX	probe_lock;
++ULONG			probe_mode;		/* 1: XFS does not grow under BitLocker; 2: BitLocker waits 4 s; 4: XFS grows too early; / 256: ms before each write */
++#define PROBE_MAX	(256 << 10)
++#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
++#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
++
++struct probe { char line[256]; ULONG n; };
++
++static void
++probe_text_add(struct probe *p, const char *s)
++{
++	while (*s && p->n < sizeof(p->line) - 1)
++		p->line[p->n++] = *s++;
++}
++
++static void
++probe_hex(struct probe *p, ULONGLONG v, int digits)
++{
++	while (digits-- > 0 && p->n < sizeof(p->line) - 1)
++		p->line[p->n++] = "0123456789abcdef"[v >> (digits * 4) & 15];
++}
++
++/* before the request: the buffer is shared with the answer */
++static BOOLEAN
++probe_begin(PDEVICE_OBJECT dev, PIRP irp, struct probe *p)
++{
++	PIO_STACK_LOCATION	sp = SP(irp);
++	UNICODE_STRING		*name;
++	PUCHAR			in = irp->AssociatedIrp.SystemBuffer;
++	ULONG			i, start, len = 0, code;
++
++	p->n = 0;
++	if (dev == global.device || !probe_text)
++		return FALSE;
++	if (sp->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
++	    sp->MinorFunction != IRP_MN_USER_FS_REQUEST && sp->MinorFunction != IRP_MN_KERNEL_CALL)
++		return FALSE;
++	if (sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL &&
++	    sp->MajorFunction != IRP_MJ_DEVICE_CONTROL &&
++	    sp->MajorFunction != IRP_MJ_QUERY_VOLUME_INFORMATION)
++		return FALSE;
++	if (NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name))) {
++		for (start = i = name->Length / sizeof(WCHAR); i && name->Buffer[i - 1] != '\\'; i--)
++			start = i - 1;
++		for (i = start; i < name->Length / sizeof(WCHAR) && p->n < 40; i++)
++			p->line[p->n++] = (char)name->Buffer[i];
++		ExFreePool(name);
++	}
++	if (sp->MajorFunction == IRP_MJ_QUERY_VOLUME_INFORMATION) {
++		probe_text_add(p, " info ");
++		probe_hex(p, sp->Parameters.QueryVolume.FsInformationClass, 2);
++		if (sp->Parameters.QueryVolume.FsInformationClass == FileFsAttributeInformation) {
++			probe_text_add(p, resizer_of(irp) != RESIZER_NONE ? " NTFS pid " : " XFS pid ");
++			probe_hex(p, (ULONG)(ULONG_PTR)PsGetCurrentProcessId(), 8);
++		}
++		return TRUE;
++	}
++	code = sp->Parameters.DeviceIoControl.IoControlCode;
++	probe_text_add(p, sp->MajorFunction == IRP_MJ_DEVICE_CONTROL ? " ioctl " : " fsctl ");
++	probe_hex(p, code, 8);
++	if (irp->RequestorMode == KernelMode)
++		probe_text_add(p, " noyau");
++	if ((probe_mode & 2) && irp->RequestorMode == KernelMode && code == FSCTL_GET_RETRIEVAL_POINTERS &&
++	    sp->FileObject && FCB(sp->FileObject) && FCB(sp->FileObject)->kind == FCB_VOLUME) {
++		LARGE_INTEGER	wait = { .QuadPart = -40000000LL };
++
++		probe_note("BitLocker attend", 0, 0);
++		KeDelayExecutionThread(KernelMode, FALSE, &wait);
++	}
++	if (code == FSCTL_GET_RETRIEVAL_POINTERS && sp->FileObject && FCB(sp->FileObject)) {
++		probe_text_add(p, FCB(sp->FileObject)->kind == FCB_VOLUME ? " volume" : FCB(sp->FileObject)->kind == FCB_FILE ? " fichier " : " dossier ");
++		if (FCB(sp->FileObject)->kind != FCB_VOLUME)
++			probe_hex(p, FCB(sp->FileObject)->st.ino, 8);
++	}
++	probe_text_add(p, " in ");
++	if (in && (code & 3) == METHOD_BUFFERED)
++		len = min(sp->Parameters.DeviceIoControl.InputBufferLength, 48);
++	for (i = 0; i < len; i++)
++		probe_hex(p, in[i], 2);
++	return TRUE;
++}
++
++static void
++probe_end(struct probe *p, NTSTATUS status, BOOLEAN sent)
++{
++	probe_text_add(p, sent ? " below " : " = ");
++	probe_hex(p, (ULONG)status, 8);
++	probe_text_add(p, "\n");
++	ExAcquireFastMutex(&probe_lock);
++	if (probe_len + p->n <= PROBE_MAX) {
++		RtlCopyMemory(probe_text + probe_len, p->line, p->n);
++		probe_len += p->n;
++	}
++	ExReleaseFastMutex(&probe_lock);
++}
++
++void
++probe_note(const char *what, NTSTATUS status, ULONGLONG value)
++{
++	struct probe	p = { .n = 0 };
++
++	probe_text_add(&p, "fsctl driver ");
++	probe_text_add(&p, what);
++	probe_text_add(&p, " ");
++	probe_hex(&p, value, 12);
++	probe_end(&p, status, FALSE);
++}
++
++/* on \Xfs. TRUE: it was for the tests */
++static BOOLEAN
++probe_control(PDEVICE_OBJECT dev, PIRP irp, NTSTATUS *status)
++{
++	PIO_STACK_LOCATION	sp = SP(irp);
++	ULONG			code = sp->Parameters.FileSystemControl.FsControlCode, len;
++
++	if (dev != global.device || sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL ||
++	    sp->MinorFunction != IRP_MN_USER_FS_REQUEST ||
++	    (code != FSCTL_PROBE_READ && code != FSCTL_PROBE_MODE))
++		return FALSE;
++	*status = STATUS_INVALID_PARAMETER;
++	if (!irp->AssociatedIrp.SystemBuffer)
++		return TRUE;
++	if (code == FSCTL_PROBE_MODE) {
++		if (sp->Parameters.FileSystemControl.InputBufferLength != sizeof(ULONG))
++			return TRUE;
++		probe_mode = *(PULONG)irp->AssociatedIrp.SystemBuffer;
++	} else {
++		ExAcquireFastMutex(&probe_lock);
++		len = min(probe_len, sp->Parameters.FileSystemControl.OutputBufferLength);
++		RtlCopyMemory(irp->AssociatedIrp.SystemBuffer, probe_text, len);
++		probe_len = 0;
++		ExReleaseFastMutex(&probe_lock);
++		irp->IoStatus.Information = len;
++	}
++	*status = STATUS_SUCCESS;
++	return TRUE;
++}
++
+ static NTSTATUS NTAPI
+ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+ {
+-	BOOLEAN		sent = FALSE;
++	BOOLEAN		sent = FALSE, seen = FALSE;
++	struct probe	probe;
+ 	NTSTATUS	status;
+ 
+ 	STAT_BEGIN(begun);
+@@ -249,13 +393,17 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+ 	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
+ #endif
+ 	FsRtlEnterFileSystem();
++	seen = probe_begin(dev, irp, &probe);
+ 	irp->IoStatus.Information = 0;
+ 	__try {
+-		status = handle(dev, irp, &sent);
++		if (!probe_control(dev, irp, &status))
++			status = handle(dev, irp, &sent);
+ 	} __except (filter(GetExceptionCode())) {
+ 		status = GetExceptionCode();
+ 		irp->IoStatus.Information = 0;
+ 	}
++	if (seen)
++		probe_end(&probe, status, sent);
+ 	if (!sent) {
+ 		tell_windows(dev, irp);
+ 		irp->IoStatus.Status = status;
+@@ -338,6 +486,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+ 	int		i, error = 0;
+ 
+ 	global.driver = driver;
++	ExInitializeFastMutex(&probe_lock);
++	probe_text = ExAllocatePoolWithTag(NonPagedPoolNx, PROBE_MAX, TAG_FSD);
+ 	read_settings(registry);
+ 	InitializeListHead(&global.vcbs);
+ 	InitializeListHead(&global.closes);
+diff --git a/driver/resize.c b/driver/resize.c
+index 0c569a2..cfbdcaa 100644
+--- a/driver/resize.c
++++ b/driver/resize.c
+@@ -8,6 +8,8 @@
+  * nobody else, get the name NTFS, and the few numbers of NTFS that they compute with.
+  */
+ #include "fsd.h"
++void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
++extern ULONG probe_mode;
+ 
+ /* --- Who asks --- */
+ 
+@@ -282,6 +284,19 @@ do_shrink(void *arg)
+ 
+ /* --- Requests --- */
+ 
++static void
++probe_reserved(void *ctx)
++{
++	struct vcb	*vcb = ctx;
++	ULONG		i;
++
++	for (i = 0; i < vcb->nr_areas; i++)
++		trace("BitLocker at KiB", (ULONG)(vcb->areas[i].off >> 10));
++	if (vcb->vol)
++		trace("protected by XFS", xc_reserved(vcb->vol, vcb->areas, vcb->nr_areas));
++}
++
++
+ /* vcb->lock is held */
+ static NTSTATUS
+ can_resize(struct vcb *vcb)
+@@ -337,6 +352,7 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
+ 		vcb->no_memory = FALSE;
+ 		return STATUS_INSUFFICIENT_RESOURCES;
+ 	}
++	core_run(probe_reserved, vcb);
+ 	if (!known || !vcb->nr_areas)
+ 		return STATUS_NOT_SUPPORTED;
+ 	for (i = 0; i < vcb->nr_areas; i++)
+@@ -417,6 +433,9 @@ grow_later(struct vcb *vcb)
+ 	KeQuerySystemTimePrecise(&now);
+ 	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
+ 	status = proof(vcb, vcb->proven, to, FALSE, &changed);
++	probe_note(changed ? "place chiffree" : "place pas encore chiffree", status, to);
++	if (probe_mode & 1)
++		return;
+ 	if (NT_SUCCESS(status) && changed)
+ 		status = commit(vcb, TRUE);
+ 	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
+@@ -430,11 +449,13 @@ grow_later(struct vcb *vcb)
+ 			vcb->grow_to = 0;
+ 		}
+ 		trace("larger under BitLocker", status);
++		trace("after seconds", (ULONG)((now.QuadPart - vcb->grow_since.QuadPart) / 10000000));
+ 	} else if (vcb->grow_to == to && (late ||
+ 			(!NT_SUCCESS(status) && status != STATUS_INSUFFICIENT_RESOURCES))) {
+ 		vcb->grow_to = 0;
+ 		trace("not larger under BitLocker", status);
+ 	}
++	probe_note("XFS agrandi", status, vcb->info.total_blocks);
+ 	ExReleaseResourceLite(&vcb->lock);
+ }
+ 
+@@ -472,6 +493,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+ 	}
+ 	if (NT_SUCCESS(status) && job.disk > vcb->proven)
+ 		status = has_bitlocker(vcb, &later);
++	if (probe_mode & 4)
++		later = FALSE;
+ 	if (NT_SUCCESS(status) && vcb->shrinking)
+ 		core_run(do_end, vcb);
+ 	if (later) {
+@@ -488,6 +511,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+ 	}
+ 	if (NT_SUCCESS(status))
+ 		new_size(vcb, job.disk);
++	probe_note(later ? "agrandir plus tard" : "agrandir", status, vcb->grow_to);
+ 	ExReleaseResourceLite(&vcb->lock);
+ 	return status;
+ }
+diff --git a/driver/write.c b/driver/write.c
+index 70b41ec..0a19ff9 100644
+--- a/driver/write.c
++++ b/driver/write.c
+@@ -1262,7 +1262,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+ 	NTSTATUS		status;
+ 
+ 	STAT_BEGIN(begun);
+-	trace("commit", (ULONG)(ULONG_PTR)vcb);
+ 	status = core_run(do_commit, &job);
+ 
+ 	if (NT_SUCCESS(status))
+@@ -1272,7 +1271,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+ 	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
+ 	    !InterlockedExchange(&vcb->told_lost, 1))
+ 		tell_lost(vcb, NULL);
+-	trace("commit, end", status);
+ 	STAT_END(STAT_COMMIT, begun);
+ 	return status;
+ }
