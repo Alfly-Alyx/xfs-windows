@@ -354,7 +354,7 @@ NTSTATUS overwrite(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 void	set_sizes(struct fcb *fcb, ULONGLONG size);
 /* fcb->resource exclusive */
-NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size);
+NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size, BOOLEAN mapping);
 NTSTATUS flush_file(struct fcb *fcb);
 void tell_lost_file(struct fcb *fcb, PUNICODE_STRING path);
 NTSTATUS flush_volume(struct vcb *vcb, BOOLEAN last);		/* vcb->lock exclusive */

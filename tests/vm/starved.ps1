@@ -48,6 +48,26 @@ public class Starved {
     foreach (var x in t) x.Join(); return s; }
 }
 '@
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.IO.MemoryMappedFiles; using System.Threading;
+public class Tail {
+  // files made shorter, then longer in three ways: 0 SetEndOfFile, 1 a write beyond the end, 2 CreateFileMapping
+  public static string Run(string dir, int how, int count) { string result = "sans fin"; int done = 0, bad = 0; string first = "";
+    var t = new Thread(() => { try { Directory.CreateDirectory(dir); var r = new Random(how); var src = new byte[200000];
+      for (int i = 0; i < count; i++, done++) { r.NextBytes(src); string p = Path.Combine(dir, how + "-" + (i % 50)); int len = 5000 + r.Next(190000), cut = 1 + r.Next(len - 1), more = cut + 1 + r.Next(100000);
+        using (var f = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None, 1)) { f.Write(src, 0, len); if (r.Next(3) == 0) f.Flush(true); }
+        if (r.Next(4) == 0) Thread.Sleep(r.Next(30)); if (r.Next(3) == 0) File.ReadAllBytes(p);
+        using (var f = new FileStream(p, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1)) f.SetLength(cut);
+        if (r.Next(4) == 0) Thread.Sleep(r.Next(30));
+        if (how == 0) using (var f = new FileStream(p, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1)) f.SetLength(more);
+        else if (how == 1) using (var f = new FileStream(p, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1)) { f.Position = more - 1; f.WriteByte(0); }
+        else using (var m = MemoryMappedFile.CreateFromFile(p, FileMode.Open, null, more)) using (var v = m.CreateViewAccessor()) if (v.ReadByte(0) != src[0]) { bad++; first += " debut"; }
+        byte[] b = File.ReadAllBytes(p); int at = 0; while (at < b.Length && b[at] == (at < cut ? src[at] : 0)) at++;
+        if (b.Length != more || at < b.Length) { bad++; if (first.Length < 300) first += " [" + len + " " + cut + " " + more + " : " + b.Length + " faux a " + at + "]"; } }
+      result = bad + " faux sur " + count + first; } catch (Exception e) { result = "arret apres " + done + " : " + e.Message; } });
+    t.IsBackground = true; t.Start(); t.Join(300000); return result == "sans fin" ? "fige apres " + done : result; }
+}
+'@
 function Faults($chance) { if (!$script:can) { return }; if ($chance) { $o = verifier /volatile /faults $chance; if (!$script:told) { $script:told = $true; $o | ? { $_ -match '\S' } | Out-Host } } else { verifier /volatile /flags 0x0 | Out-Null }; Start-Sleep 1 }
 # an error of the flush means that something is still not on the disk; "ok" means that nothing is left
 function Flushed($l = 'V') { foreach ($i in 1..200) { try { Write-VolumeCache $l -EA Stop; return "ok" } catch { $e = "$_"; Start-Sleep -Milliseconds 20 } }; $e }
@@ -61,10 +81,13 @@ Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' FAIM 40
 # Verifier refuses nothing in the first 8 minutes of Windows
 $up = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds; "  Windows demarre depuis $([int]$up) s"; if ($up -lt 510) { Start-Sleep (510 - $up) }
 verifier /querysettings | Out-Host; Injected
+Title 'raccourcir puis rallonger'
+foreach ($how in 0, 1, 2) { Check "$('longueur', 'ecriture apres la fin', 'fichier projete')[$how]" ([Tail]::Run('V:\fins', $how, 1500)) '0 faux sur 1500' }
 # without any refusal: what goes wrong here has another cause. Then NTFS, which judges the test itself.
 foreach ($seed in 1..4) { Title "sans refus, $(if ($seed -eq 4) { 'NTFS' } else { "essai $seed" })"
   $disk, $l = if ($seed -eq 4) { 'NTFS', 'N' } else { 'FAIM', 'V' }
   if ($seed -eq 4) { "create vdisk file=$Files\NTFS.vhdx maximum=3000 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=N' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2; [IO.File]::WriteAllText('N:\garde', 'garde') }
+  if ($seed -eq 4) { foreach ($how in 0, 1, 2) { "  NTFS, rallonger $how : $([Tail]::Run('N:\fins', $how, 1500))" } }
   $s = [Starved]::Run("${l}:", $seed, 4, 1500); "  $(($s | measure Done -Sum).Sum) operations"
   Check 'operations' "$(@($s | % { $_.Wrong }) -join ' ; ')" ''; Check 'vidage' (Flushed $l) ok
   Check 'fichiers faux avant demontage' "$(@($s | % { $_.Check() }) -join ' ; ')" ''; Disk $disk detach

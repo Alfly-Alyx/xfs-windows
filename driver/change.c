@@ -803,7 +803,7 @@ set_basic(struct fcb *fcb, struct ccb *ccb, const FILE_BASIC_INFORMATION *info)
 
 static NTSTATUS
 set_size(struct vcb *vcb, struct fcb *fcb, PFILE_OBJECT file, FILE_INFORMATION_CLASS class,
-	 LONGLONG size)
+	 LONGLONG size, BOOLEAN mapping)
 {
 	struct ccb	*ccb = CCB(file);
 	ULONGLONG	room;
@@ -821,7 +821,7 @@ set_size(struct vcb *vcb, struct fcb *fcb, PFILE_OBJECT file, FILE_INFORMATION_C
 			if ((ULONGLONG)(size - fcb->header.FileSize.QuadPart) > room)
 				status = STATUS_DISK_FULL;
 		} else if (size != fcb->header.FileSize.QuadPart) {
-			status = set_file_size(fcb, file, size);
+			status = set_file_size(fcb, file, size, mapping);
 			if (NT_SUCCESS(status)) {
 				time_now(&fcb->st.ctime);
 				if (!ccb->keep_mtime)
@@ -879,7 +879,8 @@ fsd_set_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	case FileAllocationInformation:
 		if (max < sizeof(LARGE_INTEGER))
 			return STATUS_INFO_LENGTH_MISMATCH;
-		return set_size(vcb, fcb, file, class, ((PLARGE_INTEGER)buf)->QuadPart);
+		return set_size(vcb, fcb, file, class, ((PLARGE_INTEGER)buf)->QuadPart,
+				!!(irp->Flags & IRP_PAGING_IO));
 	case FileBasicInformation:
 		if (max < FIELD_OFFSET(FILE_BASIC_INFORMATION, FileAttributes) + sizeof(ULONG))
 			return STATUS_INFO_LENGTH_MISMATCH;

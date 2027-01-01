@@ -87,6 +87,8 @@ static NTSTATUS set(struct open *o, int class, PVOID buf, ULONG len, struct open
 	sp->Parameters.SetFile.FileInformationClass = class;
 	sp->Parameters.SetFile.FileObject = target ? &target->file : NULL;
 	sp->Parameters.SetFile.ReplaceIfExists = replace;
+	if (mapping)
+		irp->Flags = IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO;
 	s = send(o->vpb->DeviceObject, irp);
 	free_irp(irp);
 	return s;
@@ -1199,7 +1201,10 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 	} else if (!strcmp(op, "truncate") && sscanf(text, "%*s %*s %llu", &off) == 1) {
 		s = open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0);
 		if (NT_SUCCESS(s)) {
+			/* CreateFileMapping(), longer than the file */
+			mapping = off > (ULONGLONG)size_of(a) && rnd(2);
 			s = set_size(&o, off);
+			mapping = FALSE;
 			close(&o);
 		}
 	} else if (!strcmp(op, "replace") && sscanf(text, "%*s %*s %llu %lu", &len, &seed) == 2) {

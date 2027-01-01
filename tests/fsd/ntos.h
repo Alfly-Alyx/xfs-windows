@@ -70,6 +70,7 @@ extern WCHAR		last_report[600];
 /* What the cache still holds: write it (one page out of n), give the files back. */
 void	lazy_writer(ULONG n);
 ULONG	dirty_pages(void);
+extern BOOLEAN	mapping;		/* Windows is creating the section of a file */
 extern BOOLEAN	cache_forgets;		/* a page that can't be written is not tried again */
 void	run_background(void);		/* until it sleeps, or a TRIM lasts */
 extern BOOLEAN	trim_lasts;
