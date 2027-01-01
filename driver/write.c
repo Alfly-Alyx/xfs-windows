@@ -889,7 +889,7 @@ write_in_place(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, 
 		goto out;
 	}
 	ExAcquireResourceSharedLite(&fcb->map_lock, TRUE);
-	if (fcb->mapped && !(vcb->flags & (VCB_LOST | VCB_LOCKED)) &&
+	if (fcb->mapped && !vcb->closing && !(vcb->flags & (VCB_LOST | VCB_LOCKED)) &&
 	    in_place(fcb, off.QuadPart, end)) {
 		touch(fcb, CCB(file));
 		if (!through && !IoIsOperationSynchronous(irp) &&
@@ -1236,7 +1236,8 @@ do_commit(void *arg)
 {
 	struct commit_job	*job = arg;
 
-	job->error = 0;
+	/* the disk has just left: what the caller wants to keep may have been forgotten with it */
+	job->error = !job->vcb->vol && (job->vcb->flags & VCB_LOST) ? -EIO : 0;
 	if (!job->vcb->vol || !job->vcb->writable)
 		return;
 	job->dirty = job->vcb->dirty;
