@@ -1426,16 +1426,20 @@ commit_all(void)
 static void
 trim_all(void)
 {
+	static ULONG	turn;
 	PLIST_ENTRY	e;
 	struct vcb	*vcb, *found;
 
+	/* once per volume: programs can free blocks without end, and the rest of the task waits */
+	turn++;
 	do {
 		found = NULL;
 		ExAcquireResourceSharedLite(&global.lock, TRUE);
 		for (e = global.vcbs.Flink; e != &global.vcbs && !found; e = e->Flink) {
 			vcb = CONTAINING_RECORD(e, struct vcb, link);
-			if (!vcb->freed)
+			if (!vcb->freed || vcb->trim_turn == turn)
 				continue;
+			vcb->trim_turn = turn;
 			vcb->freed = FALSE;
 			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 			if (vcb->trim_on_delete && !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED))) {

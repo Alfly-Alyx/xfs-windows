@@ -247,7 +247,7 @@ def cut(base, trace, opsfile, work, seed, tries, ours):
             for k, off, data in trace[last:c]:
                 if k != b"W":
                     continue
-                unit = sector
+                unit = int(os.environ.get("DECHIRE", sector))
                 for i in range(0, len(data), unit):
                     if r.random() < keep:
                         os.pwrite(f.fileno(), data[i:i + unit], off + i)

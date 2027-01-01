@@ -111,7 +111,8 @@ int host_disk_write(const void *buf, uint32_t len, uint64_t off)
 	DWORD		n;
 
 	host_trace('W', off, buf, len);
-	return !WriteFile(image, buf, len, &n, &at) || n != len;
+	if (!WriteFile(image, buf, len, &n, &at) || n != len) { printf("# HOTE ecriture refusee, erreur %lu\n", GetLastError()); return 1; }
+	return 0;
 }
 
 void host_disk_writable(const char *path)

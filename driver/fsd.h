@@ -184,6 +184,7 @@ struct vcb {				/* extension of the volume device */
 	ULONGLONG	grow_to;		/* waiting for that, */
 	LARGE_INTEGER	grow_since;
 	ULONG		grow_turn;
+	ULONG		trim_turn;
 };
 
 struct global {

@@ -478,14 +478,18 @@ copy_blocks(
 	xfs_extlen_t		count,
 	bool			compare)
 {
-	xfs_extlen_t		most = COPY_BYTES >> vol->mp.m_sb.sb_blocklog, n;
-	uint8_t			*buf = malloc(COPY_BYTES), *other = NULL;
+	uint32_t		size = COPY_BYTES;
+	uint8_t			*buf, *other;
+	xfs_extlen_t		most, n;
 	int			error = 0;
 
-	if (compare)
-		other = malloc(COPY_BYTES);
-	if (!buf || (compare && !other))
-		error = -ENOMEM;
+	/* Windows may have no such piece left, and what has begun must end */
+	while (!(buf = malloc(compare ? 2 * size : size)) && size > XFS_MAX_BLOCKSIZE)
+		size /= 2;
+	if (!buf)
+		return -ENOMEM;
+	other = buf + size;
+	most = size >> vol->mp.m_sb.sb_blocklog;
 	for (; !error && count; from += n, to += n, count -= n) {
 		n = min(count, most);
 		error = raw_read(vol, buf, from, n);
@@ -500,7 +504,6 @@ copy_blocks(
 			error = 1;
 	}
 	free(buf);
-	free(other);
 	return error;
 }
 
