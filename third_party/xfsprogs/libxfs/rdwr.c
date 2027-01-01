@@ -452,6 +452,44 @@ __cache_lookup(
 	return 0;
 }
 
+/*
+ * XFS for Windows: the cache only compares the first place and the length. The blocks of a directory
+ * in several pieces can be freed, and others used again together with the first one: the buffer of
+ * the old pieces would be read and written in their places.
+ */
+static void
+set_maps(
+	struct xfs_buf		*bp,
+	struct xfs_buf_map	*map,
+	int			nmaps)
+{
+	struct xfs_buf_map	*maps = &bp->__b_map;
+	int			i = 0;
+
+	if (bp->b_nmaps == nmaps)
+		while (i < nmaps && bp->b_maps[i].bm_bn == map[i].bm_bn &&
+		       bp->b_maps[i].bm_len == map[i].bm_len)
+			i++;
+	if (i == nmaps)
+		return;
+	if (nmaps > 1) {
+		maps = malloc(nmaps * sizeof(*map));
+		if (!maps) {
+			fprintf(stderr, _("%s: %s can't malloc %u bytes: %s\n"), progname, __FUNCTION__,
+				(unsigned int)(nmaps * sizeof(*map)), strerror(errno));
+			exit(1);
+		}
+	}
+	if (bp->b_maps != &bp->__b_map)
+		free(bp->b_maps);
+	memcpy(maps, map, nmaps * sizeof(*map));
+	bp->b_maps = maps;
+	bp->b_nmaps = nmaps;
+	bp->b_flags &= ~(LIBXFS_B_DISCONTIG | LIBXFS_B_DIRTY | LIBXFS_B_UPTODATE);
+	if (nmaps > 1)
+		bp->b_flags |= LIBXFS_B_DISCONTIG;
+}
+
 static int
 libxfs_getbuf_flags(
 	struct xfs_buftarg	*btp,
@@ -461,6 +499,7 @@ libxfs_getbuf_flags(
 	struct xfs_buf		**bpp)
 {
 	struct xfs_bufkey	key = {NULL};
+	struct xfs_buf_map	map = { .bm_bn = blkno, .bm_len = len };
 	int			ret;
 
 	key.buftarg = btp;
@@ -470,6 +509,7 @@ libxfs_getbuf_flags(
 	ret = __cache_lookup(&key, flags, bpp);
 	if (ret)
 		return ret;
+	set_maps(*bpp, &map, 1);
 
 	if (btp == btp->bt_mount->m_ddev_targp) {
 		(*bpp)->b_pag = xfs_perag_get(btp->bt_mount,
@@ -508,7 +548,7 @@ __libxfs_buf_get_map(
 	struct xfs_buf		**bpp)
 {
 	struct xfs_bufkey	key = {NULL};
-	int			i;
+	int			i, error;
 
 	if (nmaps == 1)
 		return libxfs_getbuf_flags(btp, map[0].bm_bn, map[0].bm_len,
@@ -522,7 +562,10 @@ __libxfs_buf_get_map(
 	key.map = map;
 	key.nmaps = nmaps;
 
-	return __cache_lookup(&key, flags, bpp);
+	error = __cache_lookup(&key, flags, bpp);
+	if (!error)
+		set_maps(*bpp, map, nmaps);
+	return error;
 }
 
 int

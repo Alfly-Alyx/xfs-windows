@@ -654,7 +654,7 @@ move_data(
 
 	if (written && xfs_is_reflink_inode(ip)) {
 		part = map->br_blockcount;
-		error = xc_is_shared(NULL, ip, map->br_startoff, &part, &shared);
+		error = xc_part_shared(NULL, ip, map->br_startoff, &part, &shared);
 		if (error)
 			return error;
 		map->br_blockcount = min(part, map->br_blockcount);
@@ -2283,7 +2283,7 @@ do_begin(
 		error = count_out(vol);
 	if (error)
 		goto fail;
-	if ((int64_t)mp->m_sb.sb_fdblocks < mp->m_withheld + mp->m_alloc_set_aside) {
+	if ((int64_t)mp->m_sb.sb_fdblocks < mp->m_withheld + xfs_trans_promised(mp) + mp->m_alloc_set_aside) {
 		error = -ENOSPC;
 		goto fail;
 	}

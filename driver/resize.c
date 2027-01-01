@@ -254,6 +254,8 @@ do_grow(void *arg)
 	vcb->dirty = TRUE;
 	job->error = xc_grow(vcb->vol, job->bytes, job->disk);
 	xc_get_info(vcb->vol, &vcb->info);
+	/* the margin follows the size */
+	xc_set_promises(vcb->vol, &vcb->reserved, spare_blocks(vcb));
 }
 
 static void
@@ -270,6 +272,8 @@ do_shrink(void *arg)
 	vcb->shrinking = FALSE;
 	vcb->shrink_to = 0;
 	xc_get_info(vcb->vol, &vcb->info);
+	/* the margin follows the size */
+	xc_set_promises(vcb->vol, &vcb->reserved, spare_blocks(vcb));
 }
 
 /* --- Requests --- */
@@ -476,7 +480,7 @@ step(struct vcb *vcb, BOOLEAN *more)
 		}
 	}
 	/* what the programs have written, and that waits in the cache, needs its room */
-	if (NT_SUCCESS(status) && (ULONGLONG)vcb->reserved > vcb->info.free_blocks)
+	if (NT_SUCCESS(status) && vcb->reserved && !room_for(vcb, vcb->reserved))
 		status = STATUS_DISK_FULL;
 	ExReleaseResourceLite(&vcb->lock);
 	return status;

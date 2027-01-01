@@ -53,7 +53,7 @@ public static class Job {
         case 12: Refused(() => Directory.CreateDirectory(f + @"\sous")); break; case 13: Directory.GetFiles(d); break;
         case 14: using (var o = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { o.Lock(0, 1); Refused(() => { using (var p = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) p.Read(new byte[1], 0, 1); }); o.Unlock(0, 1); } break;
         case 15: Refused(() => Directory.Delete(d)); break;
-        case 16: case 20: Refused(() => Directory.GetFiles(l)); break; case 17: Refused(() => Directory.GetFiles(l + @"\sous")); break; case 18: Refused(() => File.ReadAllBytes(l + @"\sous\x")); break; case 19: Refused(() => Directory.Delete(l)); break; } } }
+        case 16: if (Directory.GetDirectories(l).Length != 1) throw new Exception("lien vide"); break; case 20: Refused(() => Directory.GetFiles(l)); break; case 17: Refused(() => Directory.GetFiles(l + @"\sous")); break; case 18: Refused(() => File.ReadAllBytes(l + @"\sous\x")); break; case 19: Refused(() => Directory.Delete(l)); break; } } }
   [StructLayout(LayoutKind.Sequential)] struct Kind { public uint Id; public Guid Vendor; }
   [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)] static extern int OpenVirtualDisk(ref Kind k, string path, uint access, uint flags, IntPtr p, out IntPtr h);
   [DllImport("virtdisk.dll")] static extern int DetachVirtualDisk(IntPtr h, uint flags, uint p);

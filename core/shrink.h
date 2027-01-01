@@ -44,4 +44,7 @@ struct xc_shrink {
 	unsigned int		cycle;
 };
 
+/* trans.c: free blocks that nothing may take, kept for the writes in the cache of Windows */
+int64_t xfs_trans_promised(struct xfs_mount *mp);
+
 #endif

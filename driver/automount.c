@@ -136,7 +136,8 @@ look_for_no_letter(const MOUNTMGR_MOUNT_POINTS *points, ULONG size, struct no_le
  * Makes the mount manager forget the links of this device, then writes them again in its
  * registry key: the volume gets the same letter when it comes back.
  * Without a letter because the user removed it, it has a value "#{...}" there, that the mount
- * manager deletes with the links: written again too.
+ * manager deletes with the links: written again too. With a letter, this value must not stay:
+ * the mount manager also writes it when the letter is deleted here.
  */
 static void
 free_letter(PCUNICODE_STRING device)
@@ -149,6 +150,7 @@ free_letter(PCUNICODE_STRING device)
 	NTSTATUS		status;
 	struct no_letter	before, after;
 	WCHAR			link[100];
+	BOOLEAN			had_letter = FALSE;
 	ULONG			i, len;
 
 	in = fsd_alloc(sizeof(*in) + device->Length);
@@ -176,18 +178,25 @@ free_letter(PCUNICODE_STRING device)
 				continue;
 			RtlCopyMemory(link, (PUCHAR)points + p->SymbolicLinkNameOffset, len);
 			link[len / sizeof(WCHAR)] = 0;
+			if (len == 14 * sizeof(WCHAR) && link[13] == L':' && !_wcsnicmp(link, L"\\DosDevices\\", 12))
+				had_letter = TRUE;
 			RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE,
 				MOUNTED_DEVICES, link, REG_BINARY,
 				(PUCHAR)points + p->UniqueIdOffset, p->UniqueIdLength);
 		}
 		if (NT_SUCCESS(status)) {
 			look_for_no_letter(points, size, &after);
-			if (before.name[0] && !after.name[0] && after.len)
-				RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
-					before.name, REG_BINARY, (PVOID)after.id, after.len);
-			else if (!before.name[0] && after.name[0])
-				RtlDeleteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
-					after.name);
+			if (!had_letter && before.name[0]) {
+				if (!after.name[0] && after.len)
+					RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
+						before.name, REG_BINARY, (PVOID)after.id, after.len);
+			} else {
+				for (i = 0; after.name[0] && i < 8; i++) {
+					RtlDeleteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
+						after.name);
+					look_for_no_letter(points, size, &after);
+				}
+			}
 		}
 		ObDereferenceObject(file);
 	}

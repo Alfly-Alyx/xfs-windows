@@ -19,7 +19,7 @@ index 0b3a262..89d55d6 100644
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
  			disk_write(vcb->target, buf, len, off)));
 diff --git a/driver/main.c b/driver/main.c
-index 6e62848..6848d42 100644
+index 6e62848..803442e 100644
 --- a/driver/main.c
 +++ b/driver/main.c
 @@ -238,10 +238,154 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
@@ -32,7 +32,7 @@ index 6e62848..6848d42 100644
 +static char		*probe_text;
 +static ULONG		probe_len;
 +static FAST_MUTEX	probe_lock;
-+ULONG			probe_mode;		/* 1: XFS does not grow under BitLocker; 2: BitLocker waits 4 s; / 256: ms before each write */
++ULONG			probe_mode;		/* 1: XFS does not grow under BitLocker; 2: BitLocker waits 4 s; 4: XFS grows too early; / 256: ms before each write */
 +#define PROBE_MAX	(256 << 10)
 +#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
 +#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -207,7 +207,7 @@ index 6e62848..6848d42 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index 3da9874..32a645a 100644
+index 6366adc..9c0ad18 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@
@@ -219,7 +219,7 @@ index 3da9874..32a645a 100644
  
  /* --- Who asks --- */
  
-@@ -382,6 +384,9 @@ grow_later(struct vcb *vcb)
+@@ -386,6 +388,9 @@ grow_later(struct vcb *vcb)
  	KeQuerySystemTimePrecise(&now);
  	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
@@ -229,7 +229,7 @@ index 3da9874..32a645a 100644
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -396,6 +401,7 @@ grow_later(struct vcb *vcb)
+@@ -400,6 +405,7 @@ grow_later(struct vcb *vcb)
  		vcb->grow_to = 0;
  		trace("not larger under BitLocker", status);
  	}
@@ -237,7 +237,16 @@ index 3da9874..32a645a 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -440,6 +446,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -432,7 +438,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+ 		vcb->proven = max(min(vcb->size, vcb->coded), vcb->info.total_blocks * vcb->info.block_size);
+ 		trace("encrypted, MiB", (ULONG)(vcb->coded >> 20));
+ 	}
+-	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb);
++	later = NT_SUCCESS(status) && job.disk > vcb->proven && has_bitlocker(vcb) && !(probe_mode & 4);
+ 	if (NT_SUCCESS(status) && vcb->shrinking)
+ 		core_run(do_end, vcb);
+ 	if (later) {
+@@ -449,6 +455,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);

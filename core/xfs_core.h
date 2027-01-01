@@ -151,8 +151,16 @@ int xc_rename(struct xc_inode *from, const char *name, unsigned int len,
  * (xc_map() tells where), before any other changing call. The size grows if needed. Blocks
  * shared with another file are replaced by new ones: the caller first reads what it wants to
  * keep. Neither xc_allocate() nor xc_truncate() touch the dates: see xc_setattr().
+ * promised: blocks of xc_set_promises() that were kept for this very part.
  */
-int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len);
+int xc_allocate(struct xc_inode *ip, uint64_t off, uint64_t len, uint64_t promised);
+/*
+ * *blocks: how many are promised to contents that will be written later. Nothing else takes them,
+ * nor margin more, so that these writes find their place on a full volume.
+ */
+void xc_set_promises(struct xc_vol *vol, const volatile int64_t *blocks, uint64_t margin);
+/* 1 if a part of these bytes uses the blocks of another file too: writing there takes new ones */
+int xc_is_shared(struct xc_inode *ip, uint64_t off, uint64_t len);
 int xc_truncate(struct xc_inode *ip, uint64_t size);
 /*
  * After xc_allocate(), before any other changing call: the disk refused the content. This part

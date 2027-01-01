@@ -174,6 +174,7 @@ do_mount(void *arg)
 		return;
 	}
 	xc_get_info(job->vcb->vol, &job->vcb->info);
+	xc_set_promises(job->vcb->vol, &job->vcb->reserved, spare_blocks(job->vcb));
 	job->vcb->writable = job->vcb->writable && xc_writable(job->vcb->vol);
 }
 

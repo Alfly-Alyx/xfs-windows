@@ -3,7 +3,8 @@
  * xfsalert: when a user logs on, the driver tells Windows again about the damaged XFS volumes that
  * are already there, and Windows offers to repair them. Started by a scheduled task, as SYSTEM.
  * Windows only listens once Explorer runs, for some seconds. /NOW: without waiting, and the exit code
- * tells what was found: XFS volumes, plus 256 for each one that the driver told Windows about.
+ * tells what was found: XFS volumes, plus 256 for each one that the driver told Windows about, plus 65536 times
+ * the last error of a disk that could not be looked at.
  */
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -49,13 +50,17 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 	WCHAR		root[] = L"A:\\", dev[] = L"\\\\.\\A:", fs[32];
 	LONGLONG	t;
 	HANDLE		h;
-	DWORD		n;
+	DWORD		n, error = 0;
 	int		i, found = 0;
+	BOOL		at_once;
 
 	(void)self; (void)before; (void)show;
 	SetErrorMode(SEM_FAILCRITICALERRORS);
+	while (*line == L' ' || *line == L'\t')	/* some remain after the path of the program */
+		line++;
+	at_once = CompareStringOrdinal(line, min(lstrlenW(line), 4), L"/NOW", 4, TRUE) == CSTR_EQUAL;
 	/* a first logon can prepare the account for minutes */
-	for (i = 0; lstrcmpiW(line, L"/NOW") && i < 300; i++) {
+	for (i = 0; !at_once && i < 300; i++) {
 		t = age();
 		if (t >= (LONGLONG)READY)
 			break;
@@ -63,8 +68,13 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 	}
 	for (; root[0] <= L'Z'; root[0]++) {
 		n = GetDriveTypeW(root);
-		if ((n != DRIVE_FIXED && n != DRIVE_REMOVABLE) ||
-		    !GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 32) || lstrcmpW(fs, L"XFS"))
+		if (n != DRIVE_FIXED && n != DRIVE_REMOVABLE)
+			continue;
+		if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 32)) {
+			error = GetLastError();
+			continue;
+		}
+		if (lstrcmpW(fs, L"XFS"))
 			continue;
 		found++;
 		dev[4] = root[0];
@@ -76,5 +86,5 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE before, PWSTR line, int show)
 			found += 256;
 		CloseHandle(h);
 	}
-	return lstrcmpiW(line, L"/NOW") ? 0 : found;
+	return !at_once ? 0 : (int)(error << 16 | found);
 }

@@ -5,8 +5,15 @@
 fsd_write.py ops graine nombre secteur >operations
 fsd_write.py pieces graine nombre secteur bloc >operations : fichiers tres morceles,
     raccourcis puis supprimes pendant que d'autres prennent leurs blocs
+fsd_write.py full graine nombre secteur bloc >operations : jusqu'au dernier bloc libre
+fsd_write.py promised octets noms >operations : ecritures acceptees par le cache, puis des
+    noms qui veulent toute la place, avant que le cache n'ecrive
+fsd_write.py holes morceaux bloc noms >operations : pareil, dans un fichier creux puis dans un
+    fichier deja tres morcele
+fsd_write.py cloned octets >operations : fichier copie par reflink, puis modifie sans place
 fsd_write.py prepare operations dossier : fichiers deja la, dont des copies par
-    reflink (lignes « have ») ; laisse peu de place si PLEIN=octets
+    reflink (lignes « have ») ; laisse peu de place si PLEIN=octets, et en
+    plus EMIETTE=n blocs libres isoles
 fsd_write.py check image operations journal-de-fsd_test
 fsd_write.py cut base trace operations journal-de-fsd_test dossier graine essais
 
@@ -14,6 +21,7 @@ check : l'arbre lu par Linux est celui du modele, xfs_repair ne trouve rien.
 cut : le disque tel qu'une coupure l'aurait laisse. Ce qui a ete enregistre
 (« commit ») et que rien n'a touche depuis doit etre la, intact.
 """
+import ctypes
 import hashlib
 import os
 import random
@@ -126,7 +134,7 @@ class Model:
         elif op == "label":
             self.label = a[0]
             return []
-        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim", "size", "ready", "cut", "give-up"):
+        elif op in ("hash", "sync", "commit", "remount", "lock", "move", "trim", "size", "ready", "cut", "give-up", "quiet"):
             return []
         return a[:1]
 
@@ -305,6 +313,88 @@ def make_pieces(seed, count, sector, bs):
     print("commit")
 
 
+def make_full(seed, count, sector, bs):
+    """Up to the last block: directories are created, then so many names that each one leaves its
+    inode; writes accepted by the cache, whose place others then want. Some room comes back at times."""
+    r = random.Random(seed)
+    files, dirs, n = [], [], 0
+
+    def out(*a):
+        print(*a)
+        if r.random() < .03:
+            print(r.choice(("commit", "commit", "remount", "sync " + files[-1] if files else "commit")))
+
+    def fill():
+        nonlocal n
+        for size in (3000000, 300000, 50000, 5 * bs, bs, bs, bs, bs, 1):
+            for _ in range(2):
+                n += 1
+                files.append(f"bouchon{n}")
+                out("write", files[-1], 0, size, r.randrange(256), r.choice("cct" if size % sector else "cctd"))
+
+    def names(many):
+        nonlocal n
+        for _ in range(many):
+            n += 1
+            d = r.choice(dirs)
+            files.append(f"{d}/{'n' * r.choice((3, 30, 120, 200))}{n}")
+            if r.random() < .6:
+                out("create", files[-1])
+            else:
+                out("write", files[-1], 0, r.choice((1, bs, 3 * bs, 40000)), r.randrange(256), r.choice("cccct"))
+            if r.random() < .15:            # an attribute, or another name, can also want a block
+                n += 1
+                f = r.choice(files[-9:])
+                if r.random() < .6:
+                    out("attr", f, r.choice(("2", "4", "6", "80")))     # 0 would mean "no change"
+                elif r.random() < .5:
+                    files.append(f"{r.choice(dirs)}/{'m' * 90}{n}")
+                    out("link", f, files[-1])
+                else:
+                    files.remove(f)
+                    files.append(f"{r.choice(dirs)}/{'m' * 90}{n}")
+                    out("mv", f, files[-1])
+    for i in range(count):
+        for _ in range(r.randrange(3)):         # accepted, perhaps not written yet
+            n += 1
+            files.append(f"attente{n}")
+            out("write", files[-1], r.choice((0, 0, 5 * bs)), r.choice((bs, 30000, 200000)), r.randrange(256), "c")
+        if r.random() < .8:
+            fill()
+        for _ in range(r.choice((3, 30, 80))):
+            n += 1
+            dirs.append((r.choice(dirs) + "/" if dirs and r.random() < .2 else "") + f"d{n}")
+            dirs[-1] = dirs[-1] if dirs[-1].count("/") < 5 else f"d{n}"
+            out("mkdir", dirs[-1])
+        names(r.choice((40, 200)))
+        for f in r.sample(files, min(3, len(files))):
+            out("append", f, 0, r.choice((1, bs, 100000)), r.randrange(256))
+        for f in r.sample(files, min(3, len(files))):
+            out("hash", f)
+        for _ in range(r.randrange(1, 12)):     # some room comes back
+            f = files.pop(r.randrange(len(files)))
+            out(*(("rm", f, r.choice("dch")) if r.random() < .7 else ("truncate", f, r.choice((0, 1, bs)))))
+        names(r.choice((10, 60)))
+    print("commit")
+
+
+def too_long(top):
+    """Files with blocks after their end."""
+    out, bs = [], os.statvfs(top).f_bsize
+    for d, _, fs in os.walk(top):
+        for f in fs:
+            p = os.path.join(d, f)
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode) or st.st_blocks * 512 <= st.st_size:
+                continue
+            for line in run("xfs_bmap", p).stdout.splitlines()[1:]:
+                part = line.split()
+                if part[2] != "hole" and (int(part[1].strip("[]:").split("..")[1]) + 1) * 512 > -(-st.st_size // bs) * bs:
+                    out.append(f"{f[-40:]} : blocs apres la fin, {line.strip()}, {st.st_size} octets")
+                    break
+    return out
+
+
 def sha(b):
     return hashlib.sha1(b).hexdigest()
 
@@ -391,11 +481,18 @@ def check(img, opsfile, logfile):
         bad.append("montage : " + x.stdout)
     else:
         tree = read_tree(mnt)
+        bad += too_long(mnt)
         run("umount", mnt)
         bad += [f"{p} : en trop" for p in tree if p not in m.t and p != "bourrage"]
         bad += differences(m, tree, m.t)
     print("\n".join(bad[:12]) or f"{len(ops)} operations, {len(m.t)} noms, {len(seen)} relectures, {len(m.failed)} refus")
     return bool(bad)
+
+
+def fallocate(fd, mode, off, size):
+    f = ctypes.CDLL(None, use_errno=True).fallocate64
+    if f(fd, mode, ctypes.c_int64(off), ctypes.c_int64(size)):
+        raise OSError(ctypes.get_errno(), "fallocate")
 
 
 def prepare(opsfile, mnt):
@@ -419,6 +516,9 @@ def prepare(opsfile, mnt):
                 if n > 0:
                     os.posix_fallocate(f.fileno(), f.seek(0, 2), n)
                     os.sync()
+            bs = os.statvfs(mnt).f_bsize
+            for i in range(int(os.environ.get("EMIETTE") or 0)):    # one free block out of two
+                fallocate(f.fileno(), 3, 2 * i * bs, bs)
 
 
 def refusals(log):
@@ -518,11 +618,65 @@ def cut(base, trace, opsfile, log, work, seed, tries):
     return bad
 
 
+def make_promised(data, names):
+    size = 500000
+    print("create rien\nquiet 1")
+    parts = range((data + size - 1) // size)
+    for k in parts:
+        print(f"write promis{k} 0 {min(size, data - k * size)} {k} c")
+    for i in range(names):
+        if i % 150 == 0:
+            print(f"mkdir d{i // 150}")
+        print(f"create d{i // 150}/{'n' * 150}{i}")
+    print("quiet 0\ncommit")
+    for again in ("remount", "commit"):
+        for k in parts:
+            print(f"hash promis{k}")
+        print(again)
+
+
+def make_holes(pieces, bs, names):
+    print("create creux\ncreate morcele")
+    for i in range(pieces):
+        print(f"write morcele {i * 4 * bs} {bs} {i % 250} c")
+    print("commit\nquiet 1")
+    for i in range(pieces):
+        print(f"write creux {(i * 2 + 1) * bs} {bs} {i % 251} c")
+        print(f"write morcele {(i * 4 + 2) * bs} {bs} {i % 249} c")
+    for i in range(names):
+        if i % 150 == 0:
+            print(f"mkdir d{i // 150}")
+        print(f"create d{i // 150}/{'n' * 150}{i}")
+    print("quiet 0\ncommit")
+    for again in ("remount", "commit"):
+        print(f"hash creux\nhash morcele\n{again}")
+
+
+def make_cloned(filler):
+    print("have source 4000000 9 -\nhave clone 4000000 9 source\nquiet 1\ncreate gros")
+    for off in range(0, filler, 500000):
+        print(f"write gros {off} 500000 {off // 500000 + 50} c")
+    print("commit")
+    for i in range(12):
+        print(f"write clone {i * 300000} 200000 {i + 1} c")
+    print("write clone 3999000 9000 77 c\nquiet 0\ncommit")
+    for again in ("remount", "commit"):
+        print(f"hash clone\nhash source\n{again}")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "ops":
         make_ops(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
     elif sys.argv[1] == "pieces":
         make_pieces(*map(int, sys.argv[2:6]))
+    elif sys.argv[1] == "full":
+        make_full(*map(int, sys.argv[2:6]))
+    elif sys.argv[1] == "promised":
+        make_promised(*map(int, sys.argv[2:4]))
+    elif sys.argv[1] == "holes":
+        make_holes(*map(int, sys.argv[2:5]))
+    elif sys.argv[1] == "cloned":
+        make_cloned(int(sys.argv[2]))
     elif sys.argv[1] == "prepare":
         prepare(*sys.argv[2:4])
     elif sys.argv[1] == "check":

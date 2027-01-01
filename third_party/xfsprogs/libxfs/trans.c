@@ -168,6 +168,22 @@ xfs_trans_dup(
 	return ntp;
 }
 
+/* xfsfsd: see m_promised */
+int64_t
+xfs_trans_promised(
+	struct xfs_mount	*mp)
+{
+	int64_t			promised = mp->m_promised ? *mp->m_promised : 0;
+
+	if (mp->m_mine)
+		promised -= mp->m_mine;
+	if (promised <= 0)
+		return 0;
+	/* 32 bytes per block: the worst case for the tree of their file */
+	promised += promised * 32 / mp->m_sb.sb_blocksize;
+	return mp->m_mine ? promised : promised + mp->m_margin;
+}
+
 /*
  * This is called to reserve free disk blocks and log space for the
  * given transaction.  This must be done before allocating any resources
@@ -202,13 +218,17 @@ xfs_trans_reserve(
 		 * XFS_TRANS_RESERVE dips into the reserved pool in the kernel.
 		 * There is no pool here: let the allocator fail if needed.
 		 */
-		if (!reserve && tp->t_mountp->m_sb.sb_fdblocks < blocks)
+		if (!reserve && tp->t_mountp->m_sb.sb_fdblocks < blocks) {
+			tp->t_mountp->m_full = true;
 			return -ENOSPC;
+		}
 		if (!reserve && tp->t_mountp->m_withhold &&
 		    (int64_t)tp->t_mountp->m_sb.sb_fdblocks <
-		    tp->t_mountp->m_withheld +
-		    tp->t_mountp->m_alloc_set_aside + (int64_t)blocks)
+		    tp->t_mountp->m_withheld + xfs_trans_promised(tp->t_mountp) +
+		    tp->t_mountp->m_alloc_set_aside + (int64_t)blocks) {
+			tp->t_mountp->m_full = true;
 			return -ENOSPC;
+		}
 		tp->t_blk_res += blocks;
 	}
 

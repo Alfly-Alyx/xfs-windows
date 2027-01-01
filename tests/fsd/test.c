@@ -639,7 +639,7 @@ static NTSTATUS write_volume(struct open *v, ULONG len)
 
 static void rules(void)
 {
-	struct open	o, v, w;
+	struct open	o, v, w, l;
 	ULONG		got;
 	PIRP		irp;
 	NTSTATUS	s;
@@ -671,6 +671,9 @@ static void rules(void)
 	expect(try_open(L"\\a\\", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_NOT_A_DIRECTORY, "barre finale, fichier");
 	check(ino_of(L"\\A") != ino_of(L"\\a") && ino_of(L"\\A") > 0, "A et a sont deux fichiers");
 	expect(try_open(L"\\lien\\fichier", FILE_READ_DATA, FILE_OPEN, 0, 0), STATUS_REPARSE, "a travers un lien");
+	expect(open_at(&l, NULL, L"\\lien\\", 6, FILE_READ_DATA, 7, FILE_OPEN, 0, 0), STATUS_REPARSE, "lien, barre finale");
+	check(l.reparse && !wcscmp(l.reparse, L"\\dossier"), "lien, barre finale : bon dossier");
+	unpool(l.reparse);
 
 	/* options and rights */
 	expect(try_open(L"\\a", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0), STATUS_NOT_A_DIRECTORY, "FILE_DIRECTORY_FILE");

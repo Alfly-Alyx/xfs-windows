@@ -139,8 +139,8 @@ Limits:
   number, for example some backup programs, can take them for new ones.
 - BitLocker: the size changes while the volume is unlocked, and the protection stays on. When a volume grows, XFS first
   waits until BitLocker has declared the added room encrypted, usually one second. If that has not happened after two
-  minutes, XFS keeps its size inside the larger partition and nothing is lost. A power cut during the operation was
-  tested without BitLocker only.
+  minutes, XFS keeps its size inside the larger partition and nothing is lost. After a power cut, unlock the
+  volume: if it still has its old size, `extend filesystem` in `diskpart` finishes the operation.
 - PowerShell: `Resize-Partition` answers "Not Supported" and changes nothing. Use Disk Management or `diskpart`.
 - LUKS volumes are read-only, so their size does not change.
 - After a power cut during the operation, let Windows mount the disk again before you check it on Linux: the driver then

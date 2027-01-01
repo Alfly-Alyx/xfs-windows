@@ -51,7 +51,7 @@ int xc_check_copies(struct xc_vol *vol);
 int xc_drop_groups(struct xc_vol *vol, uint32_t count);
 int xc_set_size(struct xc_vol *vol, uint64_t bytes, uint64_t disk);
 void xc_shrink_forget(struct xc_vol *vol);
-int xc_is_shared(struct xfs_trans *tp, struct xfs_inode *ip, xfs_fileoff_t first,
+int xc_part_shared(struct xfs_trans *tp, struct xfs_inode *ip, xfs_fileoff_t first,
 		xfs_filblks_t *len, bool *shared);
 int xc_do_readdir(struct xc_inode *dir, uint64_t *pos, int *eof, xc_emit_t emit, void *ctx);
 /* Can journal the batch, if it is large. */

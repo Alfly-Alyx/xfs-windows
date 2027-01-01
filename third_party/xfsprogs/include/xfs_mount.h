@@ -96,6 +96,14 @@ typedef struct xfs_mount {
 	 */
 	bool			m_withhold;
 	int64_t			m_withheld;	/* blocks hidden from users */
+	/*
+	 * xfsfsd: blocks promised to writes that are still in the cache of Windows. Nothing
+	 * else may take them, nor the margin that these writes need for the trees.
+	 */
+	const volatile int64_t	*m_promised;
+	int64_t			m_margin;
+	int64_t			m_mine;		/* promised to the current write */
+	bool			m_full;		/* a transaction was refused before it began */
 	struct radix_tree_root	m_perag_tree;
 	uint64_t		m_features;	/* active filesystem features */
 	uint64_t		m_low_space[XFS_LOWSP_MAX];
