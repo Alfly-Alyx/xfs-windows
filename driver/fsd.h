@@ -158,6 +158,7 @@ struct vcb {				/* extension of the volume device */
 	KEVENT		trim_idle;		/* it is not */
 	BOOLEAN		dirty;			/* changes to be journaled */
 	BOOLEAN		waiting;		/* some file is */
+	BOOLEAN		starved;		/* a write of the cache found no memory for 5 s */
 	BOOLEAN		damaged;		/* needs a repair; until the next mount */
 	LONG		told, logged;		/* Windows knows that it is damaged */
 	LONG		alerted;		/* alert.c, or already damaged at the mount */
@@ -191,6 +192,7 @@ struct global {
 	LIST_ENTRY	closes;
 	FAST_MUTEX	closes_lock;
 	KEVENT		wake;
+	NTSTATUS	alerted;	/* what became of the last alert; see alert.c */
 	BOOLEAN		read_only;
 	BOOLEAN		no_trim;		/* setting of Windows, shared with NTFS */
 };
@@ -352,7 +354,7 @@ void	update_free(struct vcb *vcb);		/* in core_run */
 LONG64	spare_blocks(struct vcb *vcb);
 ULONGLONG free_for_users(struct vcb *vcb);
 BOOLEAN	room_for(struct vcb *vcb, LONG64 promised);
-void	save_times(struct fcb *fcb);
+BOOLEAN	save_times(struct fcb *fcb);
 int	read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off);
 int	write_for_core(void *ctx, const void *buf, uint32_t len, uint64_t off);
 int	flush_for_core(void *ctx);

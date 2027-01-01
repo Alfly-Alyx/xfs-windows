@@ -804,6 +804,25 @@ static NTSTATUS stranger(const char *how)
 	return delete_file("etranger", 'd');
 }
 
+/* A read-only file is neither written nor deleted, as on NTFS. */
+static void read_only(const char *a)
+{
+	FILE_DISPOSITION_INFORMATION	d = { TRUE };
+	struct open	o;
+	NTSTATUS	s;
+
+	check(open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0) == STATUS_ACCESS_DENIED, "ecrire dans un fichier en lecture seule");
+	check(open_as(&o, a, FILE_APPEND_DATA, FILE_OPEN_IF, 0) == STATUS_ACCESS_DENIED, "allonger un fichier en lecture seule");
+	check(open_as(&o, a, FILE_WRITE_ATTRIBUTES, FILE_OVERWRITE, 0) == STATUS_ACCESS_DENIED, "remplacer un fichier en lecture seule");
+	check(open_as(&o, a, DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE) == STATUS_CANNOT_DELETE, "fichier en lecture seule, supprime a la fermeture");
+	s = open_as(&o, a, DELETE, FILE_OPEN, 0);
+	check(NT_SUCCESS(s), "ouvrir un fichier en lecture seule pour le supprimer");
+	if (NT_SUCCESS(s)) {
+		check(set(&o, FileDispositionInformation, &d, sizeof(d), NULL, FALSE) == STATUS_CANNOT_DELETE, "supprimer un fichier en lecture seule");
+		close(&o);
+	}
+}
+
 static NTSTATUS one(const char *op, const char *a, const char *b, const char *text)
 {
 	unsigned long long	off, len;
@@ -913,6 +932,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 			check(i.LastWriteTime.QuadPart == want, "date de modification");
 			check((i.FileAttributes & 7) == (seed & 7), "attributs");
 			close(&o);
+			if ((seed & 1) && !(i.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				read_only(a);
 		}
 	} else if (!strcmp(op, "sync")) {
 		s = open_as(&o, a, FILE_WRITE_DATA, FILE_OPEN, 0);

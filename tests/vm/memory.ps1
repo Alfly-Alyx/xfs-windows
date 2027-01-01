@@ -58,12 +58,13 @@ public static class Job {
   [DllImport("virtdisk.dll", CharSet = CharSet.Unicode)] static extern int OpenVirtualDisk(ref Kind k, string path, uint access, uint flags, IntPtr p, out IntPtr h);
   [DllImport("virtdisk.dll")] static extern int DetachVirtualDisk(IntPtr h, uint flags, uint p);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  // the disk goes away while files are written; gives the number of writes that failed
+  // the disk goes away while files are written and a large one is read; gives the number of writes that failed
   public static int Unplug(string root, string vhdx, int wait) {
     var k = new Kind { Id = 3, Vendor = new Guid("EC984AEC-A0F9-47e9-901F-71415A66345B") }; IntPtr h; int r = OpenVirtualDisk(ref k, vhdx, 0x00040000, 0, IntPtr.Zero, out h); if (r != 0) return -r;
     int failed = 0; var b = new byte[65536]; string d = root + @"\arrache"; Directory.CreateDirectory(d);
     var t = new Thread(() => { for (int n = 0; n < 100000 && failed < 20; n++) try { using (var f = new FileStream(d + @"\" + n % 500, FileMode.Create)) { f.Write(b, 0, b.Length); if (n % 3 == 0) f.Flush(true); } } catch (Exception) { failed++; Thread.Sleep(5); } });
-    t.Start(); Thread.Sleep(wait); r = DetachVirtualDisk(h, 0, 0); CloseHandle(h); t.Join(60000); return r != 0 ? -r : failed; }
+    var q = new Thread(() => { try { using (var f = new FileStream(root + @"\gros", FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { var c = new byte[1 << 20]; while (f.Read(c, 0, c.Length) > 0) { } } } catch (Exception) { } });
+    q.Start(); t.Start(); Thread.Sleep(wait); r = DetachVirtualDisk(h, 0, 0); CloseHandle(h); if (!t.Join(60000) | !q.Join(60000)) return -99999; return r != 0 ? -r : failed; }
 }
 '@
 $ours = 'XFSd', 'XFSc', 'XLuk'
@@ -97,6 +98,7 @@ foreach ($fs in 'NTFS', 'XFS') {
     if ($fs -eq 'XFS') { "defrag $((Defrag V: /O) -replace ',.*')"; "chkdsk $((Uxfs $uxfs V:) -replace '.*(ChkdskEx \d etat \d).*', '$1')" }
     "vidage $(try { Write-VolumeCache V -EA Stop; 0 } catch { 'refuse' })"; "demontage $((fsutil volume dismount V:) -replace '\s+', ' ')"; "encore $(Test-Path V:\garde)"; Disk "M$fs" detach }
   Title "retire pendant les ecritures, 70 fois : $fs"
+  Seen "M$fs"; $f = [IO.File]::Create('V:\gros'); $b = New-Object byte[] 1MB; (New-Object Random 5).NextBytes($b); foreach ($i in 1..250) { $b[0] = $i; $f.Write($b, 0, $b.Length) }; $f.Close(); Write-VolumeCache V; Disk "M$fs" detach
   $n = 0; Rounds 'arrachage' $fs 67 { Seen "M$fs"; $script:n++; $r = $(if (Test-Path V:\garde) { [Job]::Unplug('V:', "$Files\M$fs.vhdx", 60 + 37 * ($script:n % 9)) } else { 'pas monte' }); $(if ($r -is [int] -and $r -gt 0) { 'arrache' } else { "$r" }) }
   Seen "M$fs"; Check "$fs, encore monte apres 70 arrachages" "$(Test-Path V:\garde) $((New-Object IO.DriveInfo V).DriveFormat)" "True $fs"
   if ($fs -eq 'XFS') { Check 'verification' (Uxfs $uxfs V:) '*ChkdskEx 1 etat 0 *' }

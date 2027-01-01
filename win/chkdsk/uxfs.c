@@ -95,11 +95,24 @@ static BOOL device_path(PCWSTR name, WCHAR *out)
 	return TRUE;
 }
 
+/* A question without an answer, for lack of memory, is not a "no": nothing may be repaired then. */
+static BOOL	no_memory;
+
+static BOOL answered(BOOL ok)
+{
+	DWORD	error = ok ? 0 : GetLastError();
+
+	if (error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_OUTOFMEMORY ||
+	    error == ERROR_NO_SYSTEM_RESOURCES || error == ERROR_COMMITMENT_LIMIT)
+		no_memory = TRUE;
+	return ok;
+}
+
 static BOOL control(HANDLE h, DWORD code, PVOID out, DWORD len)
 {
 	DWORD	n;
 
-	return DeviceIoControl(h, code, NULL, 0, out, len, &n, NULL);
+	return answered(DeviceIoControl(h, code, NULL, 0, out, len, &n, NULL));
 }
 
 /* Reads the first sector: is it an XFS superblock? */
@@ -125,7 +138,7 @@ static int read_part(void *ctx, void *buf, uint32_t len, uint64_t off)
 	OVERLAPPED	start = { .Offset = (DWORD)off, .OffsetHigh = (DWORD)(off >> 32) };
 	DWORD		got = 0;
 
-	return !ReadFile(ctx, buf, len, &got, &start) || got != len;
+	return !answered(ReadFile(ctx, buf, len, &got, &start)) || got != len;
 }
 
 /* Only an old XFS superblock is left: a repair would destroy the real content. */
@@ -137,7 +150,7 @@ static BOOL is_replaced(HANDLE h)
 	const char		*name = NULL;
 	char			text[200];
 
-	if (buf && control(h, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof(length)))
+	if (answered(buf != NULL) && control(h, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof(length)))
 		/* suspect: the driver did not mount it */
 		name = other_system(read_part, h, buf, length.Length.QuadPart,
 				    !DeviceIoControl(h, FSCTL_IS_VOLUME_DIRTY, NULL, 0, &state,
@@ -161,7 +174,7 @@ static BOOL is_cut(HANDLE h, DWORD sector)
 	BOOL			cut = FALSE;
 	int			i;
 
-	if (buf && !read_part(h, buf, sector, 0) &&
+	if (answered(buf != NULL) && !read_part(h, buf, sector, 0) &&
 	    control(h, IOCTL_DISK_GET_LENGTH_INFO, &length, sizeof(length))) {
 		for (i = 8; i < 16; i++)
 			blocks = blocks << 8 | buf[i];
@@ -277,9 +290,10 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 	GET_LENGTH_INFORMATION	length;
 	DISK_GEOMETRY		geometry;
 	BOOL			fix = flags & XFSCHECK_FIX, locked, ok, damaged;
-	DWORD			error, code = ~0U, i;
+	DWORD			error, allowed, code = ~0U, i;
 	HANDLE			h;
 
+	no_memory = FALSE;
 	/* read-only first: this volume may be of another type */
 	h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 	if (h == INVALID_HANDLE_VALUE)
@@ -290,7 +304,8 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 		error = ok ? ERROR_UNRECOGNIZED_VOLUME : GetLastError();
 	else
 		error = is_replaced(h) ? ERROR_UNRECOGNIZED_VOLUME :
-			is_cut(h, geometry.BytesPerSector) ? ERROR_NOT_SUPPORTED : 0;
+			is_cut(h, geometry.BytesPerSector) ? ERROR_NOT_SUPPORTED :
+			no_memory ? ERROR_NO_SYSTEM_RESOURCES : 0;
 	CloseHandle(h);
 	if (error)
 		return error;
@@ -303,16 +318,19 @@ static DWORD check(PCWSTR path, DWORD flags, ULONG *status)
 				OPEN_EXISTING, 0, NULL);
 	if (h == INVALID_HANDLE_VALUE)
 		return GetLastError();
-	if (fix && !DeviceIoControl(h, FSCTL_XFSWIN_CAN_REPAIR, NULL, 0, NULL, 0, &i, NULL) &&
-	    GetLastError() == ERROR_WRITE_PROTECT) {
+	allowed = !fix || control(h, FSCTL_XFSWIN_CAN_REPAIR, NULL, 0) ? 0 : GetLastError();
+	if (no_memory) {
+		CloseHandle(h);
+		return ERROR_NO_SYSTEM_RESOURCES;
+	}
+	if (allowed == ERROR_WRITE_PROTECT) {
 		CloseHandle(h);
 		say(T("This volume was not formatted for BitLocker, which keeps parts of it: it is read-only. Copy its files, then format it again.",
 		      "Ce volume n'a pas ete formate pour BitLocker, qui en garde des parties : il est en lecture seule. Copiez ses fichiers, puis formatez-le a nouveau."));
 		return ERROR_WRITE_PROTECT;
 	}
 	/* and it must not be dismounted: that would lock it */
-	if (fix && !DeviceIoControl(h, FSCTL_XFSWIN_CAN_REPAIR, NULL, 0, NULL, 0, &i, NULL) &&
-	    GetLastError() == ERROR_FILE_ENCRYPTED) {
+	if (allowed == ERROR_FILE_ENCRYPTED) {
 		CloseHandle(h);
 		say(T("This is a LUKS volume: XFS for Windows only reads it, so it can't be repaired here. Without /f, chkdsk checks it.",
 		      "C'est un volume LUKS : XFS for Windows ne fait que le lire, il ne peut donc pas etre repare ici. Sans /f, chkdsk le verifie."));

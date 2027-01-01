@@ -80,6 +80,7 @@ send_alert(PDEVICE_OBJECT dev, PVOID arg)
 	TARGET_DEVICE_CUSTOM_NOTIFICATION n;
 	struct alert		*a = arg;
 	PDEVICE_OBJECT		pdo = is_damaged(a->target) ? physical_device(a->target) : NULL;
+	NTSTATUS		status = STATUS_NO_SUCH_DEVICE;
 	ULONG			i;
 
 	UNREFERENCED_PARAMETER(dev);
@@ -90,8 +91,12 @@ send_alert(PDEVICE_OBJECT dev, PVOID arg)
 		n.Size = sizeof(n);
 		n.Event = events[i];
 		n.NameBufferOffset = -1;
-		IoReportTargetDeviceChangeAsynchronous(pdo, &n, NULL, NULL);
+		status = IoReportTargetDeviceChangeAsynchronous(pdo, &n, NULL, NULL);
+		trace("alert sent", status);
+		if (!NT_SUCCESS(status))
+			break;
 	}
+	global.alerted = status;
 	if (pdo)
 		ObDereferenceObject(pdo);
 	ObDereferenceObject(a->target);

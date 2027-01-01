@@ -455,12 +455,16 @@ set_reparse(struct vcb *vcb, PFILE_OBJECT file, const REPARSE_DATA_BUFFER *r, UL
 		job.extra->flags = junction ? 0 :
 				(USHORT)(r->SymbolicLinkReparseBuffer.Flags & 1);
 		/* the letter of this volume; without locks: asks the mount manager */
-		if (!job.extra->flags &&
-		    !NT_SUCCESS(IoVolumeDeviceToDosName(vcb->vpb->RealDevice, &own)))
-			RtlZeroMemory(&own, sizeof(own));
+		if (!job.extra->flags) {
+			status = IoVolumeDeviceToDosName(vcb->vpb->RealDevice, &own);
+			if (!NT_SUCCESS(status))
+				RtlZeroMemory(&own, sizeof(own));
+		}
+	}
+	/* otherwise the link would seem to lead to another volume */
+	if (status != STATUS_INSUFFICIENT_RESOURCES)
 		status = to_unix((const WCHAR *)(paths + first), first_len / sizeof(WCHAR),
 				 !!job.extra->flags, &own, mem->target);
-	}
 	if (NT_SUCCESS(status)) {
 		room = EXTRA_MAX - FIELD_OFFSET(struct extra, names) - 2;
 		status = RtlUnicodeToUTF8N(job.extra->names, room, &used,

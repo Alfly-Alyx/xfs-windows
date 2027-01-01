@@ -1013,6 +1013,10 @@ user_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		if (fcb->kind != FCB_VOLUME || !vcb->damaged ||
 		    (vcb->flags & (VCB_DISMOUNTED | VCB_LOST | VCB_LOCKED)))
 			return STATUS_INVALID_DEVICE_REQUEST;
+		if (max >= sizeof(ULONG) && irp->AssociatedIrp.SystemBuffer) {
+			*(PULONG)irp->AssociatedIrp.SystemBuffer = NT_SUCCESS(global.alerted) ? 0 : global.alerted;
+			irp->IoStatus.Information = sizeof(ULONG);
+		}
 		alert_windows(vcb);
 		return STATUS_SUCCESS;
 	case FSCTL_XFSWIN_IS_LUKS:

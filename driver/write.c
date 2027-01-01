@@ -103,26 +103,40 @@ touch(struct fcb *fcb, struct ccb *ccb)
 		ccb->wrote = TRUE;
 }
 
+struct times_job {
+	struct fcb	*fcb;
+	BOOLEAN		no_memory;
+};
+
 static void
 do_save_times(void *arg)
 {
-	struct fcb	*fcb = arg;
+	struct times_job	*job = arg;
+	struct fcb		*fcb = job->fcb;
+	int			error;
 
+	job->no_memory = FALSE;
 	if (!fcb->ip || !fcb->vcb->writable)
 		return;
-	if (!xc_setattr(fcb->ip, &fcb->st, XC_SET_ATIME | XC_SET_MTIME | XC_SET_CTIME))
+	error = xc_setattr(fcb->ip, &fcb->st, XC_SET_ATIME | XC_SET_MTIME | XC_SET_CTIME);
+	if (!error)
 		fcb->new_times = FALSE;
+	job->no_memory = xc_error(error) == XC_NO_MEMORY;
 	fcb->vcb->dirty = TRUE;
 }
 
-/* The dates stay to be written if no memory is left. */
-void
+/* FALSE: no memory is left, the dates stay to be written. */
+BOOLEAN
 save_times(struct fcb *fcb)
 {
-	if (fcb->new_times)
-		core_run(do_save_times, fcb);
-	if (fcb->new_times && fcb->ip && fcb->vcb->writable)
+	struct times_job	job = { fcb, TRUE };	/* the core may not even be called */
+
+	if (!fcb->new_times)
+		return TRUE;
+	core_run(do_save_times, &job);
+	if (job.no_memory)
 		fcb->waiting = fcb->vcb->waiting = TRUE;
+	return !job.no_memory;
 }
 
 /* --- Content to the disk --- */
@@ -911,10 +925,6 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 
 	if (!failed && !fcb->lost)
 		return;
-	if (status == STATUS_INSUFFICIENT_RESOURCES) {	/* Windows keeps the page, and tries again */
-		fcb->waiting = fcb->vcb->waiting = TRUE;
-		return;
-	}
 	ExAcquireFastMutex(&fcb->lost_lock);
 	if (failed) {
 		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
@@ -931,6 +941,32 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 	ExReleaseFastMutex(&fcb->lost_lock);
 	if (failed && !fcb->told_lost)
 		fcb->waiting = fcb->vcb->waiting = TRUE;	/* one more try, then told */
+}
+
+/*
+ * The cache forgets that a page is to be written once its write has failed, for lack of memory too:
+ * wait here for memory. Up to 5 s, then not again before a write has succeeded.
+ */
+static NTSTATUS
+write_paging(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len)
+{
+	struct vcb	*vcb = fcb->vcb;
+	LARGE_INTEGER	pause = { .QuadPart = -10 * 10000LL };
+	NTSTATUS	status;
+	ULONG		i;
+
+	for (i = 0; ; i++) {
+		status = write_direct(fcb, mdl, off, len);
+		if (status != STATUS_INSUFFICIENT_RESOURCES || i >= (vcb->starved ? 20U : 500U))
+			break;
+		KeDelayExecutionThread(KernelMode, FALSE, &pause);
+	}
+	if (status == STATUS_INSUFFICIENT_RESOURCES)
+		vcb->starved = TRUE;
+	else if (NT_SUCCESS(status))
+		vcb->starved = FALSE;
+	note_write(fcb, off, len, status);
+	return status;
 }
 
 static NTSTATUS
@@ -950,8 +986,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	ULONG		i;
 
 	if (irp->Flags & IRP_PAGING_IO) {
-		status = write_direct(fcb, irp->MdlAddress, off.QuadPart, len);
-		note_write(fcb, off.QuadPart, len, status);
+		status = write_paging(fcb, irp->MdlAddress, off.QuadPart, len);
 		if (NT_SUCCESS(status))
 			irp->IoStatus.Information = len;
 		return status;
@@ -1122,8 +1157,7 @@ flush_file(struct fcb *fcb)
 
 	if (fcb->section.DataSectionObject)
 		CcFlushCache(&fcb->section, NULL, 0, &ios);
-	save_times(fcb);
-	if (NT_SUCCESS(ios.Status) && fcb->new_times && fcb->waiting)
+	if (!save_times(fcb) && NT_SUCCESS(ios.Status))
 		ios.Status = STATUS_INSUFFICIENT_RESOURCES;
 	if (fcb->lost) {
 		ExAcquireFastMutex(&fcb->lost_lock);
@@ -1315,7 +1349,11 @@ finish_closes(void)
 	}
 }
 
-/* What write_file() left for later. The volume is not locked during the transfers. */
+/*
+ * What write_file() left for later. The volume is not locked during the transfers. Programs can write
+ * without end: after a second the rest waits for the next time, because the commit comes after this
+ * and because no volume can be mounted or dismounted meanwhile.
+ */
 static void
 flush_waiting(struct vcb *vcb)
 {
@@ -1324,7 +1362,9 @@ flush_waiting(struct vcb *vcb)
 	NTSTATUS	status;
 	ULONG		i, n;
 	BOOLEAN		later = FALSE;		/* no memory: in a second */
+	LARGE_INTEGER	begun, now;
 
+	KeQuerySystemTimePrecise(&begun);
 	vcb->waiting = FALSE;
 	do {
 		n = 0;
@@ -1350,10 +1390,16 @@ flush_waiting(struct vcb *vcb)
 				later = fcb->waiting = vcb->waiting = TRUE;
 			else if (!NT_SUCCESS(status))
 				tell_lost_file(fcb, NULL);
+			later |= fcb->waiting;		/* once per file, or this could last */
 			put_fcb(fcb);
 			ExReleaseResourceLite(&vcb->lock);
 		}
-	} while (n && !later);
+		KeQuerySystemTimePrecise(&now);
+		/* fewer than that: all were seen */
+	} while (n == RTL_NUMBER_OF(some) && !later &&
+		 (ULONGLONG)(now.QuadPart - begun.QuadPart) < 10000000);
+	if (n == RTL_NUMBER_OF(some))
+		vcb->waiting = TRUE;
 }
 
 static void
