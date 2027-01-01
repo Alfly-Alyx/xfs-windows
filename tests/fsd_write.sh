@@ -22,7 +22,7 @@ P="python3 $here/fsd_write.py"
 cp "$here/../build/fsd_test.exe" "$here/../build/xfsfsd.sys" "$T" || exit 1
 lance()	# image operations trace sector [external]
 {
-	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$PWD" WINEDEBUG=-all ${VISIBLE:+VISIBLE=1} \
+	env -i LANG=C.UTF-8 PATH="$PATH" HOME="$HOME" XDG_RUNTIME_DIR="$PWD" WINEDEBUG=-all ${GARDE_MEMOIRE:+GARDE_MEMOIRE=1} ${VISIBLE:+VISIBLE=1} \
 		WINEPREFIX="$WINEPREFIX" WINELOADER="$WINE" timeout ${DELAI:-100} "$WINE" ../fsd_test.exe \
 		../xfsfsd.sys "$1" ecrire "${@:2}"
 }

@@ -415,8 +415,9 @@ static NTSTATUS move_some(const char *path)
 			i = vcn - a.p.StartingVcn.QuadPart;
 			check(i >= 0 && a.p.Extents[0].Lcn.QuadPart + i == best_at, "partie deplacee");
 		} else if (a.p.Extents[i].Lcn.QuadPart == -1 || s == STATUS_NOT_SUPPORTED ||
-			   (trim_lasts && s == STATUS_ALREADY_COMMITTED)) {
-			s = STATUS_SUCCESS;	/* hole, shared blocks, or place of a TRIM: refused */
+			   s == STATUS_ALREADY_COMMITTED) {
+			/* refused: hole, shared blocks, place of a TRIM, or taken by the trees of its group */
+			s = STATUS_SUCCESS;
 		}
 	}
 	close(&o);
@@ -688,6 +689,155 @@ static void number(char *at, ULONG n)
 
 	for (i = 3; i >= 0; i--, n /= 10)
 		at[i] = (char)('0' + n % 10);
+}
+
+/* Opened long before, as by a window of Explorer. */
+#define HELD	12
+static struct open	held_dir[HELD], held_file[HELD];
+
+static NTSTATUS hold(void)
+{
+	static char	path[20] = "tenu0000";
+	NTSTATUS	s = STATUS_SUCCESS;
+	ULONG		i;
+
+	for (i = 0; i < HELD && NT_SUCCESS(s); i++) {
+		strcpy(path, "tenu0000");
+		number(path + 4, line % 90 * 100 + i);
+		s = open_as(&held_dir[i], path, FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_WRITE_ATTRIBUTES | DELETE | FILE_READ_ATTRIBUTES,
+			    FILE_OPEN_IF, FILE_DIRECTORY_FILE);
+		strcat(path, "/f");
+		if (NT_SUCCESS(s))
+			s = open_as(&held_file[i], path, FILE_READ_DATA | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | DELETE | FILE_READ_ATTRIBUTES,
+				    FILE_OPEN_IF, FILE_NON_DIRECTORY_FILE);
+		fill(0, 300000, i);
+		if (NT_SUCCESS(s))
+			s = write_at(&held_file[i], data, 300000, 0, FALSE);
+	}
+	return s;
+}
+
+static ULONGLONG number_of(struct open *o)
+{
+	FILE_INTERNAL_INFORMATION	n = { .IndexNumber.QuadPart = 0 };
+	ULONG				got;
+
+	query(o, FileInternalInformation, &n, sizeof(n), &got);
+	return n.IndexNumber.QuadPart;
+}
+
+/* Every kind of change, by these handles. gone: the volume was dismounted, all must be refused. */
+static void use_held(BOOLEAN gone)
+{
+	FILE_DISPOSITION_INFORMATION	d = { TRUE };
+	FILE_BASIC_INFORMATION		b = { .FileAttributes = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM };
+	struct open			n;
+	ULONG				i;
+
+	for (i = 0; i < HELD; i++) {
+		memset(data, 0xA5, 8192);
+		check(NT_SUCCESS(write_at(&held_file[i], data, 100, 200000, FALSE)) != gone, "fichier tenu : ecriture");
+		check(NT_SUCCESS(write_at(&held_file[i], data, 8192, 8192, TRUE)) != gone, "fichier tenu : ecriture directe");
+		check(NT_SUCCESS(set_size(&held_file[i], 290000)) != gone, "fichier tenu : taille");
+		check(NT_SUCCESS(flush(&held_file[i])) != gone, "fichier tenu : vidage");
+		check(NT_SUCCESS(set(&held_file[i], FileBasicInformation, &b, sizeof(b), NULL, FALSE)) != gone, "fichier tenu : attributs");
+		check(NT_SUCCESS(set(&held_dir[i], FileBasicInformation, &b, sizeof(b), NULL, FALSE)) != gone, "dossier tenu : attributs");
+		n.file.FsContext = NULL;
+		check(NT_SUCCESS(open_at(&n, &held_dir[i], L"neuf", 4, FILE_WRITE_DATA, ANY, FILE_CREATE, 0, 0)) != gone, "dossier tenu : creation");
+		if (!gone)
+			close(&n);
+		if (i % 3 == 0)
+			check(NT_SUCCESS(set(&held_file[i], FileDispositionInformation, &d, sizeof(d), NULL, FALSE)) != gone, "fichier tenu : suppression");
+	}
+}
+
+static void let_go(void)
+{
+	ULONG	i;
+
+	for (i = 0; i < HELD; i++) {
+		close(&held_file[i]);
+		close(&held_dir[i]);
+	}
+}
+
+/* changed: use_held(FALSE) was done before the handles were closed */
+static void check_held(BOOLEAN changed)
+{
+	static char			path[20];
+	static UCHAR			back[300000];
+	FILE_BASIC_INFORMATION		b;
+	FILE_STANDARD_INFORMATION	st;
+	struct open			o;
+	ULONG				i, got = 0;
+	NTSTATUS			s;
+
+	for (i = 0; i < HELD; i++) {
+		strcpy(path, "tenu0000");
+		number(path + 4, line % 90 * 100 + i);
+		s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+		check(NT_SUCCESS(s), "dossier tenu, apres");
+		if (!NT_SUCCESS(s))
+			return;
+		query(&o, FileBasicInformation, &b, sizeof(b), &got);
+		check(!(b.FileAttributes & FILE_ATTRIBUTE_HIDDEN) == !changed, "dossier tenu, apres : attributs");
+		close(&o);
+		strcat(path, "/f");
+		s = open_as(&o, path, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+		check(NT_SUCCESS(s) == !(changed && i % 3 == 0), "fichier tenu, apres : present");
+		if (!NT_SUCCESS(s))
+			continue;
+		query(&o, FileStandardInformation, &st, sizeof(st), &got);
+		query(&o, FileBasicInformation, &b, sizeof(b), &got);
+		s = read_at(&o, back, sizeof(back), 0, FALSE, &got);
+		close(&o);
+		fill(0, 300000, i);
+		if (changed) {
+			memset(data + 200000, 0xA5, 100);
+			memset(data + 8192, 0xA5, 8192);
+		}
+		check(NT_SUCCESS(s) && got == (changed ? 290000 : 300000) && st.EndOfFile.QuadPart == got && !memcmp(back, data, got),
+		      "fichier tenu, apres : contenu");
+		check(!(b.FileAttributes & FILE_ATTRIBUTE_HIDDEN) == !changed, "fichier tenu, apres : attributs");
+	}
+}
+
+/* held N: files and directories remain open while the size becomes N MiB. dropped: while the volume is dismounted. */
+static NTSTATUS hold_through(const char *op, ULONGLONG mib)
+{
+	static ULONGLONG	was[2 * HELD];
+	struct open		v;
+	ULONG			i, n = 0, got;
+	NTSTATUS		s = hold();
+
+	if (!NT_SUCCESS(s))
+		return s;
+	for (i = 0; i < HELD; i++) {
+		was[2 * i] = number_of(&held_dir[i]);
+		was[2 * i + 1] = number_of(&held_file[i]);
+	}
+	if (*op == 'h') {
+		s = resize("size", mib);
+		for (i = 0; i < HELD; i++)
+			n += (was[2 * i] != number_of(&held_dir[i])) + (was[2 * i + 1] != number_of(&held_file[i]));
+		host_printf("# tenus : %u numeros changes sur %u\n", n, 2 * HELD);
+		use_held(FALSE);
+		let_go();
+		check_held(TRUE);
+		return s;
+	}
+	s = open_at(&v, NULL, NULL, 0, FILE_READ_DATA | FILE_WRITE_DATA, ANY, FILE_OPEN, 0, 0);
+	if (!NT_SUCCESS(s))
+		return s;
+	s = fsctl(&v, FSCTL_DISMOUNT_VOLUME, NULL, 0, &got);
+	use_held(TRUE);
+	close(&v);
+	check(NT_SUCCESS(mount()), "nouveau montage");
+	use_held(TRUE);			/* the old handles, beside the new mount */
+	check_held(FALSE);
+	let_go();
+	check_held(FALSE);
+	return s;
 }
 
 /*
@@ -1034,6 +1184,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = resize(op, atoi(a));
 	} else if (!strcmp(op, "room") || !strcmp(op, "raw") || !strcmp(op, "coded") || !strcmp(op, "grown")) {
 		s = room(op, atoi(a), !b || strcmp(b, "no"));
+	} else if (!strcmp(op, "held") || !strcmp(op, "dropped")) {
+		s = hold_through(op, atoi(a));
 	} else if (!strcmp(op, "quiet")) {		/* quiet 1: Windows writes nothing by itself, until quiet 0 */
 		quiet = a[0] == '1';
 		s = STATUS_SUCCESS;

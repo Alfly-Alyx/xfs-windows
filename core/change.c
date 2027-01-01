@@ -1129,7 +1129,7 @@ int
 xc_refresh(
 	struct xc_inode		*ip)
 {
-	return GUARD(VOL(ip), do_refresh(ip, XI(ip)->i_ino));
+	return xc_renumber(ip, XI(ip)->i_ino);
 }
 
 int
@@ -1137,7 +1137,10 @@ xc_renumber(
 	struct xc_inode		*ip,
 	uint64_t		ino)
 {
-	return GUARD(VOL(ip), do_refresh(ip, ino));
+	int			error = GUARD(VOL(ip), do_refresh(ip, ino));
+
+	/* what it holds is from before: to write it would undo the change, or reach another file */
+	return error ? xc_kill_vol(VOL(ip)) : 0;
 }
 
 int
