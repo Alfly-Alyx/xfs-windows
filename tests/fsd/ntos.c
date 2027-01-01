@@ -1317,13 +1317,6 @@ BOOLEAN NTAPI my_CcCopyWrite(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOL
 	}
 	return TRUE;
 }
-BOOLEAN NTAPI my_CcZeroData(PFILE_OBJECT f, PLARGE_INTEGER a, PLARGE_INTEGER b, BOOLEAN wait)
-{
-	(void)wait;
-	change(f, a->QuadPart, (ULONG)(b->QuadPart - a->QuadPart), NULL);
-	return TRUE;
-}
-
 BOOLEAN NTAPI my_CcCopyRead(PFILE_OBJECT f, PLARGE_INTEGER off, ULONG len, BOOLEAN wait, PVOID to, PIO_STATUS_BLOCK ios)
 {
 	LONGLONG	first = off->QuadPart & ~0xfffLL, end = (off->QuadPart + len + 0xfff) & ~0xfffLL, no;
@@ -1640,7 +1633,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(FsRtlNotifyFullChangeDirectory), S(FsRtlNotifyCleanup), S(FsRtlNotifyVolumeEvent),
 	S(FsRtlDoesNameContainWildCards), S(FsRtlIsNameInExpression), S(IoSetShareAccess),
 	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName),
-	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite), S(CcZeroData),
+	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(CcMdlWriteAbort), S(MmCanFileBeTruncated),
 	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
 	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),

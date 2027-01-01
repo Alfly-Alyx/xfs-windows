@@ -203,7 +203,13 @@ def make_ops(seed, count, sector):
         elif k < .56:
             p = r.choice(rw)
             size = len(m.f[m.t[p]][0])
-            out("truncate", p, r.choice((0, r.randrange(size + 1), size + r.randrange(100000), size + 10_000_000 if size < 100 else size)))
+            new = r.choice((0, r.randrange(size + 1), size + r.randrange(100000), size + 10_000_000 if size < 100 else size))
+            out("truncate", p, new)
+            if 0 < new < size and r.random() < .7:      # longer again: zeros, not the old content
+                if r.random() < .5:
+                    out("truncate", p, new + r.randrange(1, 100000))
+                else:
+                    out("write", p, new + r.randrange(1, 20000), r.choice((1, 5000)), r.randrange(256), "c")
         elif k < .59:
             # Windows refuses to replace a hidden or system file without saying so
             p = r.choice(rw)
