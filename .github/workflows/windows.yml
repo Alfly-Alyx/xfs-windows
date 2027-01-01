@@ -9,7 +9,7 @@ jobs:
   # xfsfsd.sys in Windows Server 2022 (evaluation version), under QEMU
   vm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       # Windows and its disks need more than 20 GiB: remove the tools that are useless here

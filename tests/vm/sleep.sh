@@ -25,14 +25,15 @@ head -c 60M /dev/urandom >"$W/mnt/grand"; sha256sum <"$W/mnt/grand" | cut -d' ' 
 umount "$W/mnt"; cryptsetup close $k
 truncate -s 338M "$W/luks.raw"; echo '2048,688128,7' | sfdisk -q "$W/luks.raw"; dd if="$W/f" of="$W/luks.raw" bs=1M seek=1 conv=notrunc status=none
 sum=$(sha256sum <"$W/luks.raw"); disks=()
-[ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 700 50 400 700 50 400 1500 >"$W/t/coupes.txt"
+[ -z "${CHIFFRE:-}" ] || printf "chiffre%s\r\n" 50 700 50 400 700 50 400 1500 100 200 50 1000 700 50 300 400 >"$W/t/coupes.txt"
 if [ -n "${COUPE:-}" ]; then
-	for i in {1..8}; do		# eight XFS disks with the same files, one for each cut
+	nr=8; [ -z "${CHIFFRE:-}" ] || nr=16
+	for ((i = 1; i <= nr; i++)); do	# XFS disks with the same files, one for each cut
 		truncate -s 0 "$W/f"; truncate -s 336M "$W/f"; mkfs.xfs -q -L COUPE$i "$W/f"; mount "$W/f" "$W/mnt"
 		if [ $i = 1 ]; then mkdir "$W/src"; for n in {1..200}; do head -c $((RANDOM * (n % 9 + 1))) /dev/urandom >"$W/src/f$n"; done; head -c 60M /dev/urandom >"$W/src/grand"; fi
 		cp "$W"/src/* "$W/mnt"; umount "$W/mnt"
 		truncate -s 338M "$W/c$i.raw"; echo '2048,688128,7' | sfdisk -q "$W/c$i.raw"; dd if="$W/f" of="$W/c$i.raw" bs=1M seek=1 conv=notrunc status=none
-		disks+=(-drive "if=none,id=c$i,format=raw,file=$W/c$i.raw,cache=unsafe" -device "ide-hd,bus=ahci$((i / 5)).$((i % 4)),drive=c$i,serial=COUPE$i")
+		disks+=(-drive "if=none,id=c$i,format=raw,file=$W/c$i.raw,cache=unsafe" -device "ide-hd,bus=ahci$(((i - 1) / 4)).$(((i - 1) % 4)),drive=c$i,serial=COUPE$i")
 	done
 	(cd "$W/src"; sha256sum *) >"$W/t/coupe.sum"; rm -r "$W/src"
 fi
@@ -70,7 +71,7 @@ start()		# the same machine each time: Windows goes on from its hibernation file
 		-global PIIX4_PM.disable_s3=0 -global PIIX4_PM.disable_s4=0 \
 		-drive if=ide,index=0,format=qcow2,file="$W/win.qcow2",cache=unsafe -device ich9-ahci,id=ahci \
 		-drive if=none,id=d0,format=raw,file="$W/luks.raw",cache=unsafe -device ide-hd,bus=ahci.0,drive=d0,serial=CHIFFRE \
-		-device ich9-ahci,id=ahci0 -device ich9-ahci,id=ahci1 "${disks[@]}" \
+		-device ich9-ahci,id=ahci0 -device ich9-ahci,id=ahci1 -device ich9-ahci,id=ahci2 -device ich9-ahci,id=ahci3 "${disks[@]}" \
 		-nic "$nic" -vga std -display none -chardev "file,id=s,path=$out/serie.log,append=on" -serial chardev:s \
 		-monitor "unix:$W/mon,server,nowait" -rtc base=utc -debugcon "file:$out/trace$started.log" &
 	Q=$!
@@ -79,7 +80,8 @@ started=0 nic=none; : >"$out/serie.log"; start
 tail -n +1 -F "$out/serie.log" 2>/dev/null | sed -u 's/^/| /' & T=$!
 set +x
 seen=0 slept=0 paused=0 last=$SECONDS begin=$SECONDS size=0 fail=0 hibernated=0
-while [ $((SECONDS - begin)) -lt 2700 ]; do
+limit=2700; [ -z "${CHIFFRE:-}" ] || limit=5400
+while [ $((SECONDS - begin)) -lt $limit ]; do
 	n=$(stat -c %s "$out/serie.log"); [ "$n" = "$size" ] || { size=$n; last=$SECONDS; }
 	if [ $((SECONDS - last)) -ge 420 ]; then
 		echo "ECHEC  plus rien depuis 7 minutes"; fail=1
