@@ -543,7 +543,7 @@ prepare(struct vcb *vcb, PIRP irp, ULONGLONG bytes)
 		if (NT_SUCCESS(status))
 			status = bitlocker_allows(vcb, bytes);
 		if (NT_SUCCESS(status))
-			status = flush_volume(vcb, FALSE);
+			status = flush_volume(vcb, FALSE, FALSE);
 		if (NT_SUCCESS(status))
 			status = run(do_begin, &job);
 		ExReleaseResourceLite(&vcb->lock);

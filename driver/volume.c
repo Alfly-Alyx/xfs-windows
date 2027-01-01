@@ -669,10 +669,10 @@ end_mount(struct vcb *vcb)
 	 */
 	vcb->closing = TRUE;
 	/* the last moment when Windows can be told that something could not be written */
-	for (i = 0; i < 20 && (status = flush_volume(vcb, FALSE)) == STATUS_INSUFFICIENT_RESOURCES; i++)
+	for (i = 0; i < 20 && (status = flush_volume(vcb, FALSE, FALSE)) == STATUS_INSUFFICIENT_RESOURCES; i++)
 		KeDelayExecutionThread(KernelMode, FALSE, &pause);
 	if (i == 20)
-		status = flush_volume(vcb, TRUE);
+		status = flush_volume(vcb, TRUE, FALSE);
 	if (vcb->dirty && !NT_SUCCESS(commit(vcb, FALSE)))
 		status = STATUS_UNEXPECTED_IO_ERROR;
 	vcb->unsaved = !NT_SUCCESS(status);
@@ -886,7 +886,7 @@ lock_volume(struct vcb *vcb, PFILE_OBJECT file)
 	/* LUKS: never written, so nothing to give up. A dismount would erase the key. */
 	if (!vcb->crypt) {
 		/* a tool must find the disk up to date, with an empty journal */
-		status = flush_volume(vcb, FALSE);
+		status = flush_volume(vcb, FALSE, FALSE);
 		if (NT_SUCCESS(status) && vcb->dirty)
 			status = commit(vcb, TRUE);
 		/* the user already knows, and nothing more can be saved: let the disk go */
@@ -1038,7 +1038,7 @@ pin_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp)
 	if (!vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-	status = flush_file(fcb);
+	status = flush_file(fcb, TRUE);
 	ExReleaseResourceLite(&fcb->resource);
 	if (NT_SUCCESS(status))
 		status = commit(vcb, TRUE);

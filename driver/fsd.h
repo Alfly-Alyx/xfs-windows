@@ -102,6 +102,8 @@ struct fcb {
 	FAST_MUTEX		lost_lock;	/* protects what follows */
 	NTSTATUS		lost;		/* the disk refused what the cache wrote... */
 	ULONGLONG		lost_from, lost_to;	/* ...here, and it was not written since */
+	BOOLEAN			lost_said;	/* to the user: a program that asks must still know */
+	ULONG			refusals;	/* how many, for flush_range() */
 	BOOLEAN			pinned;		/* BitLocker keeps something there: don't move it */
 };
 
@@ -358,9 +360,10 @@ NTSTATUS write_direct(struct fcb *fcb, PMDL mdl, ULONGLONG off, ULONG len);
 void	set_sizes(struct fcb *fcb, ULONGLONG size);
 /* fcb->resource exclusive */
 NTSTATUS set_file_size(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size, BOOLEAN mapping);
-NTSTATUS flush_file(struct fcb *fcb);
+NTSTATUS flush_file(struct fcb *fcb, BOOLEAN asked);
+NTSTATUS flush_range(struct fcb *fcb, ULONGLONG off, ULONG len, ULONG refusals);
 void tell_lost_file(struct fcb *fcb, PUNICODE_STRING path);
-NTSTATUS flush_volume(struct vcb *vcb, BOOLEAN last);		/* vcb->lock exclusive */
+NTSTATUS flush_volume(struct vcb *vcb, BOOLEAN last, BOOLEAN asked);	/* vcb->lock exclusive */
 NTSTATUS commit(struct vcb *vcb, BOOLEAN to_disk);
 BOOLEAN	map_room(struct fcb *fcb, ULONG nr);	/* that many more parts: map_set() can't fail */
 void	refresh_stat(struct fcb *fcb);		/* in core_run */

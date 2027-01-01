@@ -187,14 +187,12 @@ fsd_read(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 			return STATUS_INVALID_PARAMETER;
 		if (!paging && fcb->section.DataSectionObject) {
 			/* the cache may be more recent than the disk */
-			IO_STATUS_BLOCK	ios;
-
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-			CcFlushCache(&fcb->section, &off, len, &ios);
+			status = flush_range(fcb, off.QuadPart, len, fcb->refusals - 1);
 			ExReleaseResourceLite(&fcb->resource);
 			/* the disk does not have it: do not give what was there before */
-			if (!NT_SUCCESS(ios.Status))
-				return ios.Status;
+			if (!NT_SUCCESS(status))
+				return status;
 		}
 		status = read_direct(fcb, irp, off.QuadPart, len,
 				     &irp->IoStatus.Information, paging ? NULL : sent);

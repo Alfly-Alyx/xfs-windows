@@ -539,6 +539,16 @@ out:
 
 static void spaces(char *name);
 
+/* The disk refuses what the cache writes by itself, and the cache drops it. */
+static void forget(void)
+{
+	disk.broken = 100000;
+	cache_forgets = TRUE;
+	lazy_writer(1);
+	cache_forgets = FALSE;
+	disk.broken = 0;
+}
+
 /* The volume is gone: Windows ends up dropping what it could not write. */
 static void give_up_pages(void)
 {
@@ -1526,6 +1536,27 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		disk.broken = 0;
 		run_background();
 		check(!dirty_pages() && lost_messages == said, "second essai reussi, rien a dire");
+		/* the cache forgets what was refused, and the user is told: the program must know it as well */
+		check(NT_SUCCESS(write_at(&o, data, sizeof(data), 0, FALSE)), "ecriture dans le cache");
+		forget();
+		check(!dirty_pages(), "donnees oubliees par le cache");
+		check(!NT_SUCCESS(read_at(&o, data, 4096, 0, TRUE, &got)), "lecture sans cache de ce qui est perdu");
+		run_background();
+		run_background();
+		check(lost_messages == said + 1, "perte dite une fois");
+		check(!NT_SUCCESS(flush(&o)), "vidage du fichier apres la perte");
+		check(NT_SUCCESS(flush(&o)), "vidage suivant");
+		said = lost_messages;
+		/* the same for a write-through request */
+		o.file.Flags |= FO_WRITE_THROUGH;
+		disk.broken = 1;
+		cache_forgets = TRUE;
+		check(!NT_SUCCESS(write_at(&o, data, sizeof(data), 0, FALSE)), "ecriture immediate, perdue");
+		cache_forgets = FALSE;
+		disk.broken = 0;
+		check(NT_SUCCESS(write_at(&o, data, sizeof(data), 0, FALSE)), "ecriture immediate, refaite");
+		o.file.Flags &= ~FO_WRITE_THROUGH;
+		check(NT_SUCCESS(flush(&o)), "vidage, tout est ecrit");
 		/* in two steps and write-through: the error is raised by the cache, the pages are given back */
 		o.file.Flags |= FO_WRITE_THROUGH;
 		check(NT_SUCCESS(write_begin(&o, data, sizeof(data), 0, &mdl)), "ecriture en deux temps, debut");

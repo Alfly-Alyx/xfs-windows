@@ -859,6 +859,27 @@ write_cached(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	return STATUS_SUCCESS;
 }
 
+/*
+ * Put a part of the file on the disk. Windows may have tried first, and forgotten what the disk refused:
+ * CcFlushCache() then has nothing to write, and succeeds. refusals: fcb->refusals before the data
+ * was given to the cache.
+ */
+NTSTATUS
+flush_range(struct fcb *fcb, ULONGLONG off, ULONG len, ULONG refusals)
+{
+	LARGE_INTEGER	at = { .QuadPart = off };
+	IO_STATUS_BLOCK	ios = { .Status = STATUS_SUCCESS };
+
+	CcFlushCache(&fcb->section, &at, len, &ios);
+	if (!NT_SUCCESS(ios.Status) || !fcb->lost || fcb->refusals == refusals)
+		return ios.Status;
+	ExAcquireFastMutex(&fcb->lost_lock);
+	if (fcb->lost && off < fcb->lost_to && off + len > fcb->lost_from)
+		ios.Status = fcb->lost;
+	ExReleaseFastMutex(&fcb->lost_lock);
+	return ios.Status;
+}
+
 /* The cache must keep neither newer data nor stale data. */
 static NTSTATUS
 drop_cache(struct fcb *fcb, LARGE_INTEGER off, ULONG len)
@@ -883,7 +904,7 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	ULONGLONG	old = fcb->header.FileSize.QuadPart, end = off.QuadPart + len;
 	NTSTATUS	status;
 	BOOLEAN		done = FALSE;
-	IO_STATUS_BLOCK	ios;
+	ULONG		refusals = fcb->refusals;
 
 	status = reserve_copies(fcb, min((ULONGLONG)off.QuadPart, old), end);
 	if (!NT_SUCCESS(status))
@@ -898,10 +919,8 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	__try {
 		if (cached) {
 			status = write_cached(fcb, irp, file, off, len, minor);
-			if (NT_SUCCESS(status) && fcb->copies && !(minor & IRP_MN_MDL)) {
-				CcFlushCache(&fcb->section, &off, len, &ios);
-				status = ios.Status;
-			}
+			if (NT_SUCCESS(status) && fcb->copies && !(minor & IRP_MN_MDL))
+				status = flush_range(fcb, off.QuadPart, len, refusals);
 		} else {
 			status = drop_cache(fcb, off, len);
 			if (NT_SUCCESS(status))
@@ -998,6 +1017,8 @@ note_write(struct fcb *fcb, ULONGLONG off, ULONG len, NTSTATUS status)
 		return;
 	ExAcquireFastMutex(&fcb->lost_lock);
 	if (failed) {
+		fcb->refusals++;
+		fcb->lost_said = FALSE;
 		fcb->lost_from = fcb->lost ? min(fcb->lost_from, off) : off;
 		fcb->lost_to = fcb->lost ? max(fcb->lost_to, end) : end;
 		/* told like any other error: trying again would find nothing left to write */
@@ -1053,9 +1074,8 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	BOOLEAN		quick = (vcb->flags & VCB_HOTPLUG) &&
 				  !(sp->MinorFunction & IRP_MN_MDL);
 	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
-	IO_STATUS_BLOCK	ios;
 	NTSTATUS	status;
-	ULONG		i;
+	ULONG		i, refusals;
 
 	if (irp->Flags & IRP_PAGING_IO) {
 		status = write_paging(fcb, irp->MdlAddress, off.QuadPart, len);
@@ -1065,6 +1085,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	}
 	if (sp->MinorFunction & IRP_MN_COMPLETE) {
 		status = STATUS_SUCCESS;
+		refusals = fcb->refusals;
 		__try {
 			CcMdlWriteComplete(file, &off, irp->MdlAddress);
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1082,9 +1103,9 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 		if (!NT_SUCCESS(status))
 			return status;
 		if (fcb->st.shared || through) {	/* see reserve_copies() */
-			CcFlushCache(&fcb->section, &off, len, &ios);
-			if (!NT_SUCCESS(ios.Status))
-				return ios.Status;
+			status = flush_range(fcb, off.QuadPart, len, refusals);
+			if (!NT_SUCCESS(status))
+				return status;
 		}
 		if (through)
 			return commit(vcb, TRUE);
@@ -1115,6 +1136,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	wait_for_held(vcb, len);
 
 	ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+	refusals = fcb->refusals;
 	__try {
 		if (off.HighPart == -1 && off.LowPart == FILE_WRITE_TO_END_OF_FILE)
 			off = fcb->header.FileSize;
@@ -1142,12 +1164,11 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 				 * twice. Without memory, it goes to the disk as soon as possible.
 				 */
 				for (i = 0; i < 20; i++) {
-					CcFlushCache(&fcb->section, &off, len, &ios);
-					if (ios.Status != STATUS_INSUFFICIENT_RESOURCES || !through)
+					status = flush_range(fcb, off.QuadPart, len, refusals);
+					if (status != STATUS_INSUFFICIENT_RESOURCES || !through)
 						break;
 					KeDelayExecutionThread(KernelMode, FALSE, &pause);
 				}
-				status = ios.Status;
 				if (status == STATUS_INSUFFICIENT_RESOURCES && !through) {
 					fcb->waiting = vcb->waiting = TRUE;
 					status = STATUS_SUCCESS;
@@ -1241,9 +1262,12 @@ fsd_write(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 
 /* --- Put everything on the disk --- */
 
-/* fcb->resource exclusive */
+/*
+ * asked: by a program, which must know of any loss since it last asked, even if the user was already
+ * told. fcb->resource exclusive.
+ */
 NTSTATUS
-flush_file(struct fcb *fcb)
+flush_file(struct fcb *fcb, BOOLEAN asked)
 {
 	IO_STATUS_BLOCK	ios = { .Status = STATUS_SUCCESS };
 
@@ -1253,10 +1277,12 @@ flush_file(struct fcb *fcb)
 		ios.Status = STATUS_INSUFFICIENT_RESOURCES;
 	if (fcb->lost && ios.Status != STATUS_INSUFFICIENT_RESOURCES) {
 		ExAcquireFastMutex(&fcb->lost_lock);
-		if (NT_SUCCESS(ios.Status) &&
+		if (NT_SUCCESS(ios.Status) && (asked || !fcb->lost_said) &&
 		    fcb->lost_from < (ULONGLONG)fcb->header.FileSize.QuadPart)
 			ios.Status = fcb->lost;
-		fcb->lost = STATUS_SUCCESS;
+		fcb->lost_said = TRUE;
+		if (asked)
+			fcb->lost = STATUS_SUCCESS;
 		ExReleaseFastMutex(&fcb->lost_lock);
 	}
 	return ios.Status;
@@ -1274,9 +1300,9 @@ tell_lost_file(struct fcb *fcb, PUNICODE_STRING path)
 	tell_lost(fcb->vcb, path);
 }
 
-/* last: what fails is lost */
+/* last: what fails is lost. asked: see flush_file(). */
 NTSTATUS
-flush_volume(struct vcb *vcb, BOOLEAN last)
+flush_volume(struct vcb *vcb, BOOLEAN last, BOOLEAN asked)
 {
 	NTSTATUS	status = STATUS_SUCCESS, one;
 	PLIST_ENTRY	e, next;
@@ -1289,7 +1315,7 @@ flush_volume(struct vcb *vcb, BOOLEAN last)
 		fcb->opens++;
 		if (fcb->kind == FCB_FILE) {
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-			one = flush_file(fcb);
+			one = flush_file(fcb, asked);
 			ExReleaseResourceLite(&fcb->resource);
 			if (!NT_SUCCESS(one)) {
 				status = one;
@@ -1375,11 +1401,11 @@ fsd_flush(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return status;
 	if (fcb->kind == FCB_VOLUME) {
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		status = flush_volume(vcb, FALSE);
+		status = flush_volume(vcb, FALSE, TRUE);
 		ExReleaseResourceLite(&vcb->lock);
 	} else if (fcb->kind == FCB_FILE) {
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
-		status = flush_file(fcb);
+		status = flush_file(fcb, TRUE);
 		ExReleaseResourceLite(&fcb->resource);
 	}
 	last = commit(vcb, TRUE);
@@ -1405,7 +1431,7 @@ fsd_shutdown(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		if (!vcb->writable || (vcb->flags & VCB_DISMOUNTED))
 			continue;
 		ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-		flush_volume(vcb, FALSE);
+		flush_volume(vcb, FALSE, FALSE);
 		trace("shutdown, files written", 0);
 		commit(vcb, TRUE);
 		ExReleaseResourceLite(&vcb->lock);
@@ -1489,7 +1515,7 @@ flush_waiting(struct vcb *vcb)
 			fcb = some[i];
 			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 			fcb->waiting = FALSE;
-			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb);
+			status = fcb->deleted ? STATUS_SUCCESS : flush_file(fcb, FALSE);
 			ExReleaseResourceLite(&fcb->resource);
 			ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
 			if (status == STATUS_INSUFFICIENT_RESOURCES && !fcb->deleted)

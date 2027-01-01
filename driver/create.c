@@ -910,7 +910,7 @@ finish_writes(struct fcb *fcb, struct ccb *ccb, PFILE_OBJECT file)
 	if (now) {
 		ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
 		fcb->waiting = FALSE;
-		status = flush_file(fcb);
+		status = flush_file(fcb, FALSE);
 		ExReleaseResourceLite(&fcb->resource);
 		if (status == STATUS_INSUFFICIENT_RESOURCES)
 			fcb->waiting = vcb->waiting = TRUE;
