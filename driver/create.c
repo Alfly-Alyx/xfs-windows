@@ -115,7 +115,9 @@ walk(struct open_job *job, struct xc_inode **ipp)
 	BOOLEAN		last;
 	int		error;
 
-	job->ino = job->parent = job->start;
+	job->ino = job->start;
+	if (job->chars)		/* otherwise the one of the object that is opened again */
+		job->parent = job->start;
 	error = xc_iget(job->vcb->vol, job->ino, &ip);
 	if (error)
 		return core_status(error);
@@ -749,7 +751,7 @@ do_create(struct vcb *vcb, PIRP irp)
 			return STATUS_INVALID_PARAMETER;
 		if (FCB(related)->kind == FCB_VOLUME) {
 			related = NULL;
-			if (chars && name[0] != L'\\')
+			if (chars)		/* like NTFS: nothing is below the volume itself */
 				return STATUS_OBJECT_PATH_NOT_FOUND;
 		} else {
 			from = CCB(related);
@@ -814,6 +816,7 @@ do_create(struct vcb *vcb, PIRP irp)
 	job->vcb = vcb;
 	job->start = from ? FCB(related)->st.ino : vcb->info.root_ino;
 	job->name = name;
+	job->parent = job->start;
 	job->chars = chars;
 	job->cut = cut;
 	job->exact = !!(sp->Flags & SL_CASE_SENSITIVE);
@@ -833,6 +836,7 @@ do_create(struct vcb *vcb, PIRP irp)
 			job->path[0] = L'\\';
 		if (from && !chars) {	/* reopen the same file by the same name */
 			job->len = from->name->len;
+			job->parent = from->name->parent;
 			RtlCopyMemory(job->utf8, from->name->utf8, job->len);
 		}
 		/* the link itself, reopened from its own object */

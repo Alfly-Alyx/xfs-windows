@@ -350,6 +350,15 @@ for n in "1 trop petites" "2 inconnu"; do	# only the size of a fixed disk is res
 	[ $code = 0 ] && grep -aq "BitLocker, read-only" win.log && cmp -s v.img avant.img && ok "BitLocker To Go, ${n#* } : lecture seule, rien n'est ecrit" || ko "BitLocker To Go, ${n#* } (code $code)"
 done; H=$H0
 cp sain.img v.img; rm zones.img fixe.img avant.img
+# deleted through a handle opened again from another one: this name only, never the one of the same name below
+printf '%s\n' "mkdir d" "mkdir d/d" "write d/a 0 100000 1 n" "link d/a b" "link d/a d/c" "rm d/c r" "refuse rm d r" "hash b" "rm b r" "hash d/a" commit remount "hash d/a" "rm d/d r" >ops
+fsd ecrire ops trace 512; mount -o loop v.img mnt; n=$(cd mnt && echo d/* && stat -c %h d/a); umount mnt
+[ $code = 0 ] && [ "$n" = $'d/a\n1' ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "supprimer par un objet rouvert sans nom" || ko "supprimer par un objet rouvert (code $code, $n)"
+# the disk refuses two reads in a row, then answers: the volume stays writable
+cp sain.img v.img; for i in {1..30}; do printf '%s\n' remount "deaf 2" "create n$i" "deaf 0" "write m$i 0 70000 $i n" "deaf 2" commit "deaf 0"; done >ops
+fsd ecrire ops trace 512; mount -o loop v.img mnt; n=$(ls mnt | grep -c '^[nm][0-9]'); umount mnt
+[ $code = 0 ] && [ "$n" = 60 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "lectures refusees deux fois de suite : volume toujours modifiable" || ko "lectures refusees deux fois (code $code, $n fichiers)"
+cp sain.img v.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"
 [ -n "${GARDE:-}" ] && cp --sparse=always v.img "$GARDE/regles.img"

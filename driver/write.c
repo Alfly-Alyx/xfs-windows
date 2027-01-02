@@ -17,8 +17,18 @@ int
 read_for_core(void *ctx, void *buf, uint32_t len, uint64_t off)
 {
 	struct vcb	*vcb = ctx;
+	LARGE_INTEGER	pause = { .QuadPart = -500000 };	/* 50 ms */
+	NTSTATUS	status;
+	ULONG		i;
 
-	return !NT_SUCCESS(vol_read(vcb, vcb->sector, buf, len, off));
+	/* in the middle of a change, a single refusal would leave the volume read-only: insist a little */
+	for (i = 0; ; i++) {
+		status = vol_read(vcb, vcb->sector, buf, len, off);
+		if (NT_SUCCESS(status) || i == 2 || status == STATUS_NO_SUCH_DEVICE ||
+		    status == STATUS_INSUFFICIENT_RESOURCES || (vcb->flags & VCB_LOST))
+			return !NT_SUCCESS(status);
+		KeDelayExecutionThread(KernelMode, FALSE, &pause);
+	}
 }
 
 int

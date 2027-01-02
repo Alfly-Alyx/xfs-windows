@@ -24,8 +24,9 @@ public class Held {
   public static string Hold(bool locked) { int n; Held others = null; string error = ""; var b = new byte[65536];
     using (var h = Volume(0xC0000000)) { if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
       if (locked) { bool ok = false; for (int i = 0; i < 50 && !(ok = DeviceIoControl(h, 0x90018, null, 0, null, 0, out n, IntPtr.Zero)); i++) Thread.Sleep(100); if (!ok) return "verrou " + Marshal.GetLastWin32Error(); }
-      if (!SetFilePointerEx(h, 0, IntPtr.Zero, 0) || !ReadFile(h, b, b.Length, out n, IntPtr.Zero)) return "lecture " + Marshal.GetLastWin32Error();
       if (!DeviceIoControl(h, 0x90020, null, 0, null, 0, out n, IntPtr.Zero)) return "demontage " + Marshal.GetLastWin32Error();
+      // only now: the dismount itself writes there what the volume still had in memory
+      if (!SetFilePointerEx(h, 0, IntPtr.Zero, 0) || !ReadFile(h, b, b.Length, out n, IntPtr.Zero)) return "lecture " + Marshal.GetLastWin32Error();
       others = new Held(); var end = DateTime.Now.AddSeconds(3);
       while (DateTime.Now < end) { if (error == "" && (!SetFilePointerEx(h, 0, IntPtr.Zero, 0) || !WriteFile(h, b, b.Length, out n, IntPtr.Zero))) error = "ecriture " + Marshal.GetLastWin32Error(); Thread.Sleep(20); }
       others.Stop(); }

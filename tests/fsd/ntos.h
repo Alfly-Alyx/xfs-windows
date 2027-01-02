@@ -22,6 +22,7 @@ struct disk {
 	BOOLEAN		changed;	/* its medium was replaced: the next request finds out */
 	BOOLEAN		writable, hotplug;
 	ULONG		broken;		/* the next writes that it refuses */
+	ULONG		deaf;		/* the next reads that it refuses */
 	ULONG		before;		/* writes accepted before those */
 	BOOLEAN		media;		/* with an error of the medium */
 	BOOLEAN		flaky;		/* it has refused, and accepted again */

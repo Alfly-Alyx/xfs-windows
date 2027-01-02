@@ -281,7 +281,15 @@ static NTSTATUS delete_file(const char *path, char mode)
 		if (!NT_SUCCESS(s))
 			return s;
 	}
-	s = open_as(&o, path, DELETE, FILE_OPEN, FILE_OPEN_REPARSE_POINT | (mode == 'c' ? FILE_DELETE_ON_CLOSE : 0));
+	if (mode == 'r') {			/* opened again through its own object, without a name */
+		s = open_as(&other, path, FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_OPEN_REPARSE_POINT);
+		if (!NT_SUCCESS(s))
+			return s;
+		s = open_at(&o, &other, NULL, 0, DELETE, ANY, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0);
+		close(&other);
+	} else {
+		s = open_as(&o, path, DELETE, FILE_OPEN, FILE_OPEN_REPARSE_POINT | (mode == 'c' ? FILE_DELETE_ON_CLOSE : 0));
+	}
 	if (NT_SUCCESS(s) && mode != 'c')
 		s = set(&o, FileDispositionInformation, &d, sizeof(d), NULL, FALSE);
 	if (o.file.FsContext)
@@ -1255,7 +1263,7 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = one(op2, a2, b2, text + strlen(op) + 1);
 		if (*op != 'r')
 			return s == (*op == 'i' ? STATUS_OBJECT_NAME_INVALID : STATUS_INVALID_PARAMETER) ? STATUS_SUCCESS : NT_SUCCESS(s) ? STATUS_UNSUCCESSFUL : s;
-		return s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE || s == STATUS_MEDIA_WRITE_PROTECTED ? STATUS_SUCCESS :
+		return s == STATUS_ACCESS_DENIED || s == STATUS_CANNOT_DELETE || s == STATUS_DIRECTORY_NOT_EMPTY || s == STATUS_MEDIA_WRITE_PROTECTED ? STATUS_SUCCESS :
 		       NT_SUCCESS(s) ? STATUS_UNSUCCESSFUL : s;
 	}
 	if (!strcmp(op, "create") || !strcmp(op, "mkdir")) {
@@ -1585,6 +1593,9 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "mask")) {		/* mask 1, mask 0; mask 2: the program ends */
 		s = mask(atoi(a));
+	} else if (!strcmp(op, "deaf")) {		/* the disk refuses the next reads */
+		disk.deaf = atoi(a);
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "hungry")) {
 		hungry = a[0] == '1';
 		s = STATUS_SUCCESS;

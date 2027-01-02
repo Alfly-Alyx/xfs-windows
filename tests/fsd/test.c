@@ -699,6 +699,15 @@ static void rules(void)
 	expect(try_open(L"\\a", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0), STATUS_SHARING_VIOLATION * 0, "attributs toujours lisibles");
 	close(&o);
 
+	/* nothing is below the volume itself, nor below a file */
+	expect(open_at(&o, NULL, NULL, 0, FILE_READ_ATTRIBUTES, 7, FILE_OPEN, 0, 0), STATUS_SUCCESS, "volume");
+	expect(open_at(&w, &o, L"a", 1, FILE_READ_ATTRIBUTES, 7, FILE_OPEN, 0, 0), STATUS_OBJECT_PATH_NOT_FOUND, "nom relatif au volume");
+	expect(open_at(&w, &o, L"\\a", 2, FILE_READ_ATTRIBUTES, 7, FILE_OPEN, 0, 0), STATUS_OBJECT_PATH_NOT_FOUND, "chemin relatif au volume");
+	close(&o);
+	expect(open_path(&o, L"\\a", FILE_READ_ATTRIBUTES, 0), STATUS_SUCCESS, "fichier");
+	expect(open_at(&w, &o, L"a", 1, FILE_READ_ATTRIBUTES, 7, FILE_OPEN, 0, 0), STATUS_OBJECT_PATH_NOT_FOUND, "nom relatif a un fichier");
+	close(&o);
+
 	/* opened without reading, then read again */
 	expect(open_path(&o, L"\\dossier\\fichier", FILE_READ_ATTRIBUTES, 0), STATUS_SUCCESS, "attributs seuls");
 	expect(read_at(&o, data, 512, 0, FALSE, &got), STATUS_ACCESS_DENIED, "lecture sans droit");

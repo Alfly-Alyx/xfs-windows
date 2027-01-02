@@ -784,6 +784,10 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP irp)
 				finish(irp, STATUS_IO_DEVICE_ERROR, 0) : finish(irp, STATUS_SUCCESS, len);
 		}
 		disk.reads++;
+		if (disk.deaf) {
+			disk.deaf--;
+			return finish(irp, STATUS_IO_DEVICE_ERROR, 0);
+		}
 		return host_disk_read(mdl_va(irp->MdlAddress), len, off) ?
 			finish(irp, STATUS_IO_DEVICE_ERROR, 0) : finish(irp, STATUS_SUCCESS, len);
 	case IRP_MJ_DEVICE_CONTROL:
