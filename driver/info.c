@@ -252,13 +252,14 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	PVOID			buf = irp->AssociatedIrp.SystemBuffer;
 	ULONG			max = sp->Parameters.QueryVolume.Length, head, fits, len, per;
 	ULONG_PTR		*used = &irp->IoStatus.Information;
-	ULONGLONG		unit, free, total = vcb->info.total_blocks;
+	ULONGLONG		unit, free, total;
 	NTSTATUS		status = STATUS_SUCCESS;
 
 	UNREFERENCED_PARAMETER(sent);
 	if (dev == global.device || !buf)
 		return STATUS_INVALID_PARAMETER;
 	/* blocks smaller than the sectors of the disk: count in sectors */
+	total = vcb->info.total_blocks;
 	free = free_for_users(vcb);
 	unit = max(vcb->info.block_size, vcb->sector);
 	per = (ULONG)(unit / vcb->sector);
