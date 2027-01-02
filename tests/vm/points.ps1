@@ -59,17 +59,15 @@ if ($Part -eq 'optimiser') {
   function Window { Start-Process dfrgui.exe; Start-Sleep 8; $root = [Windows.Automation.AutomationElement]::RootElement; $p = Get-Process dfrgui -EA 0 | select -First 1; if (!$p) { return '  pas de fenetre' }
     $w = $root.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $p.Id)); if (!$w) { return '  fenetre invisible' }
     $all = $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition); "  fenetre : $(@($all | % { "$($_.Current.ControlType.ProgrammaticName -replace 'ControlType.')=$($_.Current.Name)$(if (!$_.Current.IsEnabled) { ' (grise)' })" } | ? { $_ -match '=.' } | select -First 60) -join ' | ')"; $p | Stop-Process -Force }
-  # the error that diskpart gave for a second volume
-  foreach ($m in 'defragres.dll', 'defragsvc.dll') { Add-Type -Name "M$($m -replace '\W')" -Namespace Msg -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string n, IntPtr z, uint f); [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern int FormatMessageW(uint f, IntPtr m, uint id, uint l, System.Text.StringBuilder b, int n, IntPtr a);' -PassThru | % { $h = $_::LoadLibraryExW($m, 0, 2); foreach ($id in 0x89000001L..0x89000030L) { $b = New-Object Text.StringBuilder 600; if ($_::FormatMessageW(0xA00, $h, [uint32]$id, 0, $b, 600, 0)) { "  $m $($id.ToString('x')) : $("$b".Trim())" } } } }
   New-Volume OPTIM 1500; "  NTFS, repere :"; foreach ($a in '/A', '/L', '/D', '/O') { $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
   Format-Xfs; foreach ($i in 1..150) { $null = [Probe]::Put("V:\f$i", $i, 2000000) }; foreach ($i in 1..75) { [IO.File]::Delete("V:\f$(2 * $i)") }; $b = New-Object byte[] 3MB
   foreach ($i in 1..40) { [IO.File]::WriteAllBytes("V:\m$i", $b) }; Write-VolumeCache V
   function Wrong { @(1..75 | ? { ![Probe]::Good("V:\f$(2 * $_ - 1)", (2 * $_ - 1), 2000000) }).Count }
-  $names = 'XFS', 'NTFS', 'FAT32', 'exFAT', 'ReFS'
-  foreach ($k in 0, 2, 3, 1, 4) { Title "nom donne aux programmes d'optimisation : $($names[$k])"; Stop-Service defragsvc -Force -EA 0; $null = [Probe]::Set(0, 0, $k, 0); $null = [Probe]::Log()
-    Window; foreach ($a in '/A', '/L', '/D', '/O') { $t = Get-Date; $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $([int]((Get-Date) - $t).TotalSeconds) s, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
-    foreach ($w in 'Analyze', 'ReTrim', 'Defrag') { $x = @{ $w = $true }; "  Optimize-Volume $w : $(try { Optimize-Volume -DriveLetter V @x -EA Stop; 'accepte' } catch { "$_" })" }
-    Trace; Check 'fichiers abimes' (Wrong) 0; Check 'verification' (Uxfs $uxfs V:) $sound }
+  foreach ($k in @('XFS', 0), @('FAT32, disque dur', 18), @('FAT32, SSD', 34), @('NTFS, disque dur', 17), @('NTFS, SSD', 33)) { Title "nom donne aux programmes d'optimisation : $($k[0])"; if (!$k[1]) { Start-Sleep 125 }; Stop-Service defragsvc -Force -EA 0; $null = [Probe]::Set(0, 0, $k[1], 0); $null = [Probe]::Log()
+    (Window) -replace '^.*(Text=POINTS.*?) \| CheckBox.*$', '  fenetre : $1'; "  lecture : $([Probe]::Log().Length)"
+    foreach ($a in '/A', '/L', '/D', '/O') { $t = Get-Date; $o = defrag.exe V: $a 2>&1; ''; "  defrag $a : $LASTEXITCODE, $([int]((Get-Date) - $t).TotalSeconds) s, $(@($o | ? { "$_".Trim() } | select -Skip 2 | select -First 12 | % { "$_".Trim() }) -join ' | ')"
+      if ($a -eq '/A') { $null = [Probe]::Log() } else { $seq = @([Probe]::Log() -split "`n" | ? { $_ -match '^svchost.*(fsctl|ioctl 002d[19]4)' } | % { $_ -replace 'svchost.exe ' -replace '0{20,}', '0~' }); "  $($seq.Count) demandes"; $last = ''; $seq | select -First 400 | ? { $c = ($_ -split ' ')[1]; $r = $c -ne $last; $last = $c; $r } | select -First 45 | % { "    $_" } } }
+    Check 'fichiers abimes' (Wrong) 0; Check 'verification' (Uxfs $uxfs V:) $sound }
   $null = [Probe]::Set(0, 0, 0, 0); Picture ecran; Disk OPTIM detach }
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
 "echecs : $script:bad"; exit $script:bad

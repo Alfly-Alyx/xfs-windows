@@ -1,5 +1,6 @@
 # Drive letters of XFS partitions of a Linux type, with NTFS beside it: whatever Windows does for NTFS is expected.
-param($Files, $VeraCrypt)
+# Part court, with the driver of tests/vm/probe.patch: only the letter given again by hand, and what the driver did.
+param($Files, $Part, $VeraCrypt)
 . $PSScriptRoot\volume_tools.ps1
 $linux = @{ MBR = '83'; GPT = '0FC63DAF-8483-4772-8E79-3D69D8477DE4' }
 function Parts { $args | Set-Content dp.txt; $o = diskpart.exe /s dp.txt; if ($LASTEXITCODE) { Write-Host "  diskpart : $o" } }
@@ -67,6 +68,15 @@ public static class Manager {
   public static int Arrived(string device) { var n = Encoding.Unicode.GetBytes(device); var i = new byte[2 + n.Length]; BitConverter.GetBytes((ushort)n.Length).CopyTo(i, 0); n.CopyTo(i, 2);
     return Ask(@"\\.\MountPointManager", 0x80000000, 0x6D402C, i, null); } }
 '@
+# what the registry keeps for this volume, where its links lead, and the notes of the test driver
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;
+public static class Notes { [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr v);
+  public static string Get() { int n; var o = new byte[262144]; using (var h = CreateFileW(@"\\?\GLOBALROOT\Xfs", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) return !h.IsInvalid && DeviceIoControl(h, 0x93DC0, null, 0, o, o.Length, out n, IntPtr.Zero) ? Encoding.ASCII.GetString(o, 0, n) : ""; } }
+'@
+function Links { $k = Get-Item HKLM:\SYSTEM\MountedDevices; $guid = @((Part).AccessPaths | ? { $_ -like '\\?\*' } | % { $_.Trim('\') -replace '^\?\\' })[0]
+  "registre : $(@($k.Property | ? { $_ -notmatch 'DosDevices.[CDV]:' } | % { "$($_ -replace '^(.{24}).*', '$1')=$(($k.GetValue($(if ($_ -eq '(default)') { '' } else { $_ }))[0..3] | % { $_.ToString('x2') }) -join '')" }) -join ' ') ; $guid = $([Manager]::Target($guid)) ; driver : $(([Notes]::Get() -split "`n" | ? { $_ -match 'driver' } | % { $_ -replace 'fsctl driver ' -replace ' 0{12}' }) -join ', ')" }
 function Part { Get-Partition -DiskNumber (Number $name) | ? { $_.Size -gt 100MB } | select -First 1 }
 function Points { $p = Part; $d = [Manager]::Device((Number $name), $p.PartitionNumber); "$d : $([Manager]::Points($d))" }
 # every other round waits before the disk is removed
@@ -87,7 +97,7 @@ function Plain($name, $rounds) { Title "$name : sans rien demander entre les deu
   foreach ($i in 1..$rounds) {
     mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $paths = "$((Part).AccessPaths)"
     Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $seen = "$(Now $name) $(Seen $l)"; Detach $name; $back = Attach $name
-    "  tour $i : sans lettre <$none> chemins <$paths>, remise $seen, revenu <$back>, garde $(Kept)"
+    "  tour $i : sans lettre <$none> chemins <$paths>, remise $seen, revenu <$back>, garde $(Kept)"; if ($Part) { "    $(Links)" }
     if ($back -ne $l) { $lost++; $d = [Manager]::Device((Number $name), (Part).PartitionNumber); "    connu : $(Points) ; $((mountvol) -match '/E|/N|disabled|enabled' -join ' ')"
       # the driver does not answer any more, or only for this volume?
       $o = Attach XFSGPTLin; "    un autre disque XFS : <$o>"; Detach XFSGPTLin
@@ -95,6 +105,7 @@ function Plain($name, $rounds) { Title "$name : sans rien demander entre les deu
   Detach $name; Check "$name, lettre perdue sans rien demander" $lost 0 }
 
 $dir = "$env:ProgramFiles\XFS for Windows"
+if ($Part) { Title 'preparation'; Make XFSMBRLin MBR XFS 83; mountvol /E; Links; Plain 'XFSMBRLin' 20; Make XFSGPTLin GPT XFS $linux.GPT; mountvol /E; Plain 'XFSMBRLin' 10; Plain XFSGPTLin 5; "echecs : $script:bad"; exit $script:bad }
 Title 'preparation'; Make PRIS MBR NTFS; Make NTFSMBRLin MBR NTFS 83; Make XFSMBRLin MBR XFS 83; mountvol /E
 Make XFSGPTLin GPT XFS $linux.GPT; mountvol /E; Plain 'XFSMBRLin' 5; Given 'XFSMBRLin' 2; Given 'NTFSMBRLin' 1; foreach ($n in 'XFSGPTLin') { Disk $n detach | Out-Null; Remove-Item $Files\$n.vhdx }; Disk XFSMBRLin detach | Out-Null; Remove-Item $Files\XFSMBRLin.vhdx; Forget
 foreach ($style in 'MBR', 'GPT') {

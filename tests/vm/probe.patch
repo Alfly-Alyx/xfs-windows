@@ -90,6 +90,20 @@ index 56d16dd..f7c9e3f 100644
  	if (xc_error(error) == XC_CORRUPT)
  		xc_disk_damaged(vol->xi.data.fd);
  	return error;
+diff --git a/driver/automount.c b/driver/automount.c
+index 04edb60..d494865 100644
+--- a/driver/automount.c
++++ b/driver/automount.c
+@@ -5,6 +5,9 @@
+  * mount manager for a letter.
+  */
+ #include "fsd.h"
++void probe_note(const char *what, NTSTATUS status, ULONGLONG value);
++#undef trace
++#define trace(what, code) probe_note(what, code, 0)
+ 
+ static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
+ 	{ 0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b } };
 diff --git a/driver/disk.c b/driver/disk.c
 index eca199b..878dce6 100644
 --- a/driver/disk.c
@@ -176,10 +190,32 @@ index ceadb7f..72e8f08 100644
  		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
  		   "xfsfsd: %s\n", line);
 diff --git a/driver/main.c b/driver/main.c
-index 5824462..a8ac84e 100644
+index 5824462..25e2302 100644
 --- a/driver/main.c
 +++ b/driver/main.c
-@@ -238,10 +238,170 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Loading of the driver and dispatch of the requests. */
+ #include "fsd.h"
++extern LONG probe_set[4];
++BOOLEAN probe_property(PIRP irp, PIO_STACK_LOCATION sp);
+ 
+ struct global global;
+ 
+@@ -40,9 +42,11 @@ disk_command(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
+ 	struct vcb		*vcb = dev->DeviceExtension;
+ 	GET_LENGTH_INFORMATION	*length = irp->AssociatedIrp.SystemBuffer;
+ 
++	if (probe_property(irp, sp))
++		return STATUS_SUCCESS;
+ 	/* what is free, for this service, is not free: see get_bitmap() */
+ 	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
+-	    program_of(irp) != RESIZER_NONE)
++	    program_of(irp) != RESIZER_NONE && !(probe_set[2] & 15))
+ 		return STATUS_NOT_SUPPORTED;
+ 	/* between the two requests of FSCTL_SHRINK_VOLUME: never less than what the files need */
+ 	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_VOLUME_PREPARE_FOR_SHRINK &&
+@@ -238,10 +242,170 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -351,7 +387,7 @@ index 5824462..a8ac84e 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -249,9 +409,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -249,9 +413,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -364,7 +400,7 @@ index 5824462..a8ac84e 100644
  	} __except (filter(GetExceptionCode())) {
  		status = GetExceptionCode();
  		irp->IoStatus.Information = 0;
-@@ -259,6 +421,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -259,6 +425,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  		if (status == STATUS_CANT_WAIT)
  			status = STATUS_INSUFFICIENT_RESOURCES;
  	}
@@ -373,7 +409,7 @@ index 5824462..a8ac84e 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -341,6 +505,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -341,6 +509,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -383,7 +419,7 @@ index 5824462..a8ac84e 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index d441ea7..c81a16d 100644
+index 04fc7f2..5662bfe 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@
@@ -395,7 +431,7 @@ index d441ea7..c81a16d 100644
  
  /* --- Who asks --- */
  
-@@ -68,6 +70,36 @@ program_of(PIRP irp)
+@@ -68,6 +70,56 @@ program_of(PIRP irp)
  	return who == RESIZER_DEFRAG && !is_defrag_service() ? RESIZER_NONE : who;
  }
  
@@ -409,7 +445,7 @@ index d441ea7..c81a16d 100644
 +	UNICODE_STRING		*name;
 +	BOOLEAN			yes = FALSE;
 +
-+	if (irp->RequestorMode == KernelMode || probe_set[2] <= 0 || probe_set[2] > 4 ||
++	if (irp->RequestorMode == KernelMode || !(probe_set[2] & 15) || (probe_set[2] & 15) > 4 ||
 +	    !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name)))
 +		return NULL;
 +	if (name->Length > 22 * sizeof(WCHAR)) {
@@ -426,13 +462,44 @@ index d441ea7..c81a16d 100644
 +		}
 +	}
 +	ExFreePool(name);
-+	return yes ? names[probe_set[2]] : NULL;
++	return yes ? names[probe_set[2] & 15] : NULL;
++}
++
++/* 16: says that it is a hard disk; 32: an SSD. TRUE: answered */
++BOOLEAN
++probe_property(PIRP irp, PIO_STACK_LOCATION sp)
++{
++	PULONG	in = irp->AssociatedIrp.SystemBuffer;
++	ULONG	max = sp->Parameters.DeviceIoControl.OutputBufferLength, what;
++
++	if (!(probe_set[2] & 48) || sp->Parameters.DeviceIoControl.IoControlCode != 0x2d1400 || !in ||
++	    sp->Parameters.DeviceIoControl.InputBufferLength < 8 || in[1] || !probe_name(irp))
++		return FALSE;
++	what = in[0];
++	if ((what != 7 && what != 8 && what != 11) || max < (what == 11 ? 12 : 9))
++		return FALSE;
++	RtlZeroMemory(in, min(max, 40));
++	in[0] = in[1] = what == 11 ? min(max, 40) : 12;
++	((PUCHAR)in)[8] = what == 7 ? !!(probe_set[2] & 16) : what == 8 ? !!(probe_set[2] & 32) : 0;
++	irp->IoStatus.Information = min(max, in[1]);
++	return TRUE;
 +}
 +
  #define RESIZER_TIME	(120 * 10000000ULL)
  
  /*
-@@ -282,6 +314,19 @@ do_shrink(void *arg)
+@@ -82,8 +134,8 @@ resizer_of(PIRP irp)
+ 	enum resizer	who = program_of(irp);
+ 	ULONGLONG	now;
+ 
+-	if (who == RESIZER_NONE)
+-		return who;
++	if (who == RESIZER_NONE || (who == RESIZER_DEFRAG && (probe_set[2] & 15)))
++		return RESIZER_NONE;
+ 	now = KeQueryInterruptTime();
+ 	if (who == RESIZER_DEFRAG && !vcb->shrinking &&
+ 	    (!global.resizer_seen || now - global.resizer_seen > RESIZER_TIME))
+@@ -282,6 +334,19 @@ do_shrink(void *arg)
  
  /* --- Requests --- */
  
@@ -452,7 +519,7 @@ index d441ea7..c81a16d 100644
  /* vcb->lock is held */
  static NTSTATUS
  can_resize(struct vcb *vcb)
-@@ -337,6 +382,7 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
+@@ -337,6 +402,7 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
  		vcb->no_memory = FALSE;
  		return STATUS_INSUFFICIENT_RESOURCES;
  	}
@@ -460,7 +527,7 @@ index d441ea7..c81a16d 100644
  	if (!known || !vcb->nr_areas)
  		return STATUS_NOT_SUPPORTED;
  	for (i = 0; i < vcb->nr_areas; i++)
-@@ -417,6 +463,9 @@ grow_later(struct vcb *vcb)
+@@ -417,6 +483,9 @@ grow_later(struct vcb *vcb)
  	KeQuerySystemTimePrecise(&now);
  	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
@@ -470,7 +537,7 @@ index d441ea7..c81a16d 100644
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -430,11 +479,13 @@ grow_later(struct vcb *vcb)
+@@ -430,11 +499,13 @@ grow_later(struct vcb *vcb)
  			vcb->grow_to = 0;
  		}
  		trace("larger under BitLocker", status);
@@ -484,7 +551,7 @@ index d441ea7..c81a16d 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -472,6 +523,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -472,6 +543,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status) && job.disk > vcb->proven)
  		status = has_bitlocker(vcb, &later);
@@ -493,7 +560,7 @@ index d441ea7..c81a16d 100644
  	if (NT_SUCCESS(status) && vcb->shrinking)
  		core_run(do_end, vcb);
  	if (later) {
-@@ -488,6 +541,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -488,6 +561,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
@@ -501,6 +568,15 @@ index d441ea7..c81a16d 100644
  	ExReleaseResourceLite(&vcb->lock);
  	return status;
  }
+@@ -648,7 +722,7 @@ resize_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
+ 		return STATUS_SUCCESS;
+ 	}
+ 	if (code == FSCTL_GET_NTFS_VOLUME_DATA)
+-		return resizer_of(irp) == RESIZER_NONE ? STATUS_INVALID_DEVICE_REQUEST :
++		return resizer_of(irp) == RESIZER_NONE && (probe_set[2] & 15) != 1 ? STATUS_INVALID_DEVICE_REQUEST :
+ 			ntfs_numbers(vcb, irp, sp->Parameters.FileSystemControl.OutputBufferLength);
+ 	if (FCB(file)->kind != FCB_VOLUME || !in ||
+ 	    len < (code == FSCTL_EXTEND_VOLUME ? sizeof(LONGLONG) : sizeof(*s)))
 diff --git a/driver/volume.c b/driver/volume.c
 index 522a270..ac19296 100644
 --- a/driver/volume.c

@@ -173,7 +173,7 @@ free_letter(PCUNICODE_STRING device)
 			const MOUNTMGR_MOUNT_POINT	*p = &points->MountPoints[i];
 
 			len = p->SymbolicLinkNameLength;
-			if (len >= sizeof(link) || p->SymbolicLinkNameOffset > size - len ||
+			if (!len || len >= sizeof(link) || p->SymbolicLinkNameOffset > size - len ||
 			    p->UniqueIdOffset > size - p->UniqueIdLength)
 				continue;
 			RtlCopyMemory(link, (PUCHAR)points + p->SymbolicLinkNameOffset, len);
@@ -220,6 +220,72 @@ volume_left(PCUNICODE_STRING name)
 		free_letter(&k->device);
 		fsd_free(k);
 	}
+}
+
+/* Does this link of Windows lead to a device that is gone? */
+static BOOLEAN
+leads_nowhere(PCUNICODE_STRING link)
+{
+	OBJECT_ATTRIBUTES	attributes;
+	WCHAR			space[128];
+	UNICODE_STRING		target = { .MaximumLength = sizeof(space), .Buffer = space };
+	PFILE_OBJECT		file;
+	PDEVICE_OBJECT		dev;
+	NTSTATUS		status;
+	HANDLE			h;
+
+	InitializeObjectAttributes(&attributes, (PUNICODE_STRING)link,
+				   OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+	if (!NT_SUCCESS(ZwOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &attributes)))
+		return FALSE;
+	status = ZwQuerySymbolicLinkObject(h, &target, NULL);
+	ZwClose(h);
+	if (!NT_SUCCESS(status))
+		return FALSE;
+	status = IoGetDeviceObjectPointer(&target, FILE_READ_ATTRIBUTES, &file, &dev);
+	if (NT_SUCCESS(status))
+		ObDereferenceObject(file);
+	return status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND ||
+	       status == STATUS_NO_SUCH_DEVICE || status == STATUS_DEVICE_DOES_NOT_EXIST ||
+	       status == STATUS_DELETE_PENDING;
+}
+
+/*
+ * The volume is back, and a link of its last time can still be there, to a device that is gone: the
+ * mount manager then gives no name at all to the volume, and forgets its letter.
+ */
+static NTSTATUS NTAPI
+remove_old_link(PWSTR name, ULONG type, PVOID data, ULONG len, PVOID context, PVOID entry)
+{
+	const MOUNTDEV_UNIQUE_ID	*id = context;
+	UNICODE_STRING			link;
+	NTSTATUS			status;
+
+	UNREFERENCED_PARAMETER(entry);
+	if (!name || type != REG_BINARY || len != id->UniqueIdLength ||
+	    RtlCompareMemory(data, id->UniqueId, len) != len ||
+	    (_wcsnicmp(name, L"\\DosDevices\\", 12) && _wcsnicmp(name, L"\\??\\Volume{", 11)))
+		return STATUS_SUCCESS;
+	RtlInitUnicodeString(&link, name);
+	if (leads_nowhere(&link)) {
+		status = IoDeleteSymbolicLink(&link);
+		trace("old link removed", status);
+	}
+	return STATUS_SUCCESS;
+}
+
+static void
+remove_old_links(PDEVICE_OBJECT dev)
+{
+	RTL_QUERY_REGISTRY_TABLE	table[2];
+	union device_name		*id = fsd_alloc(sizeof(*id));
+
+	if (id && NT_SUCCESS(disk_ioctl(dev, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, NULL, 0, id, sizeof(*id)))) {
+		RtlZeroMemory(table, sizeof(table));
+		table[0].QueryRoutine = remove_old_link;
+		RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, id, NULL);
+	}
+	fsd_free(id);
 }
 
 struct letter_of {
@@ -283,6 +349,7 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 		 * also a new one, whatever "mountvol /N" says.
 		 */
 		if (hidden && (automount.CurrentState != Disabled || had_letter(dev))) {
+			remove_old_links(dev);
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) + name->name.NameLength,
 				NULL, 0);
