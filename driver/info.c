@@ -252,7 +252,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	PVOID			buf = irp->AssociatedIrp.SystemBuffer;
 	ULONG			max = sp->Parameters.QueryVolume.Length, head, fits, len, per;
 	ULONG_PTR		*used = &irp->IoStatus.Information;
-	ULONGLONG		unit, free;
+	ULONGLONG		unit, free, total = vcb->info.total_blocks;
 	NTSTATUS		status = STATUS_SUCCESS;
 
 	UNREFERENCED_PARAMETER(sent);
@@ -262,6 +262,10 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	free = free_for_users(vcb);
 	unit = max(vcb->info.block_size, vcb->sector);
 	per = (ULONG)(unit / vcb->sector);
+	/* without the journal, but a defragmenter counts on as many clusters as in the bitmap */
+	if ((sp->Parameters.QueryVolume.FsInformationClass == FileFsSizeInformation ||
+	     sp->Parameters.QueryVolume.FsInformationClass == FileFsFullSizeInformation) && vcb->writable && optimizes(irp))
+		total = vcb->info.size / vcb->info.block_size;
 #define UNITS(blocks)	((LONGLONG)((blocks) * vcb->info.block_size / unit))
 
 	switch ((int)sp->Parameters.QueryVolume.FsInformationClass) {
@@ -304,7 +308,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		PFILE_FS_SIZE_INFORMATION	s = buf;
 
 		NEED(FILE_FS_SIZE_INFORMATION);
-		s->TotalAllocationUnits.QuadPart = UNITS(vcb->info.total_blocks);
+		s->TotalAllocationUnits.QuadPart = UNITS(total);
 		s->AvailableAllocationUnits.QuadPart = UNITS(free);
 		s->SectorsPerAllocationUnit = per;
 		s->BytesPerSector = vcb->sector;
@@ -314,7 +318,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		PFILE_FS_FULL_SIZE_INFORMATION	s = buf;
 
 		NEED(FILE_FS_FULL_SIZE_INFORMATION);
-		s->TotalAllocationUnits.QuadPart = UNITS(vcb->info.total_blocks);
+		s->TotalAllocationUnits.QuadPart = UNITS(total);
 		s->CallerAvailableAllocationUnits.QuadPart =
 			s->ActualAvailableAllocationUnits.QuadPart =
 				UNITS(free);

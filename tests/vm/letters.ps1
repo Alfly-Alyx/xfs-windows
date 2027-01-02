@@ -95,17 +95,17 @@ function Given($name, $rounds) { Title "$name : lettre retiree, puis remise a la
   Detach $name; if ($name -like 'NTFS*') { "  NTFS, type Linux : perdue $lost fois sur $rounds" } else { Check "$name, lettre perdue" $lost 0 } }
 
 # The same without a question in between: on Windows Server 2025 the first round lost the letter, and all those after it.
-function Plain($name, $rounds) { Title "$name : sans rien demander entre les deux"; $l = Attach $name; $lost = 0
+function Plain($name, $rounds) { Title "$name : sans rien demander entre les deux"; $l = Attach $name; $lost = $kept = $shut = 0
   foreach ($i in 1..$rounds) {
     mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $paths = "$((Part).AccessPaths)"
-    Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $seen = "$(Now $name) $(Seen $l)"; Detach $name; $back = Attach $name
-    "  tour $i : sans lettre <$none> chemins <$paths>, remise $seen, revenu <$back>, garde $(Kept)"; if ($Part) { "    $(Links)" }
+    Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $seen = "$(Now $name) $(Seen $l)"; Detach $name; $back = Attach $name; $ok = Test-Path "${back}:\garde"; if ($none) { $kept++ }; if (!$ok) { $shut++ }
+    "  tour $i, lisible $ok : sans lettre <$none> chemins <$paths>, remise $seen, revenu <$back>, garde $(Kept)"; if ($Part) { "    $(Links)" }
     if ($back -ne $l) { "    liens : $([Manager]::All())" }
     if ($back -ne $l) { $lost++; $d = [Manager]::Device((Number $name), (Part).PartitionNumber); "    connu : $(Points) ; $((mountvol) -match '/E|/N|disabled|enabled' -join ' ')"
       # the driver does not answer any more, or only for this volume?
       $o = Attach XFSGPTLin; "    un autre disque XFS : <$o>"; Detach XFSGPTLin
       "    annonce a la main : $([Manager]::Arrived($d)) ; $(Points) ; $(Now $name)"; $l = Now $name; if (!$l) { break } } }
-  Detach $name; Check "$name, lettre perdue sans rien demander" $lost 0 }
+  Detach $name; Check "$name, lettre perdue sans rien demander" $lost 0; Check "$name, lettre retiree mais revenue" $kept 0; Check "$name, lettre sans volume" $shut 0 }
 
 $dir = "$env:ProgramFiles\XFS for Windows"
 if ($Part) { Title 'preparation'; Make XFSMBRLin MBR XFS 83; mountvol /E; Links; Plain 'XFSMBRLin' 20; Make XFSGPTLin GPT XFS $linux.GPT; mountvol /E; Plain 'XFSMBRLin' 10; Plain XFSGPTLin 5; "echecs : $script:bad"; exit $script:bad }

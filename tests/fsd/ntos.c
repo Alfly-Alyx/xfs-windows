@@ -1593,7 +1593,7 @@ NTSTATUS NTAPI my_ZwQuerySymbolicLinkObject(HANDLE h, PUNICODE_STRING t, PULONG 
 NTSTATUS NTAPI my_IoDeleteSymbolicLink(PUNICODE_STRING name) { (void)name; return STATUS_OBJECT_NAME_NOT_FOUND; }
 NTSTATUS NTAPI my_ZwClose(HANDLE h) { (void)h; return STATUS_SUCCESS; }
 NTSTATUS NTAPI my_IoRegisterShutdownNotification(PDEVICE_OBJECT d) { (void)d; return STATUS_SUCCESS; }
-NTSTATUS NTAPI my_RtlQueryRegistryValues(ULONG r, PCWSTR p, PVOID t, PVOID c, PVOID e) { (void)r; (void)p; (void)t; (void)c; (void)e; return STATUS_OBJECT_NAME_NOT_FOUND; }
+NTSTATUS NTAPI my_RtlQueryRegistryValues(ULONG r, PCWSTR p, PVOID t, PVOID c, PVOID e) { (void)r; (void)p; (void)c; (void)e; return ((PRTL_QUERY_REGISTRY_TABLE)t)->Flags & RTL_QUERY_REGISTRY_REQUIRED ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND; }
 /* Count: twice the users, and 1 once closed, like Windows */
 VOID FASTCALL my_ExInitializeRundownProtection(PEX_RUNDOWN_REF r) { r->Count = 0; }
 BOOLEAN FASTCALL my_ExAcquireRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count & 1) return FALSE; r->Count += 2; return TRUE; }

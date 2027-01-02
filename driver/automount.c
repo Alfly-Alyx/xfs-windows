@@ -431,6 +431,67 @@ had_letter(PDEVICE_OBJECT dev)
 	return l.found;
 }
 
+static NTSTATUS NTAPI
+value_is_there(PWSTR name, ULONG type, PVOID data, ULONG len, PVOID context, PVOID entry)
+{
+	UNREFERENCED_PARAMETER(name);
+	UNREFERENCED_PARAMETER(type);
+	UNREFERENCED_PARAMETER(data);
+	UNREFERENCED_PARAMETER(len);
+	UNREFERENCED_PARAMETER(context);
+	UNREFERENCED_PARAMETER(entry);
+	return STATUS_SUCCESS;
+}
+
+/*
+ * When the disk leaves and returns quickly, the mount manager can give its links back to the volume
+ * without writing them in its key. The user could then no longer take the letter away, and the next
+ * time the volume would get another one.
+ */
+static void
+complete_registry(PDEVICE_OBJECT manager, const MOUNTDEV_NAME *device)
+{
+	RTL_QUERY_REGISTRY_TABLE	table[2];
+	MOUNTMGR_MOUNT_POINT		*in = fsd_alloc(sizeof(*in) + device->NameLength);
+	MOUNTMGR_MOUNT_POINTS		*points = fsd_alloc(POINTS_SIZE);
+	WCHAR				name[100];
+	NTSTATUS			status = STATUS_INSUFFICIENT_RESOURCES;
+	ULONG				i, len;
+
+	if (in && points) {
+		in->DeviceNameOffset = sizeof(*in);
+		in->DeviceNameLength = device->NameLength;
+		RtlCopyMemory(in + 1, device->Name, device->NameLength);
+		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_POINTS, in, sizeof(*in) + device->NameLength,
+				    points, POINTS_SIZE);
+	}
+	for (i = 0; NT_SUCCESS(status) && i < points->NumberOfMountPoints; i++) {
+		const MOUNTMGR_MOUNT_POINT	*p = &points->MountPoints[i];
+
+		len = p->SymbolicLinkNameLength;
+		if (!len || len >= sizeof(name) || p->SymbolicLinkNameOffset > POINTS_SIZE - len ||
+		    p->UniqueIdOffset > POINTS_SIZE - p->UniqueIdLength)
+			continue;
+		RtlCopyMemory(name, (PUCHAR)points + p->SymbolicLinkNameOffset, len);
+		name[len / sizeof(WCHAR)] = 0;
+		if (name[0] != L'\\')				/* "#": no letter */
+			continue;
+		RtlZeroMemory(table, sizeof(table));
+		table[0].QueryRoutine = value_is_there;
+		table[0].Flags = RTL_QUERY_REGISTRY_REQUIRED;
+		table[0].Name = name;
+		if (RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, NULL, NULL) !=
+		    STATUS_OBJECT_NAME_NOT_FOUND)
+			continue;
+		status = RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, name, REG_BINARY,
+			(PUCHAR)points + p->UniqueIdOffset, p->UniqueIdLength);
+		trace("link missing from the registry", status);
+	}
+	trace("links of the volume", NT_SUCCESS(status) ? (NTSTATUS)points->NumberOfMountPoints : status);
+	fsd_free(in);
+	fsd_free(points);
+}
+
 static void
 ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 {
@@ -475,6 +536,8 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) +
 				name->name.NameLength, &letter, sizeof(letter));
+		if (hidden)
+			complete_registry(manager, &name->name);
 		ObDereferenceObject(file);
 	}
 	trace("letter", status);
