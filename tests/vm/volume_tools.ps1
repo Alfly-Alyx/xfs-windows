@@ -117,7 +117,10 @@ function Unlock($volume, $letter) {
   $p = Start-Process "$vc\VeraCrypt.exe" "/volume `"$volume`" /letter $letter /password $pass /hash sha512 /pim 1 /quit /silent" -PassThru
   if (!$p.WaitForExit(60000)) { $p.Kill(); return 'sans fin' }; $p.ExitCode }
 function Enable-Feature {
-  if (Get-Command Install-WindowsFeature -EA 0) { Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools | Out-Null }
+  if (Get-Command Install-WindowsFeature -EA 0) {
+    # Windows Server 2025 once needed more than 7 minutes: say so, or watch.ps1 takes it for a test that hangs
+    $j = Start-Job { Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools | Out-Null }
+    while (!(Wait-Job $j -Timeout 60)) { Write-Host '  BitLocker : Windows installe encore' }; Receive-Job $j | Out-Null; Remove-Job $j }
   Import-Module BitLocker -WarningAction SilentlyContinue -Scope Global }
 # our entries of the context menu of a drive; without a letter: of "This PC"
 $shell = New-Object -ComObject Shell.Application
