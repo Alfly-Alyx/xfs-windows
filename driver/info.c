@@ -286,7 +286,7 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		head = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
 		if (max < head)
 			return STATUS_INFO_LENGTH_MISMATCH;
-		fs_name = is_cmd(irp) || (!vcb->crypt && resizer_of(irp) != RESIZER_NONE) ? L"NTFS" : L"XFS";
+		fs_name = is_cmd(irp) ? L"NTFS" : vcb->crypt ? L"XFS" : name_for(irp);
 		len = (ULONG)(wcslen(fs_name) * sizeof(WCHAR));
 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
 			FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |

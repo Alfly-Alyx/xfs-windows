@@ -75,10 +75,10 @@ foreach ($round in 1..6) { Copy-Item $Files\ATTR.vhdx $Files\BLOCS.vhdx; Attach 
 Title 'disque qui refuse, accepte de nouveau, puis coupure'
 foreach ($round in 1..5) { Make-Disk $Files\PLEIN.vhdx 400 fixed W; Make-Disk W:\petit.vhdx 700; Format-As XFS; 'V:\avant', 'V:\apres' | % { $null = [IO.Directory]::CreateDirectory($_) }
   1..30 | % { [IO.File]::WriteAllBytes("V:\avant\$_", (New-Object byte[] ($_ * 5000))) }; Write-VolumeCache V
-  [Yank]::Fill('W:\plein', 40000000); $b = New-Object byte[] 1MB; $said = 'aucun refus'
+  [Yank]::Fill('W:\plein', 40000000); $left = [int]([Yank]::Room('W:\') / 1MB); $b = New-Object byte[] 1MB; (New-Object Random $round).NextBytes($b); $said = 'aucun refus'
   try { $f = [IO.File]::Create('V:\gros', 1); foreach ($i in 1..300) { $f.Write($b, 0, $b.Length); if ($i % 8 -eq 0) { $f.Flush($true) } } } catch { $said = "refuse a $i Mio" } finally { try { $f.Dispose() } catch { } }
   if ($round % 2) { $p = Get-Process -Id 4; $t = $p.TotalProcessorTime; Start-Sleep 20; $busy = ((Get-Process -Id 4).TotalProcessorTime - $t).TotalSeconds; Check 'processeur pris par Windows en 20 s apres un refus (s)' ($busy -lt 4) True; "  $busy s" }
-  Remove-Item W:\plein; $r = [Unplug]::Run('V:\apres', 'W:\petit.vhdx', $true, 400 + 500 * $round, 500); "  tour $round : $said ; ensuite $([Unplug]::Before) fichiers acceptes, $([Unplug]::Error) ; retrait $r"
+  Remove-Item W:\plein; $r = [Unplug]::Run('V:\apres', 'W:\petit.vhdx', $true, 400 + 500 * $round, 500); "  tour $round : il restait $left Mio, $said ; ensuite $([Unplug]::Before) fichiers acceptes, $([Unplug]::Error) ; retrait $r"
   Check 'le disque a refuse' $said 'refuse*'; "select vdisk file=W:\petit.vhdx", 'attach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; foreach ($i in 1..25) { if (Test-Path V:\avant) { break }; Start-Sleep -Milliseconds 300 }
   Check "tour $round, acceptes puis perdus" ([Unplug]::Lost('V:\apres')) 0; Check 'ecrits avant le refus' @(1..30 | ? { (Get-Item "V:\avant\$_" -EA 0).Length -ne $_ * 5000 }).Count 0; Check 'verification' (Uxfs $uxfs V:) $sound
   "select vdisk file=W:\petit.vhdx", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Disk PLEIN detach; Start-Sleep 1; Remove-Item $Files\PLEIN.vhdx }

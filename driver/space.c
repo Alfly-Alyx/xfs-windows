@@ -26,6 +26,18 @@ disk_has_trim(PDEVICE_OBJECT dev)
 	       trim.TrimEnabled;
 }
 
+/* FALSE also for a disk that does not say */
+BOOLEAN
+disk_turns(PDEVICE_OBJECT dev)
+{
+	STORAGE_PROPERTY_QUERY		query = { StorageDeviceSeekPenaltyProperty, PropertyStandardQuery };
+	DEVICE_SEEK_PENALTY_DESCRIPTOR	seek = { 0 };
+
+	return NT_SUCCESS(disk_ioctl(dev, IOCTL_STORAGE_QUERY_PROPERTY, &query,
+				     sizeof(query), &seek, sizeof(seek))) &&
+	       seek.IncursSeekPenalty;
+}
+
 struct trim_batch {
 	struct {
 		DEVICE_MANAGE_DATA_SET_ATTRIBUTES	head;
@@ -284,6 +296,55 @@ trim_free(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	}
 	fsd_free(job);
 	return status;
+}
+
+/*
+ * TRIM from the service of Windows that optimizes the disks. It read the bitmap a while ago, and while a
+ * volume is made smaller this bitmap is not the truth: only what is free now is told to the disk, as for
+ * xfsdefrag. What changes nothing on the disk goes to it as it is.
+ */
+NTSTATUS
+trim_for_windows(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *mine)
+{
+	DEVICE_MANAGE_DATA_SET_ATTRIBUTES	*in = irp->AssociatedIrp.SystemBuffer;
+	ULONG			len = sp->Parameters.DeviceIoControl.InputBufferLength, i;
+	DEVICE_DATA_SET_RANGE	*range;
+	struct trim_job		*job;
+	NTSTATUS		status;
+
+	*mine = TRUE;
+	if (!in || len < sizeof(*in) || in->DataSetRangesOffset > len ||
+	    in->DataSetRangesLength > len - in->DataSetRangesOffset)
+		return STATUS_INVALID_PARAMETER;
+	if (in->Action & DeviceDsmActionFlag_NonDestructive) {
+		*mine = FALSE;
+		return STATUS_SUCCESS;
+	}
+	if (in->Action != DeviceDsmAction_Trim || !vcb->has_trim)
+		return STATUS_NOT_SUPPORTED;
+	status = check_volume(vcb);
+	if (!NT_SUCCESS(status))
+		return status;
+	if (!vcb->writable)
+		return STATUS_MEDIA_WRITE_PROTECTED;
+	if (vcb->damaged)
+		return STATUS_DISK_CORRUPT_ERROR;
+	job = fsd_alloc(sizeof(*job));
+	if (!job)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	job->vcb = vcb;
+	range = (DEVICE_DATA_SET_RANGE *)((PUCHAR)in + in->DataSetRangesOffset);
+	for (i = 0; i < in->DataSetRangesLength / sizeof(*range) && NT_SUCCESS(status); i++) {
+		if (range[i].StartingOffset < 0 || (ULONGLONG)range[i].StartingOffset >= vcb->info.size)
+			continue;
+		job->off = ROUND_UP((ULONGLONG)range[i].StartingOffset, vcb->info.block_size);
+		job->end = range[i].StartingOffset +
+			   min(range[i].LengthInBytes, vcb->info.size - range[i].StartingOffset);
+		while (job->off < job->end && NT_SUCCESS(status) && !irp->Cancel)
+			status = trim_step(job);
+	}
+	fsd_free(job);
+	return irp->Cancel && NT_SUCCESS(status) ? STATUS_CANCELLED : status;
 }
 
 /* --- Map of the volume and of the files --- */
@@ -653,7 +714,7 @@ space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 	/* Windows only gives this access to the volume to administrators */
 	if (!file->ReadAccess && !file->WriteAccess)
 		return STATUS_ACCESS_DENIED;
-	if (code == FSCTL_MOVE_FILE && program_of(irp) != RESIZER_NONE)
+	if (code == FSCTL_MOVE_FILE && resizer_of(irp) != RESIZER_NONE)
 		return STATUS_NOT_SUPPORTED;		/* see get_bitmap() */
 	if (code != FSCTL_GET_VOLUME_BITMAP && !vcb->writable)
 		return STATUS_MEDIA_WRITE_PROTECTED;

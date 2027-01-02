@@ -71,8 +71,8 @@ program_of(PIRP irp)
 #define RESIZER_TIME	(120 * 10000000ULL)
 
 /*
- * irp: for a mounted volume. The service of defragsvc also optimizes the disks every week, and must then
- * leave XFS alone: it only counts while Disk Management or diskpart are at work, that is, soon after a
+ * irp: for a mounted volume. The service of defragsvc also optimizes the disks, see name_for(): here it
+ * only counts while Disk Management or diskpart are at work, that is, soon after a
  * request of vds.exe about any XFS volume: vds.exe remembers what it asked about the others.
  */
 enum resizer
@@ -90,6 +90,48 @@ resizer_of(PIRP irp)
 		return RESIZER_NONE;
 	global.resizer_seen = now;
 	return who;
+}
+
+/*
+ * The window "Optimize Drives", its weekly task and defrag.exe refuse a filesystem that they do not know.
+ * Under the name FAT32, they defragment with the standard requests only, which space.c answers, and that
+ * suits a hard disk; under the name NTFS, they send the free space to an SSD: see trim_for_windows().
+ */
+static BOOLEAN
+optimizes(PIRP irp)
+{
+	static const PCWSTR	known[] = { L"\\System32\\dfrgui.exe", L"\\System32\\Defrag.exe" };
+	UNICODE_STRING		end, part, *name;
+	BOOLEAN			yes = FALSE;
+	ULONG			i;
+
+	if (program_of(irp) == RESIZER_DEFRAG)
+		return TRUE;
+	if (irp->RequestorMode == KernelMode ||
+	    !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name)))
+		return FALSE;
+	for (i = 0; i < RTL_NUMBER_OF(known); i++) {
+		RtlInitUnicodeString(&part, known[i]);
+		if (name->Length < part.Length)
+			continue;
+		end.Length = end.MaximumLength = part.Length;
+		end.Buffer = name->Buffer + (name->Length - part.Length) / sizeof(WCHAR);
+		yes |= RtlEqualUnicodeString(&end, &part, TRUE);
+	}
+	ExFreePool(name);
+	return yes;
+}
+
+PCWSTR
+name_for(PIRP irp)
+{
+	struct vcb	*vcb = SP(irp)->DeviceObject->DeviceExtension;
+
+	if (resizer_of(irp) != RESIZER_NONE)
+		return L"NTFS";
+	if (!vcb->writable || vcb->damaged || !optimizes(irp))
+		return L"XFS";
+	return vcb->turns ? L"FAT32" : L"NTFS";
 }
 
 /* --- Steps, in core_run --- */
@@ -648,7 +690,7 @@ resize_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp)
 		return STATUS_SUCCESS;
 	}
 	if (code == FSCTL_GET_NTFS_VOLUME_DATA)
-		return resizer_of(irp) == RESIZER_NONE ? STATUS_INVALID_DEVICE_REQUEST :
+		return resizer_of(irp) == RESIZER_NONE && (vcb->turns || !optimizes(irp)) ? STATUS_INVALID_DEVICE_REQUEST :
 			ntfs_numbers(vcb, irp, sp->Parameters.FileSystemControl.OutputBufferLength);
 	if (FCB(file)->kind != FCB_VOLUME || !in ||
 	    len < (code == FSCTL_EXTEND_VOLUME ? sizeof(LONGLONG) : sizeof(*s)))

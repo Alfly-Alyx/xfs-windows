@@ -155,6 +155,7 @@ struct vcb {				/* extension of the volume device */
 	NTSTATUS	bad;			/* unreadable XFS volume */
 	BOOLEAN		writable;
 	BOOLEAN		has_trim, trim_on_delete;
+	BOOLEAN		turns;			/* a hard disk, as far as Windows knows */
 	BOOLEAN		freed;			/* blocks to tell the disk about */
 	BOOLEAN		trimming;		/* it is being told; under the core lock */
 	KEVENT		trim_idle;		/* it is not */
@@ -422,6 +423,8 @@ NTSTATUS load_map(struct fcb *fcb);		/* create.c */
 
 /* space.c */
 BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
+BOOLEAN	disk_turns(PDEVICE_OBJECT dev);
+NTSTATUS trim_for_windows(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *mine);
 void	trim_freed(struct vcb *vcb);		/* without locks */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 
@@ -431,6 +434,7 @@ NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 #endif
 enum resizer { RESIZER_NONE, RESIZER_DISKS, RESIZER_DEFRAG, RESIZER_VERACRYPT };
 enum resizer program_of(PIRP irp);	/* a program that resizes volumes, */
+PCWSTR	name_for(PIRP irp);			/* the one of the filesystem */
 enum resizer resizer_of(PIRP irp);	/* and that is doing it now: it only knows NTFS */
 void	grow_later(struct vcb *vcb);		/* without locks */
 NTSTATUS smallest_size(struct vcb *vcb, ULONGLONG *bytes);

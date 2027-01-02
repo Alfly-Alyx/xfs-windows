@@ -54,6 +54,8 @@ public static class Manager {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, uint l);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool DefineDosDeviceW(uint f, string n, string t);
   public static string Target(string n) { var b = new StringBuilder(500); return QueryDosDeviceW(n, b, 500) == 0 ? "rien" : b.ToString(); }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "QueryDosDeviceW")] static extern uint Names(IntPtr n, char[] b, uint l);
+  public static string All() { var b = new char[1 << 20]; uint n = Names(IntPtr.Zero, b, (uint)b.Length); var s = new StringBuilder(); foreach (var x in new string(b, 0, (int)n).Split('\0')) if (x.StartsWith("Volume{") || (x.Length == 2 && x[1] == ':')) s.Append(x + "=" + Target(x) + " "); return s.ToString(); }
   public static bool Remove(string n) { return DefineDosDeviceW(2, n, null); }
   static int Ask(string path, uint access, uint code, byte[] i, byte[] o) { int r;
     using (var h = CreateFileW(path, access, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
@@ -98,6 +100,7 @@ function Plain($name, $rounds) { Title "$name : sans rien demander entre les deu
     mountvol "${l}:" /D; Start-Sleep 1; Detach $name; $none = Attach $name; $paths = "$((Part).AccessPaths)"
     Add-PartitionAccessPath -InputObject (Part) -AccessPath "${l}:\" -EA 0 -EV wrong; Start-Sleep 1; $seen = "$(Now $name) $(Seen $l)"; Detach $name; $back = Attach $name
     "  tour $i : sans lettre <$none> chemins <$paths>, remise $seen, revenu <$back>, garde $(Kept)"; if ($Part) { "    $(Links)" }
+    if ($back -ne $l) { "    liens : $([Manager]::All())" }
     if ($back -ne $l) { $lost++; $d = [Manager]::Device((Number $name), (Part).PartitionNumber); "    connu : $(Points) ; $((mountvol) -match '/E|/N|disabled|enabled' -join ' ')"
       # the driver does not answer any more, or only for this volume?
       $o = Attach XFSGPTLin; "    un autre disque XFS : <$o>"; Detach XFSGPTLin

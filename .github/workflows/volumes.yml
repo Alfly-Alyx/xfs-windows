@@ -51,7 +51,7 @@ jobs:
   batch:
     needs: build
     if: ${{ startsWith(github.ref_name, 'volumes/batch') }}
-    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || github.ref_name == 'volumes/batch-look' && '[\"optimize\",\"letters\",\"letters-2025\"]' || github.ref_name == 'volumes/batch-short' && '[\"cut\"]' || '[\"new\",\"all\",\"size\"]') }}" } }
+    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || github.ref_name == 'volumes/batch-look' && '[\"cut\",\"optimize\",\"letters\",\"letters-2025\"]' || github.ref_name == 'volumes/batch-short' && '[\"cut\"]' || '[\"new\",\"all\",\"size\"]') }}" } }
     runs-on: ${{ (github.ref_name == 'volumes/batch-2025' || endsWith(matrix.part, '2025')) && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 240
     steps:
@@ -64,7 +64,7 @@ jobs:
           # the driver of the second machine also answers the questions of volume_resize.ps1
           if ('${{ matrix.part }}' -eq 'size') { $files = "$pwd\files\size"; $tests = 'volume_resize:Part refus', 'volume_resize:Part chiffre' }
           elseif ('${{ matrix.part }}' -eq 'points') { $files = "$pwd\files\size"; $tests = 'points:Part pannes', 'volume_resize:Part suite', 'points:Part optimiser' }
-          elseif ('${{ matrix.part }}' -eq 'optimize') { $files = "$pwd\files\size"; $tests = @('points:Part optimiser') }
+          elseif ('${{ matrix.part }}' -eq 'optimize') { $files = "$pwd\files\size"; $tests = 'points:Part optimiser', 'volume_resize:Part suite' }
           elseif ('${{ matrix.part }}' -like 'letters*') { $files = "$pwd\files\size"; $tests = @('letters:Part court') }
           elseif ('${{ matrix.part }}' -eq 'cut') { $files = "$pwd\files"; $tests = @('cut') }
           elseif ('${{ matrix.part }}' -eq 'new') { $files = "$pwd\files"; $tests = 'held', 'refused', 'more' }

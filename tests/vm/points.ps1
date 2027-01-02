@@ -59,15 +59,30 @@ if ($Part -eq 'optimiser') {
   function Window { Start-Process dfrgui.exe; Start-Sleep 8; $root = [Windows.Automation.AutomationElement]::RootElement; $p = Get-Process dfrgui -EA 0 | select -First 1; if (!$p) { return '  pas de fenetre' }
     $w = $root.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $p.Id)); if (!$w) { return '  fenetre invisible' }
     $all = $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition); "  fenetre : $(@($all | % { "$($_.Current.ControlType.ProgrammaticName -replace 'ControlType.')=$($_.Current.Name)$(if (!$_.Current.IsEnabled) { ' (grise)' })" } | ? { $_ -match '=.' } | select -First 60) -join ' | ')"; $p | Stop-Process -Force }
-  Make-Disk OPTIM 1500; "  NTFS, repere :"; foreach ($a in '/A', '/L', '/D', '/O') { $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
-  Format-Xfs; foreach ($i in 1..150) { $null = [Probe]::Put("V:\f$i", $i, 2000000) }; foreach ($i in 1..75) { [IO.File]::Delete("V:\f$(2 * $i)") }; $b = New-Object byte[] 3MB
-  foreach ($i in 1..40) { [IO.File]::WriteAllBytes("V:\m$i", $b) }; Write-VolumeCache V
-  function Wrong { @(1..75 | ? { ![Probe]::Good("V:\f$(2 * $_ - 1)", (2 * $_ - 1), 2000000) }).Count }
-  foreach ($k in @('XFS', 0), @('FAT32, disque dur', 18), @('FAT32, SSD', 34), @('NTFS, disque dur', 17), @('NTFS, SSD', 33)) { Title "nom donne aux programmes d'optimisation : $($k[0])"; if (!$k[1]) { Start-Sleep 125 }; Stop-Service defragsvc -Force -EA 0; $null = [Probe]::Set(0, 0, $k[1], 0); $null = [Probe]::Log()
-    (Window) -replace '^.*(Text=POINTS.*?) \| CheckBox.*$', '  fenetre : $1'; "  lecture : $([Probe]::Log().Length)"
-    foreach ($a in '/A', '/L', '/D', '/O') { $t = Get-Date; $o = defrag.exe V: $a 2>&1; ''; "  defrag $a : $LASTEXITCODE, $([int]((Get-Date) - $t).TotalSeconds) s, $(@($o | ? { "$_".Trim() } | select -Skip 2 | select -First 12 | % { "$_".Trim() }) -join ' | ')"
-      if ($a -eq '/A') { $null = [Probe]::Log() } else { $seq = @([Probe]::Log() -split "`n" | ? { $_ -match '^svchost.*(fsctl|ioctl 002d[19]4)' } | % { $_ -replace 'svchost.exe ' -replace '0{20,}', '0~' }); "  $($seq.Count) demandes"; $last = ''; $seq | select -First 400 | ? { $c = ($_ -split ' ')[1]; $r = $c -ne $last; $last = $c; $r } | select -First 45 | % { "    $_" } } }
-    Check 'fichiers abimes' (Wrong) 0; Check 'verification' (Uxfs $uxfs V:) $sound }
-  $null = [Probe]::Set(0, 0, 0, 0); Picture ecran; Disk OPTIM detach }
+  # the button of the window, on the line of this volume
+  function Press { Start-Process dfrgui.exe; Start-Sleep 8; $p = Get-Process dfrgui -EA 0 | select -First 1; $c = [Windows.Automation.PropertyCondition]; $e = [Windows.Automation.AutomationElement]
+    $w = $e::RootElement.FindFirst('Children', (New-Object $c ($e::ProcessIdProperty), $p.Id)); $line = $w.FindAll('Descendants', (New-Object $c ($e::ControlTypeProperty), ([Windows.Automation.ControlType]::DataItem))) | ? { $_.Current.Name -like 'POINTS*' } | select -First 1
+    if (!$line) { $p | Stop-Process -Force; return 'volume absent' }
+    $line.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep 1
+    $b = $w.FindAll('Descendants', (New-Object $c ($e::ControlTypeProperty), ([Windows.Automation.ControlType]::Button))) | ? { $_.Current.Name -like 'Optimize*' } | select -First 1; $was = "$($b.Current.Name), actif $($b.Current.IsEnabled)"
+    try { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { $was += " ; $_" }; Start-Sleep 25
+    "$was ; puis $((@($line.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name }) -join ', '))"; $p | Stop-Process -Force }
+  # pieces of the large files
+  function Pieces { $n = 0; foreach ($f in Get-ChildItem V:\gros*) { $n += @((fsutil file queryextents $f.FullName) -match '^VCN').Count }; $n }
+  function Broken { @(1..8000 | ? { $_ % 2 -and ![Probe]::Good("V:\petits\$_", $_, 65536) }).Count + @(1..8 | ? { ![Probe]::Good("V:\gros$_", $_, 16000000) }).Count }
+  function Prepare { Format-Xfs; $null = [IO.Directory]::CreateDirectory('V:\petits'); foreach ($i in 1..8000) { $r = [Probe]::Put("V:\petits\$i", $i, 65536); if ($r -ne 'ok') { "  arret a $i : $r"; break } }; foreach ($i in 1..4000) { [IO.File]::Delete("V:\petits\$(2 * $i)") }; Write-VolumeCache V
+    foreach ($i in 1..8) { $r = [Probe]::Put("V:\gros$i", $i, 16000000); if ($r -ne 'ok') { "  gros$i : $r" } }; cmd /c "mklink /J V:\boucle V:\ & mklink /H V:\petits\lien V:\petits\1 & mklink V:\ailleurs C:\Windows\win.ini" | Out-Null; Write-VolumeCache V }
+  function Ask($a) { $null = [Probe]::Log(); $t = Get-Date; $o = defrag.exe V: $a 2>&1; $script:code = $LASTEXITCODE; "  defrag $a : $LASTEXITCODE, $([int]((Get-Date) - $t).TotalSeconds) s, $(@($o | ? { "$_".Trim() } | select -Skip 2 | % { "$_".Trim() }) -join ' | ')"
+    [Probe]::Log() -split "`n" | ? { $_ -match '^(svchost|Defrag).*(fsctl|ioctl 002d[19]4|info 05)|trim pour' } | % { ($_ -replace 'svchost.exe ' -replace 'in [0-9a-f]{20,}', 'in' -replace 'pid.*' -replace '(fichier|dossier) [0-9a-f]+', '$1' -replace 'Windows [0-9a-f]+', 'Windows') } | group | sort Count -Descending | select -First 14 | % { "    $($_.Count) x $($_.Name)" } }
+  function Same { Check 'fichiers abimes' (Broken) 0; Check 'liens' "$(Test-Path V:\boucle\gros1) $([Probe]::Good('V:\petits\lien', 1, 65536)) $(Test-Path V:\ailleurs)" 'True True True'; Check 'verification' (Uxfs $uxfs V:) $sound }
+
+  Title 'disque virtuel a taille variable : TRIM'; Make-Disk OPTIM 700; $null = [Probe]::Set(0, 0, 64, 0); Prepare; "  $(Pieces) morceaux, $([int]((Get-Item $Files\OPTIM.vhdx).Length / 1MB)) Mio sur C:"
+  (Window) -replace '^.*(Text=POINTS.*?) \| CheckBox.*$', '  fenetre : $1'; foreach ($a in '/A', '/L', '/O') { Ask $a; if ($a -ne '/A') { Check "defrag $a" $script:code 0 } }; "  bouton : $(Press)"; Same
+  Disk OPTIM detach; Start-Sleep 2; "  $([int]((Get-Item $Files\OPTIM.vhdx).Length / 1MB)) Mio sur C:"
+
+  Title 'disque dur : defragmentation'; $null = [Probe]::Set(0, 0, 80, 0); "create vdisk file=$Files\DUR.vhd maximum=700 type=fixed", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Start-Sleep 2; Prepare
+  foreach ($way in '/D', '/O', 'bouton') { $n = Pieces; if ($way -eq 'bouton') { Prepare; $n = Pieces; "  bouton : $(Press)" } else { if ($way -eq '/D') { (Window) -replace '^.*(Text=POINTS.*?) \| CheckBox.*$', '  fenetre : $1'; Ask '/A' }; Ask $way; Check "defrag $way" $script:code 0 }
+    $m = Pieces; "  $way : $n morceaux, puis $m"; if ($way -ne '/O') { Check "$way, moins de morceaux" ($m -lt $n / 2) True }; Same }
+  $null = [Probe]::Set(0, 0, 0, 0); Picture ecran; "select vdisk file=$Files\DUR.vhd", 'detach vdisk' | Set-Content dp.txt; diskpart /s dp.txt | Out-Null; Remove-Item $Files\DUR.vhd }
 "arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
 "echecs : $script:bad"; exit $script:bad

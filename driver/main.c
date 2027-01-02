@@ -40,10 +40,14 @@ disk_command(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 	struct vcb		*vcb = dev->DeviceExtension;
 	GET_LENGTH_INFORMATION	*length = irp->AssociatedIrp.SystemBuffer;
 
-	/* what is free, for this service, is not free: see get_bitmap() */
 	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
-	    program_of(irp) != RESIZER_NONE)
-		return STATUS_NOT_SUPPORTED;
+	    program_of(irp) != RESIZER_NONE) {
+		BOOLEAN		mine;
+		NTSTATUS	status = trim_for_windows(vcb, irp, sp, &mine);
+
+		if (mine)
+			return status;
+	}
 	/* between the two requests of FSCTL_SHRINK_VOLUME: never less than what the files need */
 	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_VOLUME_PREPARE_FOR_SHRINK &&
 	    (!irp->AssociatedIrp.SystemBuffer ||

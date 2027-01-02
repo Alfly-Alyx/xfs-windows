@@ -501,6 +501,7 @@ mount_volume(PIO_STACK_LOCATION sp)
 	if (can_vanish(vcb))
 		vcb->flags |= VCB_HOTPLUG;
 	vcb->has_trim = !crypt && disk_has_trim(target);
+	vcb->turns = !vcb->has_trim || disk_turns(target);
 	vcb->trim_on_delete = vcb->has_trim && !global.no_trim;
 	vcb->spare_vpb = alloc_vpb();
 	status = init_fcb(&vcb->volume, vcb, FCB_VOLUME);

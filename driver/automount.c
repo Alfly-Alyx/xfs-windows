@@ -139,7 +139,7 @@ look_for_no_letter(const MOUNTMGR_MOUNT_POINTS *points, ULONG size, struct no_le
  * manager deletes with the links: written again too. With a letter, this value must not stay:
  * the mount manager also writes it when the letter is deleted here.
  */
-static void
+static NTSTATUS
 free_letter(PCUNICODE_STRING device)
 {
 	const ULONG		size = 8192;
@@ -203,6 +203,39 @@ free_letter(PCUNICODE_STRING device)
 	trace("letter given back", status);
 	fsd_free(in);
 	fsd_free(points);
+	return status;
+}
+
+static NTSTATUS
+read_link(PCUNICODE_STRING link, PUNICODE_STRING target)
+{
+	OBJECT_ATTRIBUTES	attributes;
+	NTSTATUS		status;
+	HANDLE			h;
+
+	InitializeObjectAttributes(&attributes, (PUNICODE_STRING)link,
+				   OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+	status = ZwOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &attributes);
+	if (!NT_SUCCESS(status))
+		return status;
+	status = ZwQuerySymbolicLinkObject(h, target, NULL);
+	ZwClose(h);
+	return status;
+}
+
+/* The mount manager forgot this device by itself, and can have left its letter behind. */
+static void
+remove_letters(PCUNICODE_STRING device)
+{
+	WCHAR		name[] = L"\\DosDevices\\C:", space[128];
+	UNICODE_STRING	link, target = { .MaximumLength = sizeof(space), .Buffer = space };
+	NTSTATUS	status;
+
+	for (RtlInitUnicodeString(&link, name); name[12] <= L'Z'; name[12]++)
+		if (NT_SUCCESS(read_link(&link, &target)) && RtlEqualUnicodeString(&target, device, TRUE)) {
+			status = IoDeleteSymbolicLink(&link);
+			trace("letter left behind", status);
+		}
 }
 
 static void
@@ -217,7 +250,8 @@ volume_left(PCUNICODE_STRING name)
 		if (!RtlEqualUnicodeString(&k->name, name, TRUE))
 			continue;
 		RemoveEntryList(e);
-		free_letter(&k->device);
+		if (!NT_SUCCESS(free_letter(&k->device)))
+			remove_letters(&k->device);
 		fsd_free(k);
 	}
 }
@@ -226,21 +260,13 @@ volume_left(PCUNICODE_STRING name)
 static BOOLEAN
 leads_nowhere(PCUNICODE_STRING link)
 {
-	OBJECT_ATTRIBUTES	attributes;
 	WCHAR			space[128];
 	UNICODE_STRING		target = { .MaximumLength = sizeof(space), .Buffer = space };
 	PFILE_OBJECT		file;
 	PDEVICE_OBJECT		dev;
 	NTSTATUS		status;
-	HANDLE			h;
 
-	InitializeObjectAttributes(&attributes, (PUNICODE_STRING)link,
-				   OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
-	if (!NT_SUCCESS(ZwOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &attributes)))
-		return FALSE;
-	status = ZwQuerySymbolicLinkObject(h, &target, NULL);
-	ZwClose(h);
-	if (!NT_SUCCESS(status))
+	if (!NT_SUCCESS(read_link(link, &target)))
 		return FALSE;
 	status = IoGetDeviceObjectPointer(&target, FILE_READ_ATTRIBUTES, &file, &dev);
 	if (NT_SUCCESS(status))
@@ -254,24 +280,59 @@ leads_nowhere(PCUNICODE_STRING link)
  * The volume is back, and a link of its last time can still be there, to a device that is gone: the
  * mount manager then gives no name at all to the volume, and forgets its letter.
  */
+static void
+remove_if_old(PCWSTR name)
+{
+	UNICODE_STRING	link;
+	NTSTATUS	status;
+
+	RtlInitUnicodeString(&link, name);
+	if (leads_nowhere(&link)) {
+		status = IoDeleteSymbolicLink(&link);
+		trace("old link removed", status);
+	}
+}
+
 static NTSTATUS NTAPI
 remove_old_link(PWSTR name, ULONG type, PVOID data, ULONG len, PVOID context, PVOID entry)
 {
 	const MOUNTDEV_UNIQUE_ID	*id = context;
-	UNICODE_STRING			link;
-	NTSTATUS			status;
 
 	UNREFERENCED_PARAMETER(entry);
 	if (!name || type != REG_BINARY || len != id->UniqueIdLength ||
 	    RtlCompareMemory(data, id->UniqueId, len) != len ||
 	    (_wcsnicmp(name, L"\\DosDevices\\", 12) && _wcsnicmp(name, L"\\??\\Volume{", 11)))
 		return STATUS_SUCCESS;
-	RtlInitUnicodeString(&link, name);
-	if (leads_nowhere(&link)) {
-		status = IoDeleteSymbolicLink(&link);
-		trace("old link removed", status);
-	}
+	remove_if_old(name);
 	return STATUS_SUCCESS;
+}
+
+/* The name of a volume of a partition: it can be there without being in the registry any more. */
+static void
+remove_old_name(const MOUNTDEV_UNIQUE_ID *id)
+{
+	WCHAR	name[] = L"\\??\\Volume{00000000-0000-0000-0000-000000000000}";
+	GUID	guid = { 0 };
+	PCUCHAR	b = (PCUCHAR)&guid;
+	ULONG	i, n = 11;
+	/* the order of the bytes in the text */
+	static const UCHAR order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+	if (id->UniqueIdLength == 12) {				/* MBR: signature, offset */
+		RtlCopyMemory(&guid.Data1, id->UniqueId, 4);
+		RtlCopyMemory(guid.Data4, id->UniqueId + 4, 8);
+	} else if (id->UniqueIdLength == 24 && RtlCompareMemory(id->UniqueId, "DMIO:ID:", 8) == 8) {
+		RtlCopyMemory(&guid, id->UniqueId + 8, 16);	/* GPT */
+	} else {
+		return;
+	}
+	for (i = 0; i < 16; i++) {
+		if (name[n] == L'-')
+			n++;
+		name[n++] = L"0123456789abcdef"[b[order[i]] >> 4];
+		name[n++] = L"0123456789abcdef"[b[order[i]] & 15];
+	}
+	remove_if_old(name);
 }
 
 static void
@@ -284,6 +345,7 @@ remove_old_links(PDEVICE_OBJECT dev)
 		RtlZeroMemory(table, sizeof(table));
 		table[0].QueryRoutine = remove_old_link;
 		RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, id, NULL);
+		remove_old_name((const MOUNTDEV_UNIQUE_ID *)id);
 	}
 	fsd_free(id);
 }
