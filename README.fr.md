@@ -66,6 +66,8 @@ Le driver utilise le code XFS de Linux 6.6 et de xfsprogs 6.6.0. Il n'utilise pa
   recommencée. Pour finir ce qui est commencé, le driver garde toujours 4 Mio de mémoire.
 - `mountvol /R` n'oublie pas la lettre d'un disque débranché dont la partition a été créée par Linux,
   jusqu'au redémarrage de Windows.
+- Si vous retirez sa lettre à un volume dont la partition a été créée par Linux, Windows peut lui en redonner
+  une au branchement suivant du disque.
 
 ## Installation
 
@@ -162,7 +164,7 @@ Limites :
   driver met alors à jour les copies de secours du superbloc. Linux monte le disque sans elles, mais `xfs_repair` les signale.
 - Les services de disques de Windows ne changent la taille que des systèmes de fichiers qu'ils connaissent. Le driver dit à
   ces services, et à VeraCrypt Expander, que le volume est en NTFS : la Gestion des disques affiche ce nom. Les autres
-  programmes voient XFS.
+  programmes voient XFS, sauf ceux qui [optimisent les disques](#optimisation-trim-et-défragmentation).
 
 ## Optimisation (TRIM et défragmentation)
 
@@ -179,10 +181,16 @@ incorrects, 3 accès refusé (droits d'administrateur nécessaires), 4 échec ou
 `Global\VolFormatOptimize-Disk<numéro du disque>` est pris, ou `Global\VolFormatOptimize-NoDisk`
 si Windows ne donne pas de disque pour un volume chiffré. Avec `/C`, c'est le dernier code non nul.
 
+La fenêtre **Optimiser les lecteurs** de Windows, sa tâche hebdomadaire et sa commande `defrag` fonctionnent
+aussi sur un volume XFS. Rien de Windows n'est remplacé : à ces programmes seulement, le driver dit que le
+volume est en FAT32 sur un disque dur, que Windows défragmente alors, et en NTFS sur un SSD, dont le driver
+envoie la place libre au disque (TRIM) quand Windows le demande. Deux limites : sur un SSD, le rapport de
+`defrag` indique « 0 octet », car Windows ne compte que ce qu'il fait lui-même ; et un volume en lecture
+seule ou abîmé n'est pas optimisé.
+
 `volformat.reg` déclare aussi `xfsdefrag.exe` à VolFormat (valeurs `Optimize...` de la clé
 `Checkers\XFS`). La version de VolFormat qui suivra la 1.1 doit installer une commande `defrag` : avec
-elle, `defrag X:` fonctionne aussi sur un disque XFS. VolFormat 1.1 ne l'a pas : utilisez
-`xfsdefrag.exe`.
+elle, `defrag X:` lance `xfsdefrag.exe`. VolFormat 1.1 ne l'a pas.
 
 ## Vérification et réparation
 

@@ -40,7 +40,6 @@ struct known {
 	LIST_ENTRY	link;		/* global.hidden, under global.letters */
 	UNICODE_STRING	name;		/* of its interface */
 	UNICODE_STRING	device;
-	BOOLEAN		chosen;		/* it has a letter, or the user wants none */
 	USHORT		id_len;
 	UCHAR		id[64];		/* what the mount manager knows it by */
 };
@@ -107,7 +106,6 @@ struct no_letter {
 	const void	*id;
 	ULONG		len;
 	WCHAR		name[60];
-	BOOLEAN		letter;		/* it has one */
 };
 
 static NTSTATUS NTAPI
@@ -116,11 +114,8 @@ find_no_letter(PWSTR name, ULONG type, PVOID data, ULONG len, PVOID context, PVO
 	struct no_letter	*n = context;
 
 	UNREFERENCED_PARAMETER(entry);
-	if (!name || type != REG_BINARY || len != n->len || RtlCompareMemory(data, n->id, len) != len)
-		return STATUS_SUCCESS;
-	if (!_wcsnicmp(name, L"\\DosDevices\\", 12))
-		n->letter = TRUE;
-	if (name[0] == '#' && wcslen(name) < RTL_NUMBER_OF(n->name))
+	if (name && name[0] == '#' && type == REG_BINARY && len == n->len &&
+	    RtlCompareMemory(data, n->id, len) == len && wcslen(name) < RTL_NUMBER_OF(n->name))
 		RtlCopyMemory(n->name, name, (wcslen(name) + 1) * sizeof(WCHAR));
 	return STATUS_SUCCESS;
 }
@@ -316,38 +311,6 @@ free_letter(const struct known *k)
 	fsd_free(f);
 }
 
-static BOOLEAN
-letter_chosen(const struct known *k)
-{
-	RTL_QUERY_REGISTRY_TABLE	table[2];
-	struct no_letter		n = { .id = k->id, .len = k->id_len };
-
-	if (!k->id_len)
-		return FALSE;
-	RtlZeroMemory(table, sizeof(table));
-	table[0].QueryRoutine = find_no_letter;
-	RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, &n, NULL);
-	return n.letter || n.name[0];
-}
-
-/*
- * The user took its letter away, and the mount manager did not always write it down: the volume would get
- * a new letter at its return.
- */
-static void
-keep_without_letter(const struct known *k)
-{
-	WCHAR		name[RTL_NUMBER_OF(NO_GUID)];
-	NTSTATUS	status;
-
-	if (!k->chosen || letter_chosen(k) || !volume_name(k->id, k->id_len, name))
-		return;
-	name[9] = L'#';				/* "\\??\\Volume{...}": "#{...}" */
-	status = RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, name + 9, REG_BINARY,
-				       (PVOID)k->id, k->id_len);
-	trace("without letter", status);
-}
-
 static void
 volume_left(PCUNICODE_STRING name)
 {
@@ -361,7 +324,6 @@ volume_left(PCUNICODE_STRING name)
 			continue;
 		RemoveEntryList(e);
 		free_letter(k);
-		keep_without_letter(k);
 		fsd_free(k);
 	}
 }
@@ -574,13 +536,8 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER,
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) +
 				name->name.NameLength, &letter, sizeof(letter));
-		if (hidden) {
-			struct known	*k = CONTAINING_RECORD(global.hidden.Blink, struct known, link);
-
+		if (hidden)
 			complete_registry(manager, &name->name);
-			if (!IsListEmpty(&global.hidden) && RtlEqualUnicodeString(&k->name, hidden, TRUE))
-				k->chosen = letter_chosen(k);
-		}
 		ObDereferenceObject(file);
 	}
 	trace("letter", status);

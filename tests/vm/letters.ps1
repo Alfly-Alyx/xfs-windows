@@ -105,7 +105,7 @@ function Plain($name, $rounds) { Title "$name : sans rien demander entre les deu
       # the driver does not answer any more, or only for this volume?
       $o = Attach XFSGPTLin; "    un autre disque XFS : <$o>"; Detach XFSGPTLin
       "    annonce a la main : $([Manager]::Arrived($d)) ; $(Points) ; $(Now $name)"; $l = Now $name; if (!$l) { break } } }
-  Detach $name; Check "$name, lettre perdue sans rien demander" $lost 0; Check "$name, lettre retiree mais revenue" $kept 0; Check "$name, lettre sans volume" $shut 0 }
+  Detach $name; Check "$name, lettre perdue sans rien demander" $lost 0; "  limite connue : lettre retiree mais revenue $kept fois sur $rounds"; Check "$name, lettre sans volume" $shut 0 }
 
 $dir = "$env:ProgramFiles\XFS for Windows"
 if ($Part) { Title 'preparation'; Make XFSMBRLin MBR XFS 83; mountvol /E; Links; Plain 'XFSMBRLin' 20; Make XFSGPTLin GPT XFS $linux.GPT; mountvol /E; Plain 'XFSMBRLin' 10; Plain XFSGPTLin 5; "echecs : $script:bad"; exit $script:bad }
