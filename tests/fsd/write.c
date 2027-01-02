@@ -545,6 +545,53 @@ out:
 	return s;
 }
 
+/* As BitLocker: whatever the map shows free, in any allocation group, must take a part of this file. */
+static NTSTATUS move_everywhere(const char *path)
+{
+	static union { STARTING_LCN_INPUT_BUFFER in; VOLUME_BITMAP_BUFFER b; UCHAR room[1 << 19]; } map;
+	static union { STARTING_VCN_INPUT_BUFFER in; RETRIEVAL_POINTERS_BUFFER p; UCHAR room[1 << 16]; } a;
+	MOVE_FILE_DATA	m;
+	struct open	vol, o;
+	LONGLONG	at = 0, run, tried = 0, refused = 0;
+	NTSTATUS	s = open_volume(&vol), moved;
+
+	if (!NT_SUCCESS(s))
+		return s;
+	s = open_as(&o, path, FILE_READ_ATTRIBUTES, FILE_OPEN, 0);
+	while (NT_SUCCESS(s)) {
+		map.in.StartingLcn.QuadPart = 0;
+		a.in.StartingVcn.QuadPart = 0;
+		s = fsctl(&vol, FSCTL_GET_VOLUME_BITMAP, &map, sizeof(map), NULL);
+		if (NT_SUCCESS(s))
+			s = fsctl(&o, FSCTL_GET_RETRIEVAL_POINTERS, &a, sizeof(a), NULL);
+		if (s == STATUS_BUFFER_OVERFLOW)
+			s = STATUS_SUCCESS;
+		if (!NT_SUCCESS(s))
+			break;
+#define SHOWN_FREE(i) ((i) < map.b.BitmapSize.QuadPart && !(map.b.Buffer[(i) / 8] >> ((i) & 7) & 1))
+		while (at < map.b.BitmapSize.QuadPart && !SHOWN_FREE(at))
+			at++;
+		if (at >= map.b.BitmapSize.QuadPart)
+			break;
+		for (run = 1; run < 16 && SHOWN_FREE(at + run); run++)
+			;
+		m.FileHandle = &o.file;
+		m.StartingVcn.QuadPart = 0;
+		m.StartingLcn.QuadPart = at;
+		m.ClusterCount = (ULONG)min(run, a.p.Extents[0].NextVcn.QuadPart);
+		moved = fsctl(&vol, FSCTL_MOVE_FILE, &m, sizeof(m), NULL);
+		tried++;
+		if (!NT_SUCCESS(moved) && !refused++)
+			host_printf("%lld, %lu blocs : %08lx\n", at, m.ClusterCount, (unsigned long)moved);
+		at += 64;
+	}
+	host_printf("# places libres essayees : %lld, refusees : %lld\n", tried, refused);
+	check(tried && !refused, "place montree libre");
+	close(&o);
+	close(&vol);
+	return s;
+}
+
 static void spaces(char *name);
 
 /* The disk refuses what the cache writes by itself, and the cache drops it. */
@@ -1385,6 +1432,8 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		}
 	} else if (!strcmp(op, "move")) {
 		s = move_some(a);
+	} else if (!strcmp(op, "everywhere")) {
+		s = move_everywhere(a);
 	} else if (!strcmp(op, "absent")) {		/* opens that fail keep nothing, even before a dismount */
 		static const char	*names[] = { "absent####", "vide/absent####", "absent####/b", "plein/absent####" };
 		LONG			mine, core;
@@ -1593,6 +1642,24 @@ static NTSTATUS one(const char *op, const char *a, const char *b, const char *te
 		s = digest(a, line & 1);
 	} else if (!strcmp(op, "mask")) {		/* mask 1, mask 0; mask 2: the program ends */
 		s = mask(atoi(a));
+	} else if (!strcmp(op, "grow")) {		/* appended with FILE_WRITE_THROUGH, the disk accepts b writes only */
+		LONGLONG	old = size_of(a);
+
+		s = open_as(&o, a, FILE_WRITE_DATA | SYNCHRONIZE, FILE_OPEN, FILE_WRITE_THROUGH);
+		if (!NT_SUCCESS(s))
+			return s;
+		o.file.Flags |= FO_WRITE_THROUGH;
+		fill(old, 65536, 1);
+		disk.before = atoi(b);
+		disk.broken = 1000;
+		disk.flaky = TRUE;
+		s = write_at(&o, data, 65536, old, TRUE);
+		disk.before = disk.broken = 0;
+		close(&o);
+		host_printf("# ajout, %s ecritures : %08lx, %llu octets de plus\n", b, s, size_of(a) - old);
+		if (size_of(a) != (NT_SUCCESS(s) ? old + 65536 : old))
+			errors++, host_printf("ERREUR taille apres un ajout refuse\n");
+		s = STATUS_SUCCESS;
 	} else if (!strcmp(op, "deaf")) {		/* the disk refuses the next reads */
 		disk.deaf = atoi(a);
 		s = STATUS_SUCCESS;

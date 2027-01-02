@@ -666,6 +666,18 @@ expected(NTSTATUS code)
 			EXCEPTION_CONTINUE_SEARCH;
 }
 
+static void
+do_forget_growth(void *arg)
+{
+	struct size_job	*job = arg;
+
+	job->error = 0;
+	if (!job->fcb->ip || !job->fcb->vcb->vol)
+		return;
+	xc_forget_growth(job->fcb->ip, job->size);
+	refresh_stat(job->fcb);
+}
+
 /* The end of the file moves back over the same content: undo extend(). */
 static void
 shrink_back(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
@@ -677,6 +689,21 @@ shrink_back(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG size)
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		;	/* the cache keeps extra pages, without effect */
 	}
+}
+
+/* A write that made the file longer has failed. fcb->resource exclusive */
+static void
+undo_growth(struct fcb *fcb, PFILE_OBJECT file, ULONGLONG old)
+{
+	shrink_back(fcb, file, old);
+	/* what was already added on the disk */
+	ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
+	ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
+	map_cut(fcb, ROUND_UP(old, fcb->vcb->info.block_size));
+	if (fcb->disk_size > old && !NT_SUCCESS(run_size_job(do_resize, fcb, old)))
+		run_size_job(do_forget_growth, fcb, old);
+	ExReleaseResourceLite(&fcb->map_lock);
+	ExReleaseResourceLite(&fcb->paging);
 }
 
 /*
@@ -943,15 +970,7 @@ write_locked(struct fcb *fcb, PIRP irp, PFILE_OBJECT file, LARGE_INTEGER off, UL
 	} __finally {
 		release_copies(fcb);
 		if (!done && end > old) {
-			shrink_back(fcb, file, old);
-			/* what was already added on the disk */
-			ExAcquireResourceExclusiveLite(&fcb->paging, TRUE);
-			ExAcquireResourceExclusiveLite(&fcb->map_lock, TRUE);
-			map_cut(fcb, ROUND_UP(old, fcb->vcb->info.block_size));
-			if (fcb->disk_size > old)
-				run_size_job(do_resize, fcb, old);
-			ExReleaseResourceLite(&fcb->map_lock);
-			ExReleaseResourceLite(&fcb->paging);
+			undo_growth(fcb, file, old);
 		}
 	}
 	return status;
@@ -1086,6 +1105,7 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	LARGE_INTEGER	pause = { .QuadPart = -1000000 };	/* 100 ms */
 	NTSTATUS	status;
 	ULONG		i, refusals;
+	ULONGLONG	old = 0, end = 0;
 
 	if (irp->Flags & IRP_PAGING_IO) {
 		status = write_paging(fcb, irp->MdlAddress, off.QuadPart, len);
@@ -1150,6 +1170,8 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	__try {
 		if (off.HighPart == -1 && off.LowPart == FILE_WRITE_TO_END_OF_FILE)
 			off = fcb->header.FileSize;
+		old = fcb->header.FileSize.QuadPart;
+		end = off.QuadPart + len;
 		if (vcb->closing)
 			status = STATUS_VOLUME_DISMOUNTED;
 		else if (off.QuadPart < 0 || off.QuadPart > MAXLONGLONG - (1LL << 32) ||
@@ -1193,6 +1215,13 @@ write_file(struct vcb *vcb, struct fcb *fcb, PIRP irp, PIO_STACK_LOCATION sp, BO
 	if (NT_SUCCESS(status) && through) {
 		save_times(fcb);
 		status = commit(vcb, TRUE);
+		/* an append that is refused must leave the size as it was: the program will do it again */
+		if (!NT_SUCCESS(status) && end > old) {
+			ExAcquireResourceExclusiveLite(&fcb->resource, TRUE);
+			if ((ULONGLONG)fcb->header.FileSize.QuadPart == end)
+				undo_growth(fcb, file, old);
+			ExReleaseResourceLite(&fcb->resource);
+		}
 	}
 	if (NT_SUCCESS(status) && (file->Flags & FO_SYNCHRONOUS_IO))
 		file->CurrentByteOffset.QuadPart = off.QuadPart +

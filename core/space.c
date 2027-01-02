@@ -78,6 +78,63 @@ do_next_free(
 	return 0;
 }
 
+#define TIGHT	(64ULL << 20)	/* above, no need to count: nobody moves that much at once */
+
+static NOINLINE int
+do_next_movable(
+	struct xc_vol		*vol,
+	uint64_t		*off,
+	uint64_t		*len,
+	struct xc_room		*room)
+{
+	struct xfs_mount	*mp = &vol->mp;
+	struct xfs_perag	*pag;
+	xfs_agblock_t		from, start, at;
+	xfs_agnumber_t		agno;
+	xfs_extlen_t		count;
+	uint64_t		have, kept;
+	int			error;
+
+	for (;;) {
+		error = do_next_free(vol, off, len);
+		if (error || !*len)
+			return error;
+		agno = xfs_daddr_to_agno(mp, BTOBB(*off));
+		if (!room->known || room->agno != agno) {
+			pag = libxfs_perag_get(mp, agno);
+			have = pag->pagf_freeblks + pag->pagf_flcount;
+			kept = xfs_ag_resv_needed(pag, XFS_AG_RESV_NONE) + xfs_alloc_min_freelist(mp, pag);
+			room->left = have > kept ? have - kept : 0;
+			/* what this group showed before */
+			from = xfs_daddr_to_agbno(mp, BTOBB(*off));
+			for (at = 0; !error && room->left && room->left < XFS_B_TO_FSBT(mp, TIGHT); at = start + count) {
+				error = next_in_ag(pag, at, &start, &count);
+				if (error || !count || start >= from)
+					break;
+				count = min(count, from - start);
+				room->left -= min(room->left, (uint64_t)count);
+			}
+			libxfs_perag_put(pag);
+			if (error)
+				return error;
+			room->known = 1;
+			room->agno = agno;
+		}
+		if (room->left >= XFS_B_TO_FSBT(mp, TIGHT))
+			return 0;
+		if (room->left) {
+			*len = min(*len, (uint64_t)XFS_FSB_TO_B(mp, room->left));
+			room->left -= XFS_B_TO_FSBT(mp, *len);
+			return 0;
+		}
+		if (agno + 1 >= mp->m_sb.sb_agcount) {
+			*len = 0;
+			return 0;
+		}
+		*off = BBTOB(XFS_AGB_TO_DADDR(mp, agno + 1, 0));
+	}
+}
+
 /* Give exactly these blocks to a part of the file, in place of its own. */
 static int
 move_piece(
@@ -186,6 +243,16 @@ xc_next_free(
 	uint64_t		*len)
 {
 	return READ(vol, do_next_free(vol, off, len));
+}
+
+int
+xc_next_movable(
+	struct xc_vol		*vol,
+	uint64_t		*off,
+	uint64_t		*len,
+	struct xc_room		*room)
+{
+	return READ(vol, do_next_movable(vol, off, len, room));
 }
 
 int

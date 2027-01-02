@@ -4,10 +4,10 @@
 param($Files, $VeraCrypt)
 . $PSScriptRoot\volume_tools.ps1
 $dir = "$env:ProgramFiles\XFS for Windows"
-function Diskpart { $args | Set-Content dp.txt; $o = diskpart.exe /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $("$o" -replace '\s+', ' ')" } }
+function Steps-Disk { $args | Set-Content dp.txt; $o = diskpart.exe /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $("$o" -replace '\s+', ' ')" } }
 function To-Xfs($label) { $o = & $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' $label 4096 1 2>&1; Check 'formatage en XFS' $LASTEXITCODE 0; Start-Sleep 2 }
 function Kind { foreach ($i in 1..20) { $k = (New-Object IO.DriveInfo V).DriveFormat; if ($k) { return $k }; Start-Sleep -Milliseconds 500 } }
-function Volume($name, $fs, $file = "$Files\$name.vhdx") { Diskpart "create vdisk file=$file maximum=700 type=expandable" 'attach vdisk' 'create partition primary' 'format fs=ntfs quick' 'assign letter=V'; Start-Sleep 2
+function Volume($name, $fs, $file = "$Files\$name.vhdx") { Steps-Disk "create vdisk file=$file maximum=700 type=expandable" 'attach vdisk' 'create partition primary' 'format fs=ntfs quick' 'assign letter=V'; Start-Sleep 2
   if ($fs -eq 'XFS') { To-Xfs $name }; Check 'systeme de fichiers' (Kind) $fs }
 function Healthy { Check 'verification' (Uxfs "$dir\uxfs.dll" V:) '*ChkdskEx 1 etat 0 *' }
 Add-Type -TypeDefinition @'
@@ -51,7 +51,7 @@ public static class More {
 '@
 
 foreach ($what in 'ajout', 'lecture') { foreach ($fs in 'NTFS', 'XFS') { Title "$fs, disque qui refuse, $what sans cache"
-  Diskpart "create vdisk file=$Files\PLEIN.vhdx maximum=500 type=fixed" 'attach vdisk' 'create partition primary' 'format fs=ntfs quick' 'assign letter=W'; Start-Sleep 1
+  Steps-Disk "create vdisk file=$Files\PLEIN.vhdx maximum=500 type=fixed" 'attach vdisk' 'create partition primary' 'format fs=ntfs quick' 'assign letter=W'; Start-Sleep 1
   Volume 'REFUS' $fs 'W:\petit.vhdx'; foreach ($i in 1..3) { [More]::Put("V:\avant$i", $i) | Out-Null }; Write-VolumeCache V
   fsutil file createnew W:\plein ((Get-PSDrive W).Free - 70MB) | Out-Null
   if ($what -eq 'ajout') { $r = [More]::Append('V:\f', 3200); $accepted, $length, $e = $r -split ' ; '; "  $fs : $r"
@@ -59,11 +59,11 @@ foreach ($what in 'ajout', 'lecture') { foreach ($fs in 'NTFS', 'XFS') { Title "
   else { $r = [More]::Stale('V:\f', 3200); "  $fs : $r"; if ($fs -eq 'XFS') { Check 'jamais un ancien contenu' $r '0 faux, *' } }
   # the disk accepts again; then it leaves
   Remove-Item W:\plein; $said = foreach ($i in 4..9) { [More]::Put("V:\apres$i", $i) }; "  $fs, ecritures ensuite : $($said -join ', ')"
-  Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Start-Sleep 2; Diskpart 'select vdisk file=W:\petit.vhdx' 'attach vdisk'; Start-Sleep 4
+  Steps-Disk 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Start-Sleep 2; Steps-Disk 'select vdisk file=W:\petit.vhdx' 'attach vdisk'; Start-Sleep 4
   $lost = @(1..3 | ? { ![More]::Good("V:\avant$_", $_) } | % { "avant$_" }) + @(4..9 | ? { $said[$_ - 4] -eq 'ok' -and ![More]::Good("V:\apres$_", $_) } | % { "apres$_" }); "  $fs, perdus : $lost"
   if ($what -eq 'ajout') { $s = [More]::Same('V:\f', [long]$accepted); "  $fs, fichier ajoute : $s"; if ($fs -eq 'XFS') { Check 'tout ce qui a ete accepte est la' $s bon } }
   if ($fs -eq 'XFS') { Check 'fichiers perdus' "$lost" ''; Healthy }
-  Diskpart 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Diskpart "select vdisk file=$Files\PLEIN.vhdx" 'detach vdisk'; Remove-Item $Files\PLEIN.vhdx } }
+  Steps-Disk 'select vdisk file=W:\petit.vhdx' 'detach vdisk'; Steps-Disk "select vdisk file=$Files\PLEIN.vhdx" 'detach vdisk'; Remove-Item $Files\PLEIN.vhdx } }
 
 foreach ($fs in 'NTFS', 'XFS') { Title "$fs, objet rouvert sans nom puis supprime"; Volume "ROUVRE$fs" $fs
   New-Item -ItemType Directory V:\d\d | Out-Null; [IO.File]::WriteAllText('V:\d\a', 'contenu'); cmd /c 'mklink /H V:\b V:\d\a' | Out-Null

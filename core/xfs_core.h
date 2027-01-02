@@ -250,10 +250,26 @@ void xc_shrink_end(struct xc_vol *vol);
 /* The same open file, under another number. */
 int xc_renumber(struct xc_inode *ip, uint64_t ino);
 
+/*
+ * The disk refused the journal, so nothing more is written until the next mount: a file that was
+ * getting longer, for a program that is told of the failure, has its old size again.
+ */
+void xc_forget_growth(struct xc_inode *ip, uint64_t size);
+
 /* --- Free space and moves --- */
 
 /* First free part starting at *off (bytes of the volume); zero *len: none. */
 int xc_next_free(struct xc_vol *vol, uint64_t *off, uint64_t *len);
+/*
+ * The same, but only what xc_move() can give: a nearly full allocation group keeps its last free
+ * blocks for its trees. room: zeroed before the first call.
+ */
+struct xc_room {
+	int		known;
+	uint32_t	agno;
+	uint64_t	left;		/* blocks */
+};
+int xc_next_movable(struct xc_vol *vol, uint64_t *off, uint64_t *len, struct xc_room *room);
 
 /*
  * Put this part of the file, in one piece, at position disk of the volume. These blocks must

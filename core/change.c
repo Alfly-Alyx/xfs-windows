@@ -1087,6 +1087,21 @@ xc_take_back(
 	return CHANGE(VOL(ip), FIRST(fixed(ip), do_take_back(ip, off, len, size)));
 }
 
+void
+xc_forget_growth(
+	struct xc_inode		*ip,
+	uint64_t		size)
+{
+	struct xc_vol		*vol = VOL(ip);
+
+	/* in memory only: the next one who opens the file reads its inode there */
+	uint64_t		needs = xc_commit_needs;
+
+	if (!vol->dead && vol->journal.refused && HAS_MEMORY(XC_TO_CHANGE))
+		(void)GUARD(vol, do_take_back(ip, 0, 0, size));
+	xc_commit_needs = needs;	/* this will never be written */
+}
+
 int
 xc_truncate(
 	struct xc_inode		*ip,

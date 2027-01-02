@@ -334,13 +334,15 @@ do_bitmap(void *arg)
 	ULONG			bs = job->vcb->info.block_size;
 	uint64_t		off = job->first * bs, len;
 	uint64_t		end = off + job->count * bs;
+	struct xc_room		room = { 0 };
 	ULONGLONG		b, stop;
 
 	job->error = -EIO;
 	if (!job->vcb->vol)
 		return;
 	for (;; off += len) {
-		job->error = xc_next_free(job->vcb->vol, &off, &len);
+		/* BitLocker asks without end for a place that is shown free and refused */
+		job->error = xc_next_movable(job->vcb->vol, &off, &len, &room);
 		if (job->error || !len || off >= end)
 			return;
 		stop = min(off + len, end) / bs - job->first;

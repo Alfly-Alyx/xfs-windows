@@ -358,6 +358,19 @@ fsd ecrire ops trace 512; mount -o loop v.img mnt; n=$(cd mnt && echo d/* && sta
 cp sain.img v.img; for i in {1..30}; do printf '%s\n' remount "deaf 2" "create n$i" "deaf 0" "write m$i 0 70000 $i n" "deaf 2" commit "deaf 0"; done >ops
 fsd ecrire ops trace 512; mount -o loop v.img mnt; n=$(ls mnt | grep -c '^[nm][0-9]'); umount mnt
 [ $code = 0 ] && [ "$n" = 60 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "lectures refusees deux fois de suite : volume toujours modifiable" || ko "lectures refusees deux fois (code $code, $n fichiers)"
+# the disk refuses one of the writes of an append with FILE_FLAG_WRITE_THROUGH: the file keeps its size
+truncate -s 300M r3.img; mkfs.xfs -q r3.img; bad=
+for n in {0..9}; do
+	cp r3.img v.img; printf '%s\n' "write g 0 65536 1 n" commit "grow g $n" remount "hash g" >ops
+	fsd ecrire ops trace 512; [ $code = 0 ] && grep -aq "^# ajout, $n ecritures" win.log || bad="$bad $n"
+done
+[ -z "$bad" ] && ok "ajout refuse par le disque : taille d'avant" || ko "ajout refuse par le disque :$bad"
+# allocation groups nearly full: what the map shows free can be given, as BitLocker needs
+cp r3.img v.img; mount -o loop v.img mnt; head -c 65536 /dev/urandom >mnt/g; i=0
+for s in 1M 64K 4K; do while fallocate -l $s mnt/p$i 2>/dev/null; do i=$((i + 1)); done; done; rm mnt/p3; umount mnt
+printf '%s\n' "everywhere g" commit "everywhere g" remount >ops
+fsd ecrire ops trace 512; [ $code = 0 ] && xfs_repair -n v.img >/dev/null 2>&1 && ok "groupes presque pleins :$(grep -a '^# places' win.log | head -1 | cut -c2-)" || ko "groupes presque pleins (code $code)"
+rm r3.img
 cp sain.img v.img
 fsd regles; [ $code = 0 ] && ok "regles" || ko "regles (code $code)"
 fsd memoire; [ $code = 0 ] && ok "$(grep -a '^memoire :' win.log)" || ko "memoire (code $code)"
