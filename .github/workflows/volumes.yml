@@ -51,7 +51,7 @@ jobs:
   batch:
     needs: build
     if: ${{ startsWith(github.ref_name, 'volumes/batch') }}
-    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || github.ref_name == 'volumes/batch-short' && '[\"new\",\"size\"]' || '[\"new\",\"all\",\"size\"]') }}" } }
+    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || github.ref_name == 'volumes/batch-short' && '[\"cut\",\"points\"]' || '[\"new\",\"all\",\"size\"]') }}" } }
     runs-on: ${{ github.ref_name == 'volumes/batch-2025' && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 240
     steps:
@@ -63,6 +63,8 @@ jobs:
           curl.exe -sfL --retry 5 -o "$pwd\vc.msi" "https://github.com/veracrypt/VeraCrypt/releases/download/VeraCrypt_$env:VERACRYPT/VeraCrypt_Setup_x64_$env:VERACRYPT.msi"
           # the driver of the second machine also answers the questions of volume_resize.ps1
           if ('${{ matrix.part }}' -eq 'size') { $files = "$pwd\files\size"; $tests = 'volume_resize:Part refus', 'volume_resize:Part chiffre' }
+          elseif ('${{ matrix.part }}' -eq 'points') { $files = "$pwd\files\size"; $tests = 'points:Part pannes', 'volume_resize:Part suite', 'points:Part optimiser' }
+          elseif ('${{ matrix.part }}' -eq 'cut') { $files = "$pwd\files"; $tests = @('cut') }
           elseif ('${{ matrix.part }}' -eq 'new') { $files = "$pwd\files"; $tests = 'held', 'refused', 'more' }
           elseif ('${{ matrix.part }}' -eq 'before') { $files = "$pwd\files\before"; $tests = 'activate_busy:Rounds 60' }
           elseif ('${{ matrix.part }}' -eq 'after') { $files = "$pwd\files"; $tests = 'activate_busy:Rounds 60' }

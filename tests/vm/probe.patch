@@ -91,10 +91,38 @@ index 56d16dd..f7c9e3f 100644
  		xc_disk_damaged(vol->xi.data.fd);
  	return error;
 diff --git a/driver/disk.c b/driver/disk.c
-index eca199b..b7edb5d 100644
+index eca199b..878dce6 100644
 --- a/driver/disk.c
 +++ b/driver/disk.c
-@@ -476,9 +476,15 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
+@@ -269,6 +269,8 @@ disk_flush(struct vcb *vcb)
+ 	       status == STATUS_NOT_IMPLEMENTED ? STATUS_SUCCESS : status;
+ }
+ 
++extern LONG	probe_set[4];
++
+ NTSTATUS
+ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG out_len)
+ {
+@@ -277,6 +279,9 @@ disk_ioctl(PDEVICE_OBJECT dev, ULONG code, PVOID in, ULONG in_len, PVOID out, UL
+ 	PIRP		irp;
+ 	NTSTATUS	status;
+ 
++	/* as if there was no memory for this question */
++	if (probe_set[1] > 0 && !InterlockedDecrement(&probe_set[1]))
++		return STATUS_INSUFFICIENT_RESOURCES;
+ 	KeInitializeEvent(&event, NotificationEvent, FALSE);
+ 	irp = IoBuildDeviceIoControlRequest(code, dev, in, in_len, out, out_len, FALSE,
+ 					    &event, &ios);
+@@ -391,6 +396,8 @@ vol_kept(struct vcb *vcb)
+ NTSTATUS
+ vol_read(struct vcb *vcb, ULONG sector, PVOID buf, ULONG len, ULONGLONG off)
+ {
++	if (probe_set[0] > 0 && vcb->vol && InterlockedDecrement(&probe_set[0]) >= 0)
++		return STATUS_IO_DEVICE_ERROR;
+ 	FOR_VOLUME(STAT_READ, vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
+ 			vcb->masked && off < MASK_SIZE ? mask_read(vcb, buf, len, off) :
+ 			vol_buf(vcb, IRP_MJ_READ, buf, len, off));
+@@ -476,9 +483,15 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
  	FOR_VOLUME(STAT_IOCTL, disk_ioctl(vcb->target, code, in, in_len, out, out_len));
  }
  
@@ -110,6 +138,27 @@ index eca199b..b7edb5d 100644
  	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
  			!media_kept(vcb) ? STATUS_VERIFY_REQUIRED :
  			vcb->masked && off < MASK_SIZE ? mask_write(vcb, buf, len, off) :
+diff --git a/driver/info.c b/driver/info.c
+index 35dbf44..327a852 100644
+--- a/driver/info.c
++++ b/driver/info.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Information about files and about the volume. */
+ #include "fsd.h"
++PCWSTR probe_name(PIRP irp);
+ 
+ LARGE_INTEGER
+ nt_time(const struct xc_time *t)
+@@ -287,6 +288,8 @@ fsd_query_volume(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
+ 		if (max < head)
+ 			return STATUS_INFO_LENGTH_MISMATCH;
+ 		fs_name = is_cmd(irp) || (!vcb->crypt && resizer_of(irp) != RESIZER_NONE) ? L"NTFS" : L"XFS";
++		if (probe_name(irp))
++			fs_name = probe_name(irp);
+ 		len = (ULONG)(wcslen(fs_name) * sizeof(WCHAR));
+ 		a->FileSystemAttributes = FILE_CASE_SENSITIVE_SEARCH |
+ 			FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |
 diff --git a/driver/krt.c b/driver/krt.c
 index ceadb7f..72e8f08 100644
 --- a/driver/krt.c
@@ -127,10 +176,10 @@ index ceadb7f..72e8f08 100644
  		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
  		   "xfsfsd: %s\n", line);
 diff --git a/driver/main.c b/driver/main.c
-index 5824462..ad0974a 100644
+index 5824462..a8ac84e 100644
 --- a/driver/main.c
 +++ b/driver/main.c
-@@ -238,10 +238,154 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -238,10 +238,170 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -141,6 +190,12 @@ index 5824462..ad0974a 100644
 +static ULONG		probe_len;
 +static FAST_MUTEX	probe_lock;
 +ULONG			probe_mode;		/* 1: XFS does not grow under BitLocker; 2: BitLocker waits 4 s; 4: XFS grows too early; / 256: ms before each write */
++/*
++ * reads of a mounted volume to refuse; 1: the next question to a disk is refused, 2: the one after;
++ * name for the programs that optimize, see probe_name(); 1: as a disk whose medium can be replaced
++ */
++LONG			probe_set[4];
++#define FSCTL_PROBE_SET CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF72, METHOD_BUFFERED, FILE_ANY_ACCESS)
 +#define PROBE_MAX	(256 << 10)
 +#define FSCTL_PROBE_READ CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF70, METHOD_BUFFERED, FILE_ANY_ACCESS)
 +#define FSCTL_PROBE_MODE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF71, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -256,12 +311,22 @@ index 5824462..ad0974a 100644
 +
 +	if (dev != global.device || sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL ||
 +	    sp->MinorFunction != IRP_MN_USER_FS_REQUEST ||
-+	    (code != FSCTL_PROBE_READ && code != FSCTL_PROBE_MODE))
++	    (code != FSCTL_PROBE_READ && code != FSCTL_PROBE_MODE && code != FSCTL_PROBE_SET))
 +		return FALSE;
 +	*status = STATUS_INVALID_PARAMETER;
 +	if (!irp->AssociatedIrp.SystemBuffer)
 +		return TRUE;
-+	if (code == FSCTL_PROBE_MODE) {
++	if (code == FSCTL_PROBE_SET) {		/* gives back what was left */
++		LONG	in[4];
++
++		if (sp->Parameters.FileSystemControl.InputBufferLength != sizeof(in) ||
++		    sp->Parameters.FileSystemControl.OutputBufferLength != sizeof(in))
++			return TRUE;
++		RtlCopyMemory(in, irp->AssociatedIrp.SystemBuffer, sizeof(in));
++		for (len = 0; len < 4; len++)
++			((PLONG)irp->AssociatedIrp.SystemBuffer)[len] = InterlockedExchange(&probe_set[len], in[len]);
++		irp->IoStatus.Information = sizeof(in);
++	} else if (code == FSCTL_PROBE_MODE) {
 +		if (sp->Parameters.FileSystemControl.InputBufferLength != sizeof(ULONG))
 +			return TRUE;
 +		probe_mode = *(PULONG)irp->AssociatedIrp.SystemBuffer;
@@ -286,7 +351,7 @@ index 5824462..ad0974a 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -249,9 +393,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -249,9 +409,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -299,7 +364,7 @@ index 5824462..ad0974a 100644
  	} __except (filter(GetExceptionCode())) {
  		status = GetExceptionCode();
  		irp->IoStatus.Information = 0;
-@@ -259,6 +405,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -259,6 +421,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  		if (status == STATUS_CANT_WAIT)
  			status = STATUS_INSUFFICIENT_RESOURCES;
  	}
@@ -308,7 +373,7 @@ index 5824462..ad0974a 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -341,6 +489,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -341,6 +505,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -318,7 +383,7 @@ index 5824462..ad0974a 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index 0c569a2..cfbdcaa 100644
+index d441ea7..c81a16d 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@
@@ -330,7 +395,44 @@ index 0c569a2..cfbdcaa 100644
  
  /* --- Who asks --- */
  
-@@ -282,6 +284,19 @@ do_shrink(void *arg)
+@@ -68,6 +70,36 @@ program_of(PIRP irp)
+ 	return who == RESIZER_DEFRAG && !is_defrag_service() ? RESIZER_NONE : who;
+ }
+ 
++extern LONG	probe_set[4];
++
++/* the name that the programs which optimize the disks get, in the tests */
++PCWSTR
++probe_name(PIRP irp)
++{
++	static const PCWSTR	names[] = { NULL, L"NTFS", L"FAT32", L"exFAT", L"ReFS" };
++	UNICODE_STRING		*name;
++	BOOLEAN			yes = FALSE;
++
++	if (irp->RequestorMode == KernelMode || probe_set[2] <= 0 || probe_set[2] > 4 ||
++	    !NT_SUCCESS(SeLocateProcessImageName(PsGetCurrentProcess(), &name)))
++		return NULL;
++	if (name->Length > 22 * sizeof(WCHAR)) {
++		UNICODE_STRING	end, want;
++		static const PCWSTR	known[] = { L"\\dfrgui.exe", L"\\defrag.exe", L"\\svchost.exe" };
++		ULONG		i;
++
++		for (i = 0; i < 3; i++) {
++			RtlInitUnicodeString(&want, known[i]);
++			end.Length = end.MaximumLength = want.Length;
++			end.Buffer = name->Buffer + (name->Length - want.Length) / sizeof(WCHAR);
++			if (RtlEqualUnicodeString(&end, &want, TRUE))
++				yes = i < 2 || is_defrag_service();
++		}
++	}
++	ExFreePool(name);
++	return yes ? names[probe_set[2]] : NULL;
++}
++
+ #define RESIZER_TIME	(120 * 10000000ULL)
+ 
+ /*
+@@ -282,6 +314,19 @@ do_shrink(void *arg)
  
  /* --- Requests --- */
  
@@ -350,7 +452,7 @@ index 0c569a2..cfbdcaa 100644
  /* vcb->lock is held */
  static NTSTATUS
  can_resize(struct vcb *vcb)
-@@ -337,6 +352,7 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
+@@ -337,6 +382,7 @@ bitlocker_allows(struct vcb *vcb, ULONGLONG size)
  		vcb->no_memory = FALSE;
  		return STATUS_INSUFFICIENT_RESOURCES;
  	}
@@ -358,7 +460,7 @@ index 0c569a2..cfbdcaa 100644
  	if (!known || !vcb->nr_areas)
  		return STATUS_NOT_SUPPORTED;
  	for (i = 0; i < vcb->nr_areas; i++)
-@@ -417,6 +433,9 @@ grow_later(struct vcb *vcb)
+@@ -417,6 +463,9 @@ grow_later(struct vcb *vcb)
  	KeQuerySystemTimePrecise(&now);
  	late = (ULONGLONG)(now.QuadPart - vcb->grow_since.QuadPart) > PROOF_TIME;
  	status = proof(vcb, vcb->proven, to, FALSE, &changed);
@@ -368,7 +470,7 @@ index 0c569a2..cfbdcaa 100644
  	if (NT_SUCCESS(status) && changed)
  		status = commit(vcb, TRUE);
  	ExAcquireResourceExclusiveLite(&vcb->lock, TRUE);
-@@ -430,11 +449,13 @@ grow_later(struct vcb *vcb)
+@@ -430,11 +479,13 @@ grow_later(struct vcb *vcb)
  			vcb->grow_to = 0;
  		}
  		trace("larger under BitLocker", status);
@@ -382,7 +484,7 @@ index 0c569a2..cfbdcaa 100644
  	ExReleaseResourceLite(&vcb->lock);
  }
  
-@@ -472,6 +493,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -472,6 +523,8 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status) && job.disk > vcb->proven)
  		status = has_bitlocker(vcb, &later);
@@ -391,7 +493,7 @@ index 0c569a2..cfbdcaa 100644
  	if (NT_SUCCESS(status) && vcb->shrinking)
  		core_run(do_end, vcb);
  	if (later) {
-@@ -488,6 +511,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
+@@ -488,6 +541,7 @@ grow(struct vcb *vcb, ULONGLONG bytes)
  	}
  	if (NT_SUCCESS(status))
  		new_size(vcb, job.disk);
@@ -399,11 +501,32 @@ index 0c569a2..cfbdcaa 100644
  	ExReleaseResourceLite(&vcb->lock);
  	return status;
  }
+diff --git a/driver/volume.c b/driver/volume.c
+index 522a270..ac19296 100644
+--- a/driver/volume.c
++++ b/driver/volume.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Volume: mount, verification, locking, dismount, removal of the disk. */
+ #include "fsd.h"
++extern LONG probe_set[4];
+ #include "other_system.h"
+ #include "xfsfsd_ioctl.h"
+ 
+@@ -494,7 +495,7 @@ mount_volume(PIO_STACK_LOCATION sp)
+ 	InitializeListHead(&vcb->notify);
+ 	InitializeListHead(&vcb->link);
+ 	(void)spare_init(vcb);
+-	vcb->removable = (vpb->RealDevice->Characteristics & FILE_REMOVABLE_MEDIA) &&
++	vcb->removable = ((vpb->RealDevice->Characteristics & FILE_REMOVABLE_MEDIA) || probe_set[3]) &&
+ 			 NT_SUCCESS(seen(media_count(vcb, &vcb->media), &vcb->no_memory));
+ 	vcb->writable = can_write(vcb, super);
+ 	vcb->exposed = vcb->writable && !find_areas(vcb);
 diff --git a/driver/write.c b/driver/write.c
-index 823b21c..f7ba6a8 100644
+index ebd06ec..a83fe14 100644
 --- a/driver/write.c
 +++ b/driver/write.c
-@@ -1334,7 +1334,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+@@ -1399,7 +1399,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
  	NTSTATUS		status;
  
  	STAT_BEGIN(begun);
@@ -411,7 +534,7 @@ index 823b21c..f7ba6a8 100644
  	status = core_run(do_commit, &job);
  
  	if (NT_SUCCESS(status))
-@@ -1344,7 +1343,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
+@@ -1409,7 +1408,6 @@ commit(struct vcb *vcb, BOOLEAN to_disk)
  	if (!NT_SUCCESS(status) && job.dirty && !(vcb->flags & VCB_DISMOUNTED) &&
  	    !InterlockedExchange(&vcb->told_lost, 1))
  		tell_lost(vcb, NULL);

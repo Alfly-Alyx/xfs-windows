@@ -73,7 +73,7 @@ program_of(PIRP irp)
 /*
  * irp: for a mounted volume. The service of defragsvc also optimizes the disks every week, and must then
  * leave XFS alone: it only counts while Disk Management or diskpart are at work, that is, soon after a
- * request of vds.exe.
+ * request of vds.exe about any XFS volume: vds.exe remembers what it asked about the others.
  */
 enum resizer
 resizer_of(PIRP irp)
@@ -86,9 +86,9 @@ resizer_of(PIRP irp)
 		return who;
 	now = KeQueryInterruptTime();
 	if (who == RESIZER_DEFRAG && !vcb->shrinking &&
-	    (!vcb->resizer_seen || now - vcb->resizer_seen > RESIZER_TIME))
+	    (!global.resizer_seen || now - global.resizer_seen > RESIZER_TIME))
 		return RESIZER_NONE;
-	vcb->resizer_seen = now;
+	global.resizer_seen = now;
 	return who;
 }
 

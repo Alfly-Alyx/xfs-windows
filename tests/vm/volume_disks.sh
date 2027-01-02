@@ -4,6 +4,7 @@
 #   DOSSIER: one bad folder; RACINE: bad root, and a journal to replay; LUKS: XFS inside LUKS;
 #   PETIT, GRAND: the partition is smaller, larger than XFS, with a journal to replay;
 #   CLONE1024, CLONE4096: a file and its copy on the same blocks (full.ps1);
+#   ATTR: files with large extended attributes (cut.ps1)
 #   linux.img: an empty XFS made by Linux
 set -eu
 # a program of the machine can look at a disk that has just appeared
@@ -35,5 +36,15 @@ for bs in 1024 4096; do
 	truncate -s 322M "$T/d"; echo "2048,655360,7" | sfdisk -q "$T/d"; dd if="$T/f" of="$T/d" bs=1M seek=1 conv=notrunc status=none
 	qemu-img convert -f raw -O vhdx -o subformat=dynamic "$T/d" "$out/CLONE$bs.vhdx"; rm "$T/f" "$T/d"
 done
+# ATTR: files with large extended attributes, for cut.ps1
+truncate -s 0 "$T/f"; truncate -s 320M "$T/f"; mkfs.xfs -q -L ATTR "$T/f"; mount -o loop "$T/f" "$T/m"
+python3 - "$T/m" <<'END'
+import os, sys
+for i in range(60):
+    p = f"{sys.argv[1]}/a{i}"; open(p, "wb").write(b"x" * 5000)
+    for k in range(40): os.setxattr(p, f"user.n{k}", bytes([97 + k % 26]) * (3000 if k < 36 else 60000))
+END
+umount "$T/m"; truncate -s 322M "$T/d"; echo "2048,655360,7" | sfdisk -q "$T/d"; dd if="$T/f" of="$T/d" bs=1M seek=1 conv=notrunc status=none
+qemu-img convert -f raw -O vhdx -o subformat=dynamic "$T/d" "$out/ATTR.vhdx"; rm "$T/f" "$T/d"
 truncate -s 600M "$out/linux.img"; mkfs.xfs -q -L LINUX "$out/linux.img"
 chmod a+rw "$out"/*.vhdx "$out/linux.img"

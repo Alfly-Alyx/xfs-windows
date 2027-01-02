@@ -275,12 +275,11 @@ if ($Part -eq 'veracrypt') {
 # two volumes made smaller one right after the other, XFS then NTFS: does Windows itself refuse the second one?
 if ($Part -eq 'suite') {
   Install; $a = New-Copy SA; $c = New-Copy SB; New-Ntfs SC V; New-Ntfs SD W; $tally = @{}
-  foreach ($pair in @("$a", "$c", 'XFS'), @('V', 'W', 'NTFS'), @("$a", 'V', 'XFS puis NTFS'), @('V', "$a", 'NTFS puis XFS')) { foreach ($wait in 0, 2, 10, 60) { foreach ($i in 1..3) {
-    if ($wait -eq 60 -and $i -gt 1) { continue }
+  foreach ($pair in @("$a", "$c", 'XFS'), @("$c", "$a", 'XFS, l''autre d''abord'), @('V', "$a", 'NTFS puis XFS')) { foreach ($wait in 0, 10) { foreach ($i in 1..2) {
     Title "$($pair[2]), $wait s entre les deux, tour $i"; [Probe]::Log() | Out-Null
     foreach ($j in 0, 1) { if ($j) { Start-Sleep $wait }; $t = Get-Date; $r = Ask-Diskpart $pair[$j] 'shrink desired=60'; "  $($pair[$j]) : $r ; $([Math]::Round(((Get-Date) - $t).TotalSeconds, 1)) s ; defragsvc $((Get-Service defragsvc).Status), vds $((Get-Service vds).Status)"
-      $tally["$($pair[2]), $wait s, volume $($j + 1), code $(($r -split ' ')[0])"]++; if ($r -notlike '0 :*') { Trace $true; Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $t } -EA 0 | select -First 6 | % { "    journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" } } }
-    Start-Sleep 15; foreach ($l in $pair[0], $pair[1]) { "  extend $l : $(Ask-Diskpart $l 'extend')"; Start-Sleep 5 } } } }
+      $tally["$($pair[2]), $wait s, volume $($j + 1), code $(($r -split ' ')[0])"]++; Check 'reduit' $r '0 :*'; if ($r -notlike '0 :*') { Trace $true; Get-WinEvent -FilterHashtable @{ LogName = 'Application', 'System'; StartTime = $t } -EA 0 | select -First 6 | % { "    journal $($_.ProviderName) $($_.Id) : $("$($_.Message)" -replace '\s+', ' ')" } } }
+    Start-Sleep 3; foreach ($l in $pair[0], $pair[1]) { "  extend $l : $(Ask-Diskpart $l 'extend')"; Start-Sleep 2 } } } }
   Title 'bilan'; $tally.Keys | sort | % { "  $($tally[$_]) x $_" }; foreach ($l in $a, $c) { Check 'fichiers' (Files $l) $good; Check 'verification' (Check-Volume $l) $sound }
 }
 # Driver Verifier refuses memory at random while the size changes: refused, or done, but nothing lost (Windows Server 2022 only, see starved.ps1)

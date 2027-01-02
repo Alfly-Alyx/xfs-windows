@@ -1,0 +1,75 @@
+# With the driver of tests/vm/probe.patch, which can refuse reads and questions to the disk.
+#   points.ps1 -Files directory -Part pannes|optimiser -VeraCrypt msi
+# pannes: two reads refused in a row, each question of a mount without memory, files mapped while the disk is looked at.
+# optimiser: what the Optimize window of Windows and its service do with XFS, under each name.
+param($Files, $Part, $VeraCrypt)
+. $PSScriptRoot\volume_tools.ps1
+$ErrorActionPreference = 'Continue'; $dir = "$env:ProgramFiles\XFS for Windows"; $uxfs = "$dir\uxfs.dll"; $sound = '*ChkdskEx 1 etat 0 *'
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.IO.MemoryMappedFiles; using System.Text; using System.Threading; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Probe {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr v);
+  static string Call(uint code, byte[] i, byte[] o, out int n) { n = 0; using (var h = CreateFileW(@"\\?\GLOBALROOT\Xfs", 0x80, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error(); return DeviceIoControl(h, code, i, i == null ? 0 : i.Length, o, o == null ? 0 : o.Length, out n, IntPtr.Zero) ? "0" : "" + Marshal.GetLastWin32Error(); } }
+  public static string Log() { int n; var o = new byte[262144]; var r = Call(0x93DC0, null, o, out n); return r == "0" ? Encoding.ASCII.GetString(o, 0, n) : "journal : " + r; }
+  // reads to refuse, which question to refuse, name for the optimizers, medium that can be replaced; gives what was left
+  public static string Set(int reads, int question, int name, int removable) { int n; var i = new byte[16]; var o = new byte[16]; int k = 0; foreach (int v in new[] { reads, question, name, removable }) { BitConverter.GetBytes(v).CopyTo(i, k); k += 4; }
+    var r = Call(0x93DC8, i, o, out n); return r == "0" ? BitConverter.ToInt32(o, 0) + " " + BitConverter.ToInt32(o, 4) : "erreur " + r; }
+  static byte[] Data(int i, int n) { var b = new byte[n]; new Random(i).NextBytes(b); return b; }
+  public static string Put(string p, int i, int n) { try { using (var f = new FileStream(p, FileMode.Create)) { f.Write(Data(i, n), 0, n); f.Flush(true); } return "ok"; } catch (Exception e) { return "erreur " + (e.HResult & 0xffff); } }
+  public static bool Good(string p, int i, int n) { try { return Convert.ToBase64String(File.ReadAllBytes(p)) == Convert.ToBase64String(Data(i, n)); } catch { return false; } }
+  // files made longer by CreateFileMapping while others write and ask for the volume, for some seconds
+  public static string Maps(string d, int seconds) { Directory.CreateDirectory(d); int maps = 0, writes = 0, bad = 0; string error = ""; var end = DateTime.Now.AddSeconds(seconds); var all = new List<Thread>();
+    for (int k = 0; k < 8; k++) { int me = k; var t = new Thread(() => { var r = new Random(me); try { while (DateTime.Now < end) { string p = d + "\\" + (me / 2) + "-" + r.Next(6);
+        if (me % 2 == 0) { int from = 1 + r.Next(50000), to = from + 1 + r.Next(300000); string q = p + "m"; File.WriteAllBytes(q, Data(from, from)); using (var m = MemoryMappedFile.CreateFromFile(q, FileMode.Open, null, to)) using (var v = m.CreateViewAccessor()) v.Write(to - 1, (byte)7);
+            var b = File.ReadAllBytes(q); var w = Data(from, from); bool same = b.Length == to && b[to - 1] == 7; for (int i = 0; same && i < from; i++) same = b[i] == w[i]; if (!same) Interlocked.Increment(ref bad); Interlocked.Increment(ref maps); }
+        else { File.WriteAllBytes(p + "w", Data(writes, 1 + r.Next(200000))); new DriveInfo(d.Substring(0, 1)).TotalFreeSpace.ToString(); if (r.Next(4) == 0) using (var f = new FileStream(p + "w", FileMode.Open)) f.Flush(true); Interlocked.Increment(ref writes); } } } catch (Exception e) { error = e.Message; } }); t.IsBackground = true; all.Add(t); t.Start(); }
+    foreach (var t in all) if (!t.Join(TimeSpan.FromSeconds(seconds + 60))) return "fige apres " + maps + " projections"; return bad + " faux, " + (error == "" ? "sans erreur" : error) + " ; " + maps + " projections, " + writes + " ecritures"; }
+}
+'@
+function New-Volume($name, $size) { "create vdisk file=$Files\$name.vhdx maximum=$size type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $o" }; Start-Sleep 2 }
+function Format-Xfs { Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' POINTS 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
+function Seen($path) { foreach ($i in 1..25) { if (Test-Path $path) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
+function Trace { [Probe]::Log() -split "`n" | ? { $_ } | group | sort Count -Descending | select -First 60 | % { "    $($_.Count) x $($_.Name)" } }
+
+if ($Part -eq 'pannes') {
+  Title 'deux lectures refusees de suite'; New-Volume LECTURE 400; Format-Xfs
+  foreach ($i in 1..12) { New-Item -ItemType Directory "V:\d$i" | Out-Null; foreach ($k in 1..60) { [IO.File]::WriteAllText("V:\d$i\un-nom-assez-long-pour-sortir-de-l-inode-$k", "$k") } }
+  foreach ($i in 1..12) { Disk LECTURE detach; Disk LECTURE attach; $null = Seen 'V:\d1'; $null = [Probe]::Set(2, 0, 0, 0); $n = @(Get-ChildItem "V:\d$i").Count; $a = [Probe]::Set(0, 0, 0, 0)
+    $null = [Probe]::Set(2, 0, 0, 0); $w = [Probe]::Put("V:\d$i\nouveau", $i, 90000); $b = [Probe]::Set(0, 0, 0, 0); Check "tour $i, lire puis ecrire" "$n $w $([Probe]::Good("V:\d$i\nouveau", $i, 90000))" '60 ok True'; "  lectures pas refusees : $a ; $b" }
+  Check 'ecriture ensuite' ([Probe]::Put('V:\fin', 1, 3000000)) ok; Check 'verification' (Uxfs $uxfs V:) $sound
+
+  Title 'disque dont le support peut changer, fichiers projetes pendant que le volume est regarde'
+  Disk LECTURE detach; $null = [Probe]::Set(0, 0, 0, 1); Disk LECTURE attach; $null = Seen 'V:\d1'; Check 'projections' ([Probe]::Maps('V:\projete', 90)) '0 faux, sans erreur ; *'
+  $null = [Probe]::Set(0, 0, 0, 0); Disk LECTURE detach; Disk LECTURE attach; $null = Seen 'V:\d1'; Check 'verification' (Uxfs $uxfs V:) $sound; Disk LECTURE detach
+
+  Title 'question sans reponse pendant le montage, sous BitLocker'; Enable-Feature; $secret = ConvertTo-SecureString 'essai-xfs-essai-xfs-essai' -AsPlainText -Force; New-Volume QUESTION 400
+  Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -WarningAction SilentlyContinue | Out-Null; foreach ($i in 1..100) { $s = "$((Get-BitLockerVolume V:).VolumeStatus)"; if ($s -like 'FullyEncrypted*') { break }; Start-Sleep 1 }
+  Format-Xfs; foreach ($i in 1..20) { $null = [Probe]::Put("V:\f$i", $i, 400000) }; Write-VolumeCache V; $asked = 0
+  foreach ($q in 1..24) { Disk QUESTION detach; Start-Sleep 1; Disk QUESTION attach; foreach ($i in 1..20) { $s = "$((Get-BitLockerVolume V: -EA 0).LockStatus)"; if ($s -eq 'Locked') { break }; Start-Sleep -Milliseconds 500 }
+    $null = [Probe]::Set(0, $q, 0, 0); $null = Unlock-BitLocker V: -Password $secret -EA 0; $ok = Seen V:\f1; $left = [Probe]::Set(0, 0, 0, 0); if ($left -eq '0 0') { $asked++ }
+    # fills the volume: a part of BitLocker taken for a free place would be written
+    $w = [Probe]::Put("V:\g", $q, 5000000); $bad = @(1..20 | ? { ![Probe]::Good("V:\f$_", $_, 400000) }).Count; Check "question $q (reste $left)" "$ok $w $bad" 'True ok 0' }
+  Check 'questions refusees' ($asked -ge 8) True; "  $asked sur 24"; fsutil file createnew V:\plein ((Get-PSDrive V).Free - 1MB) | Out-Null
+  Disk QUESTION detach; Start-Sleep 1; Disk QUESTION attach; Start-Sleep 2; $null = Unlock-BitLocker V: -Password $secret -EA 0; $null = Seen V:\f1
+  Check 'deverrouille, plein' "$((Get-BitLockerVolume V:).LockStatus) $(@(1..20 | ? { ![Probe]::Good("V:\f$_", $_, 400000) }).Count)" 'Unlocked 0'; Check 'verification' (Uxfs $uxfs V:) $sound; Disk QUESTION detach }
+
+if ($Part -eq 'optimiser') {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  function Window { Start-Process dfrgui.exe; Start-Sleep 8; $root = [Windows.Automation.AutomationElement]::RootElement; $p = Get-Process dfrgui -EA 0 | select -First 1; if (!$p) { return '  pas de fenetre' }
+    $w = $root.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $p.Id)); if (!$w) { return '  fenetre invisible' }
+    $all = $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition); "  fenetre : $(@($all | % { "$($_.Current.ControlType.ProgrammaticName -replace 'ControlType.')=$($_.Current.Name)$(if (!$_.Current.IsEnabled) { ' (grise)' })" } | ? { $_ -match '=.' } | select -First 60) -join ' | ')"; $p | Stop-Process -Force }
+  # the error that diskpart gave for a second volume
+  foreach ($m in 'defragres.dll', 'defragsvc.dll') { Add-Type -Name "M$($m -replace '\W')" -Namespace Msg -MemberDefinition '[DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string n, IntPtr z, uint f); [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern int FormatMessageW(uint f, IntPtr m, uint id, uint l, System.Text.StringBuilder b, int n, IntPtr a);' -PassThru | % { $h = $_::LoadLibraryExW($m, 0, 2); foreach ($id in 0x89000001L..0x89000030L) { $b = New-Object Text.StringBuilder 600; if ($_::FormatMessageW(0xA00, $h, [uint32]$id, 0, $b, 600, 0)) { "  $m $($id.ToString('x')) : $("$b".Trim())" } } } }
+  New-Volume OPTIM 1500; "  NTFS, repere :"; foreach ($a in '/A', '/L', '/D', '/O') { $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
+  Format-Xfs; foreach ($i in 1..150) { $null = [Probe]::Put("V:\f$i", $i, 2000000) }; foreach ($i in 1..75) { [IO.File]::Delete("V:\f$(2 * $i)") }; $b = New-Object byte[] 3MB
+  foreach ($i in 1..40) { [IO.File]::WriteAllBytes("V:\m$i", $b) }; Write-VolumeCache V
+  function Wrong { @(1..75 | ? { ![Probe]::Good("V:\f$(2 * $_ - 1)", (2 * $_ - 1), 2000000) }).Count }
+  $names = 'XFS', 'NTFS', 'FAT32', 'exFAT', 'ReFS'
+  foreach ($k in 0, 2, 3, 1, 4) { Title "nom donne aux programmes d'optimisation : $($names[$k])"; Stop-Service defragsvc -Force -EA 0; $null = [Probe]::Set(0, 0, $k, 0); $null = [Probe]::Log()
+    Window; foreach ($a in '/A', '/L', '/D', '/O') { $t = Get-Date; $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $([int]((Get-Date) - $t).TotalSeconds) s, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
+    foreach ($w in 'Analyze', 'ReTrim', 'Defrag') { $x = @{ $w = $true }; "  Optimize-Volume $w : $(try { Optimize-Volume -DriveLetter V @x -EA Stop; 'accepte' } catch { "$_" })" }
+    Trace; Check 'fichiers abimes' (Wrong) 0; Check 'verification' (Uxfs $uxfs V:) $sound }
+  $null = [Probe]::Set(0, 0, 0, 0); Picture ecran; Disk OPTIM detach }
+"arrets du systeme : $(@(Get-ChildItem C:\Windows\Minidump, C:\Windows\MEMORY.DMP -EA 0).Count)"
+"echecs : $script:bad"; exit $script:bad

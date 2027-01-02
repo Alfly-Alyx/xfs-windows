@@ -181,7 +181,6 @@ struct vcb {				/* extension of the volume device */
 	struct crypt	*crypt;			/* XFS inside LUKS: read-only */
 	struct dirindex	*indexes;		/* under the core lock */
 	BOOLEAN		shrinking;		/* resize.c: no TRIM; under the core lock */
-	ULONGLONG	resizer_seen;		/* time of the last request of a program of resizer_of() */
 	ULONGLONG	shrink_to;		/* ready for this size, in bytes; vcb->lock */
 	ULONGLONG	proven;			/* BitLocker, if any, encrypts up to there; see grow_later() */
 	ULONGLONG	grow_to;		/* waiting for that, */
@@ -199,6 +198,7 @@ struct global {
 	LIST_ENTRY	hidden;
 	FAST_MUTEX	arrivals_lock;
 	LIST_ENTRY	arrivals;	/* what automount.c has not looked at yet, in order */
+	ULONGLONG	resizer_seen;		/* time of the last request of a program of resizer_of() */
 	CACHE_MANAGER_CALLBACKS cache;
 	FAST_IO_DISPATCH fast_io;
 	LIST_ENTRY	vcbs;			/* under global.lock */
