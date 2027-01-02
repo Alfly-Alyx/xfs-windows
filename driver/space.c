@@ -347,6 +347,32 @@ trim_for_windows(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *mine
 	return irp->Cancel && NT_SUCCESS(status) ? STATUS_CANCELLED : status;
 }
 
+/*
+ * For an SSD, the service fills the free space of NTFS with a file of its own, that it moves around and
+ * then sends to the disk. It starts by setting the valid length of this file: all the free space is told
+ * to the disk here instead, once.
+ */
+NTSTATUS
+trim_by_windows(struct vcb *vcb, struct ccb *ccb)
+{
+	struct trim_job	*job;
+	NTSTATUS	status = STATUS_SUCCESS;
+
+	if (!vcb->has_trim || vcb->damaged || ccb->trimmed)
+		return STATUS_SUCCESS;
+	job = fsd_alloc(sizeof(*job));
+	if (!job)
+		return STATUS_INSUFFICIENT_RESOURCES;
+	job->vcb = vcb;
+	job->end = vcb->info.size;
+	while (job->off < job->end && NT_SUCCESS(status) &&
+	       !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED)))
+		status = trim_step(job);
+	ccb->trimmed = NT_SUCCESS(status);
+	fsd_free(job);
+	return status;
+}
+
 /* --- Map of the volume and of the files --- */
 
 /* METHOD_NEITHER requests: pointers of the program, in its context. */

@@ -114,6 +114,7 @@ struct ccb {
 	BOOLEAN			delete_on_close, wrote, keep_mtime;
 	UNICODE_STRING		pattern;	/* current search, in upper case */
 	BOOLEAN			started, single, eof;
+	BOOLEAN			trimmed;	/* see trim_by_windows() */
 	BOOLEAN			no_links;	/* not shown by this search */
 	uint64_t		pos;
 };
@@ -425,6 +426,7 @@ NTSTATUS load_map(struct fcb *fcb);		/* create.c */
 /* space.c */
 BOOLEAN	disk_has_trim(PDEVICE_OBJECT dev);
 BOOLEAN	disk_turns(PDEVICE_OBJECT dev);
+NTSTATUS trim_by_windows(struct vcb *vcb, struct ccb *ccb);
 NTSTATUS trim_for_windows(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp, BOOLEAN *mine);
 void	trim_freed(struct vcb *vcb);		/* without locks */
 NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);

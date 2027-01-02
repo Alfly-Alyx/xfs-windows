@@ -884,6 +884,9 @@ fsd_set_info(PDEVICE_OBJECT dev, PIRP irp, BOOLEAN *sent)
 		return STATUS_FILE_DELETED;
 
 	switch ((int)class) {
+	case 39:				/* FileValidDataLengthInformation */
+		return fcb->kind == FCB_FILE && program_of(irp) == RESIZER_DEFRAG ?
+				trim_by_windows(vcb, ccb) : STATUS_INVALID_PARAMETER;
 	case FileEndOfFileInformation:
 	case FileAllocationInformation:
 		if (max < sizeof(LARGE_INTEGER))

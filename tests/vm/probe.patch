@@ -112,7 +112,7 @@ index 1213028..4197fb9 100644
  	if (!l)
  		return FALSE;
 diff --git a/driver/automount.c b/driver/automount.c
-index 8f7f7d7..d7b68ae 100644
+index a013b35..7b12002 100644
 --- a/driver/automount.c
 +++ b/driver/automount.c
 @@ -5,6 +5,9 @@
@@ -201,7 +201,7 @@ index ceadb7f..72e8f08 100644
  		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
  		   "xfsfsd: %s\n", line);
 diff --git a/driver/main.c b/driver/main.c
-index cdbad97..12f079c 100644
+index cdbad97..c0cedfb 100644
 --- a/driver/main.c
 +++ b/driver/main.c
 @@ -1,6 +1,8 @@
@@ -222,7 +222,7 @@ index cdbad97..12f079c 100644
  	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
  	    program_of(irp) != RESIZER_NONE) {
  		BOOLEAN		mine;
-@@ -242,10 +246,193 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -242,10 +246,202 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -284,6 +284,15 @@ index cdbad97..12f079c 100644
 +				p->line[p->n++] = (char)sp->FileObject->FileName.Buffer[i];
 +		else if (sp->MajorFunction != IRP_MJ_WRITE)
 +			probe_hex(p, sp->Parameters.QueryFile.FileInformationClass, 2);
++		if (sp->MajorFunction == IRP_MJ_CREATE) {
++			probe_text_add(p, " options ");
++			probe_hex(p, sp->Parameters.Create.Options, 8);
++			probe_text_add(p, " place ");
++			probe_hex(p, irp->Overlay.AllocationSize.QuadPart, 10);
++		} else if (sp->MajorFunction == IRP_MJ_SET_INFORMATION && in && sp->Parameters.SetFile.Length >= 8) {
++			probe_text_add(p, " valeur ");
++			probe_hex(p, *(PULONGLONG)in, 12);
++		}
 +		return TRUE;
 +	}
 +	if (sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL &&
@@ -417,7 +426,7 @@ index cdbad97..12f079c 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -253,9 +440,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -253,9 +449,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -430,7 +439,7 @@ index cdbad97..12f079c 100644
  	} __except (filter(GetExceptionCode())) {
  		status = GetExceptionCode();
  		irp->IoStatus.Information = 0;
-@@ -263,6 +452,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -263,6 +461,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  		if (status == STATUS_CANT_WAIT)
  			status = STATUS_INSUFFICIENT_RESOURCES;
  	}
@@ -439,7 +448,7 @@ index cdbad97..12f079c 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -345,6 +536,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -345,6 +545,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -572,7 +581,7 @@ index 4e0f097..795a06f 100644
  	return status;
  }
 diff --git a/driver/space.c b/driver/space.c
-index e2666ca..5eaf4a6 100644
+index ebaf535..e916319 100644
 --- a/driver/space.c
 +++ b/driver/space.c
 @@ -26,6 +26,9 @@ disk_has_trim(PDEVICE_OBJECT dev)
@@ -602,6 +611,14 @@ index e2666ca..5eaf4a6 100644
  	}
  	fsd_free(job);
  	return irp->Cancel && NT_SUCCESS(status) ? STATUS_CANCELLED : status;
+@@ -369,6 +375,7 @@ trim_by_windows(struct vcb *vcb, struct ccb *ccb)
+ 	       !(vcb->flags & (VCB_LOST | VCB_LOCKED | VCB_DISMOUNTED)))
+ 		status = trim_step(job);
+ 	ccb->trimmed = NT_SUCCESS(status);
++	probe_note("trim du service", status, job->batch.total);
+ 	fsd_free(job);
+ 	return status;
+ }
 diff --git a/driver/volume.c b/driver/volume.c
 index ccf16c5..5269993 100644
 --- a/driver/volume.c

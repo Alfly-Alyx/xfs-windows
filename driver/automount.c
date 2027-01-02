@@ -138,92 +138,34 @@ look_for_no_letter(const MOUNTMGR_MOUNT_POINTS *points, ULONG size, struct no_le
 	RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, n, NULL);
 }
 
-/*
- * Makes the mount manager forget the links of this device, then writes them again in its
- * registry key: the volume gets the same letter when it comes back.
- * Without a letter because the user removed it, it has a value "#{...}" there, that the mount
- * manager deletes with the links: written again too. With a letter, this value must not stay:
- * the mount manager also writes it when the letter is deleted here.
- */
-static void
-free_letter(const struct known *k)
+#define NO_GUID	L"\\??\\Volume{00000000-0000-0000-0000-000000000000}"
+
+/* The name that Windows makes for the volume of a partition. FALSE: another kind of volume. */
+static BOOLEAN
+volume_name(const UCHAR *id, ULONG len, WCHAR name[RTL_NUMBER_OF(NO_GUID)])
 {
-	const ULONG		size = 8192;
-	MOUNTMGR_MOUNT_POINT	*in;
-	MOUNTMGR_MOUNT_POINTS	*points;
-	PFILE_OBJECT		file;
-	PDEVICE_OBJECT		manager;
-	NTSTATUS		status;
-	struct no_letter	before, after;
-	WCHAR			link[100];
-	BOOLEAN			had_letter = FALSE;
-	ULONG			i, len, by_id, in_len;
+	GUID	guid = { 0 };
+	PCUCHAR	b = (PCUCHAR)&guid;
+	ULONG	i, n = 11;
+	/* the order of the bytes in the text */
+	static const UCHAR order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
 
-	in = fsd_alloc(sizeof(*in) + max(k->device.Length, k->id_len));
-	points = fsd_alloc(size);
-	status = in && points ? open_manager(&file, &manager) : STATUS_INSUFFICIENT_RESOURCES;
-	if (NT_SUCCESS(status)) {
-		/*
-		 * Asked by the name of a device, it opens this device: an error once it is really gone.
-		 * It would then keep the old links, and the volume would lose its letter at its return.
-		 */
-		for (by_id = 0; by_id < 2; by_id++) {
-			RtlZeroMemory(in, sizeof(*in));
-			in_len = sizeof(*in) + (by_id ? k->id_len : k->device.Length);
-			if (by_id) {
-				in->UniqueIdOffset = sizeof(*in);
-				in->UniqueIdLength = k->id_len;
-				RtlCopyMemory(in + 1, k->id, k->id_len);
-			} else {
-				in->DeviceNameOffset = sizeof(*in);
-				in->DeviceNameLength = k->device.Length;
-				RtlCopyMemory(in + 1, k->device.Buffer, k->device.Length);
-			}
-			/* without the whole answer, nothing is deleted */
-			status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_POINTS, in, in_len, points, size);
-			if (NT_SUCCESS(status)) {
-				look_for_no_letter(points, size, &before);
-				status = disk_ioctl(manager, IOCTL_MOUNTMGR_DELETE_POINTS, in, in_len,
-						    points, size);
-			}
-			trace(by_id ? "links deleted by id" : "links deleted", status);
-			if (NT_SUCCESS(status) || !k->id_len)
-				break;
-		}
-		for (i = 0; NT_SUCCESS(status) && i < points->NumberOfMountPoints; i++) {
-			const MOUNTMGR_MOUNT_POINT	*p = &points->MountPoints[i];
-
-			len = p->SymbolicLinkNameLength;
-			if (!len || len >= sizeof(link) || p->SymbolicLinkNameOffset > size - len ||
-			    p->UniqueIdOffset > size - p->UniqueIdLength)
-				continue;
-			RtlCopyMemory(link, (PUCHAR)points + p->SymbolicLinkNameOffset, len);
-			link[len / sizeof(WCHAR)] = 0;
-			if (len == 14 * sizeof(WCHAR) && link[13] == L':' && !_wcsnicmp(link, L"\\DosDevices\\", 12))
-				had_letter = TRUE;
-			RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE,
-				MOUNTED_DEVICES, link, REG_BINARY,
-				(PUCHAR)points + p->UniqueIdOffset, p->UniqueIdLength);
-		}
-		if (NT_SUCCESS(status)) {
-			look_for_no_letter(points, size, &after);
-			if (!had_letter && before.name[0]) {
-				if (!after.name[0] && after.len)
-					RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
-						before.name, REG_BINARY, (PVOID)after.id, after.len);
-			} else {
-				for (i = 0; after.name[0] && i < 8; i++) {
-					RtlDeleteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
-						after.name);
-					look_for_no_letter(points, size, &after);
-				}
-			}
-		}
-		ObDereferenceObject(file);
+	if (len == 12) {					/* MBR: signature, offset */
+		RtlCopyMemory(&guid.Data1, id, 4);
+		RtlCopyMemory(guid.Data4, id + 4, 8);
+	} else if (len == 24 && RtlCompareMemory(id, "DMIO:ID:", 8) == 8) {
+		RtlCopyMemory(&guid, id + 8, 16);		/* GPT */
+	} else {
+		return FALSE;
 	}
-	trace("letter given back", status);
-	fsd_free(in);
-	fsd_free(points);
+	RtlCopyMemory(name, NO_GUID, sizeof(NO_GUID));
+	for (i = 0; i < 16; i++) {
+		if (name[n] == L'-')
+			n++;
+		name[n++] = L"0123456789abcdef"[b[order[i]] >> 4];
+		name[n++] = L"0123456789abcdef"[b[order[i]] & 15];
+	}
+	return TRUE;
 }
 
 static NTSTATUS
@@ -241,6 +183,132 @@ read_link(PCUNICODE_STRING link, PUNICODE_STRING target)
 	status = ZwQuerySymbolicLinkObject(h, target, NULL);
 	ZwClose(h);
 	return status;
+}
+
+#define POINTS_SIZE	8192
+
+struct freeing {
+	const struct known	*k;
+	PDEVICE_OBJECT		manager;
+	MOUNTMGR_MOUNT_POINT	*in;
+	MOUNTMGR_MOUNT_POINTS	*points;
+	struct no_letter	before;
+	BOOLEAN			asked, had_letter;
+};
+
+/* Makes the mount manager forget the links of the device, or this one, and writes them again in its key. */
+static NTSTATUS
+forget(struct freeing *f, PCUNICODE_STRING link)
+{
+	PCUNICODE_STRING	what = link ? link : &f->k->device;
+	ULONG			len = sizeof(*f->in) + what->Length, i;
+	WCHAR			name[100];
+	NTSTATUS		status;
+
+	RtlZeroMemory(f->in, sizeof(*f->in));
+	if (link) {
+		f->in->SymbolicLinkNameOffset = sizeof(*f->in);
+		f->in->SymbolicLinkNameLength = what->Length;
+	} else {
+		f->in->DeviceNameOffset = sizeof(*f->in);
+		f->in->DeviceNameLength = what->Length;
+	}
+	RtlCopyMemory(f->in + 1, what->Buffer, what->Length);
+	/* without the whole answer, nothing is deleted */
+	status = disk_ioctl(f->manager, IOCTL_MOUNTMGR_QUERY_POINTS, f->in, len, f->points, POINTS_SIZE);
+	if (NT_SUCCESS(status)) {
+		if (!f->asked)
+			look_for_no_letter(f->points, POINTS_SIZE, &f->before);
+		f->asked = TRUE;
+		status = disk_ioctl(f->manager, IOCTL_MOUNTMGR_DELETE_POINTS, f->in, len, f->points, POINTS_SIZE);
+	}
+	trace(link ? "link deleted" : "links deleted", status);
+	for (i = 0; NT_SUCCESS(status) && i < f->points->NumberOfMountPoints; i++) {
+		const MOUNTMGR_MOUNT_POINT	*p = &f->points->MountPoints[i];
+
+		len = p->SymbolicLinkNameLength;
+		if (!len || len >= sizeof(name) || p->SymbolicLinkNameOffset > POINTS_SIZE - len ||
+		    p->UniqueIdOffset > POINTS_SIZE - p->UniqueIdLength)
+			continue;
+		RtlCopyMemory(name, (PUCHAR)f->points + p->SymbolicLinkNameOffset, len);
+		name[len / sizeof(WCHAR)] = 0;
+		if (len == 14 * sizeof(WCHAR) && name[13] == L':' && !_wcsnicmp(name, L"\\DosDevices\\", 12))
+			f->had_letter = TRUE;
+		RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, name, REG_BINARY,
+			(PUCHAR)f->points + p->UniqueIdOffset, p->UniqueIdLength);
+	}
+	return status;
+}
+
+static BOOLEAN
+leads_to(PCUNICODE_STRING link, PCUNICODE_STRING device)
+{
+	WCHAR		space[128];
+	UNICODE_STRING	target = { .MaximumLength = sizeof(space), .Buffer = space };
+
+	return NT_SUCCESS(read_link(link, &target)) && RtlEqualUnicodeString(&target, device, TRUE);
+}
+
+/*
+ * The volume gets the same letter when it comes back: its links leave, and stay in the registry.
+ * Without a letter because the user removed it, it has a value "#{...}" there, that the mount
+ * manager deletes with the links: written again too. With a letter, this value must not stay:
+ * the mount manager also writes it when the letter is deleted here.
+ */
+static void
+free_letter(const struct known *k)
+{
+	struct freeing		*f = fsd_alloc(sizeof(*f));
+	struct no_letter	after;
+	PFILE_OBJECT		file;
+	NTSTATUS		status = STATUS_INSUFFICIENT_RESOURCES;
+	WCHAR			name[RTL_NUMBER_OF(NO_GUID)], letter[] = L"\\DosDevices\\C:";
+	UNICODE_STRING		link;
+	ULONG			i;
+
+	if (!f)
+		return;
+	f->k = k;
+	f->in = fsd_alloc(sizeof(*f->in) + max(k->device.Length, sizeof(name)));
+	f->points = fsd_alloc(POINTS_SIZE);
+	if (f->in && f->points)
+		status = open_manager(&file, &f->manager);
+	if (NT_SUCCESS(status)) {
+		status = forget(f, NULL);
+		if (!NT_SUCCESS(status)) {
+			/*
+			 * Asked by the name of a device, it opens this device: an error once it is really
+			 * gone. It would then keep the links, and the volume would lose its letter.
+			 */
+			if (volume_name(k->id, k->id_len, name)) {
+				RtlInitUnicodeString(&link, name);
+				if (leads_to(&link, &k->device))
+					status = forget(f, &link);
+			}
+			for (RtlInitUnicodeString(&link, letter); letter[12] <= L'Z'; letter[12]++)
+				if (leads_to(&link, &k->device))
+					status = forget(f, &link);
+		}
+		if (NT_SUCCESS(status)) {
+			look_for_no_letter(f->points, POINTS_SIZE, &after);
+			if (!f->had_letter && f->before.name[0]) {
+				if (!after.name[0] && after.len)
+					RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
+						f->before.name, REG_BINARY, (PVOID)after.id, after.len);
+			} else {
+				for (i = 0; after.name[0] && i < 8; i++) {
+					RtlDeleteRegistryValue(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES,
+						after.name);
+					look_for_no_letter(f->points, POINTS_SIZE, &after);
+				}
+			}
+		}
+		ObDereferenceObject(file);
+	}
+	trace("letter given back", status);
+	fsd_free(f->in);
+	fsd_free(f->points);
+	fsd_free(f);
 }
 
 static void
@@ -311,45 +379,20 @@ remove_old_link(PWSTR name, ULONG type, PVOID data, ULONG len, PVOID context, PV
 	return STATUS_SUCCESS;
 }
 
-/* The name of a volume of a partition: it can be there without being in the registry any more. */
-static void
-remove_old_name(const MOUNTDEV_UNIQUE_ID *id)
-{
-	WCHAR	name[] = L"\\??\\Volume{00000000-0000-0000-0000-000000000000}";
-	GUID	guid = { 0 };
-	PCUCHAR	b = (PCUCHAR)&guid;
-	ULONG	i, n = 11;
-	/* the order of the bytes in the text */
-	static const UCHAR order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
-
-	if (id->UniqueIdLength == 12) {				/* MBR: signature, offset */
-		RtlCopyMemory(&guid.Data1, id->UniqueId, 4);
-		RtlCopyMemory(guid.Data4, id->UniqueId + 4, 8);
-	} else if (id->UniqueIdLength == 24 && RtlCompareMemory(id->UniqueId, "DMIO:ID:", 8) == 8) {
-		RtlCopyMemory(&guid, id->UniqueId + 8, 16);	/* GPT */
-	} else {
-		return;
-	}
-	for (i = 0; i < 16; i++) {
-		if (name[n] == L'-')
-			n++;
-		name[n++] = L"0123456789abcdef"[b[order[i]] >> 4];
-		name[n++] = L"0123456789abcdef"[b[order[i]] & 15];
-	}
-	remove_if_old(name);
-}
-
 static void
 remove_old_links(PDEVICE_OBJECT dev)
 {
 	RTL_QUERY_REGISTRY_TABLE	table[2];
 	union device_name		*id = fsd_alloc(sizeof(*id));
+	WCHAR				name[RTL_NUMBER_OF(NO_GUID)];
 
 	if (id && NT_SUCCESS(disk_ioctl(dev, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, NULL, 0, id, sizeof(*id)))) {
 		RtlZeroMemory(table, sizeof(table));
 		table[0].QueryRoutine = remove_old_link;
 		RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, MOUNTED_DEVICES, table, id, NULL);
-		remove_old_name((const MOUNTDEV_UNIQUE_ID *)id);
+		/* it can be there without being in the registry any more */
+		if (volume_name(((const MOUNTDEV_UNIQUE_ID *)id)->UniqueId, ((const MOUNTDEV_UNIQUE_ID *)id)->UniqueIdLength, name))
+			remove_if_old(name);
 	}
 	fsd_free(id);
 }
