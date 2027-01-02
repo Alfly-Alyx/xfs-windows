@@ -37,6 +37,13 @@ public static class Yank {
     for (int i = 0; i < 40; i++) if (!Good(d + @"\copie\petit" + i, 400 + i + r, 1 + i * 700)) p++;
     for (int i = 0; i < 20; i++) { if (!Good(d + @"\change" + i, 500 + i + r, 15000 - i * 500)) c++; if (!Good(d + @"\nouveau" + i, 100 + i, 9000) || File.Exists(d + @"\renomme" + i)) n++; if (File.Exists(d + @"\supprime" + i)) s++; }
     if (p > 0) bad.Add(p + " petits"); if (c > 0) bad.Add(c + " modifies"); if (n > 0) bad.Add(n + " renommes"); if (s > 0) bad.Add(s + " supprimes revenus"); if (open && !Good(d + @"\ouvert", 900 + r, 100000)) bad.Add("ouvert"); return bad.Count == 0 ? "rien" : string.Join(", ", bad.ToArray()); }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateSymbolicLinkW(string n, string t, uint f);
+  public static long Room(string v) { return new DriveInfo(v).AvailableFreeSpace; }
+  public static void Fill(string p, long leave) { var b = new byte[1 << 20]; using (var f = new FileStream(p, FileMode.Create)) { while (true) { long n = Room(p.Substring(0, 3)) - leave; if (n <= 0) break; f.Write(b, 0, (int)Math.Min(n, b.Length)); if (f.Length % (8 << 20) == 0) f.Flush(true); } f.Flush(true); } }
+  // links too long for their inode and directories with blocks of their own: what the journal holds of them must not come back once they are deleted
+  public static string Blocks(string d) { int links = 0, n = 0; Directory.CreateDirectory(d); string t = @"C:\"; for (int k = 0; k < 4; k++) t += new string((char)('a' + k), 200) + (k < 3 ? @"\" : ""); for (int i = 0; i < 300; i++) if (CreateSymbolicLinkW(d + @"\l" + i, t, 0)) links++;
+    for (int i = 0; i < 40; i++) { string e = d + @"\d" + i; Directory.CreateDirectory(e); for (int k = 0; k < 60; k++) { File.WriteAllBytes(e + @"\un-nom-de-fichier-assez-long-" + k, new byte[0]); n++; } } return links + "+" + n; }
+  public static void Free(string d) { foreach (var f in Directory.GetFiles(d)) File.Delete(f); Directory.Delete(d, true); }
   // a name given relatively to an open object
   public static string Under(string path, string name, bool directory) { IntPtr t = Marshal.StringToHGlobalUni(name), u = Marshal.AllocHGlobal(16), h; Marshal.WriteInt64(u, 0, 0); Marshal.WriteInt16(u, 0, (short)(name.Length * 2)); Marshal.WriteInt16(u, 2, (short)(name.Length * 2)); Marshal.WriteIntPtr(u, 8, t);
     using (var a = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, directory ? 0x02000000u : 0, IntPtr.Zero)) { if (a.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
@@ -45,32 +52,30 @@ public static class Yank {
 '@
 function Attach($name) { Disk $name attach; foreach ($i in 1..25) { if (Test-Path V:\) { return }; Start-Sleep -Milliseconds 300 } }
 function Kind { foreach ($i in 1..20) { $k = (New-Object IO.DriveInfo V).DriveFormat; if ($k) { return $k }; Start-Sleep -Milliseconds 500 } }
-function New-Volume($file, $size, $type = 'expandable', $letter = 'V') { "create vdisk file=$file maximum=$size type=$type", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', "assign letter=$letter" | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $o" }; Start-Sleep 2 }
+function Make-Disk($file, $size, $type = 'expandable', $letter = 'V') { "create vdisk file=$file maximum=$size type=$type", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', "assign letter=$letter" | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $o" }; Start-Sleep 2 }
 function Format-As($fs) { if ($fs -eq 'XFS') { $o = & $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' COUPE 4096 1 2>&1 } else { $o = cmd /c "format V: /FS:$fs /Q /Y /X /V:COUPE 2>&1" }; Start-Sleep 1; if ((Kind) -ne $fs) { Check "formatage en $fs" "$o" $fs } }
 
 Title 'noms relatifs au volume et a un fichier, comme NTFS'
-New-Volume $Files\NOMS.vhdx 300; $seen = @{}
-foreach ($fs in 'NTFS', 'XFS') { if ($fs -eq 'XFS') { Format-As XFS }; New-Item -ItemType Directory V:\d | Out-Null; [IO.File]::WriteAllText('V:\d\f', 'x'); [IO.File]::WriteAllText('V:\f', 'x')
+Make-Disk $Files\NOMS.vhdx 500; $seen = @{}
+foreach ($fs in 'NTFS', 'XFS') { if ($fs -eq 'XFS') { Format-As XFS }; $null = [IO.Directory]::CreateDirectory('V:\d'); [IO.File]::WriteAllText('V:\d\f', 'x'); [IO.File]::WriteAllText('V:\f', 'x')
   $seen[$fs] = "volume $([Yank]::Under('\\.\V:', 'f', $false)) $([Yank]::Under('\\.\V:', 'absent', $false)) ; dossier $([Yank]::Under('V:\d', 'f', $true)) $([Yank]::Under('V:\d', 'absent', $true)) $([Yank]::Under('V:\d', '\f', $true)) ; fichier $([Yank]::Under('V:\f', 'f', $false)) ; racine $([Yank]::Under('V:\', 'f', $true))"; "  $fs : $($seen[$fs])" }
 Check 'refuse sous le volume, trouve sous un dossier' $seen.XFS 'volume c* c* ; dossier 00000000 c0000034 c* ; fichier c* ; racine 00000000'
 Check 'comme NTFS' $seen.XFS $seen.NTFS; Disk NOMS detach; Remove-Item $Files\NOMS.vhdx
 
 Title 'blocs rendus par des attributs, pris aussitot par d''autres fichiers, puis coupure'
 foreach ($round in 1..6) { Copy-Item $Files\ATTR.vhdx $Files\BLOCS.vhdx; Attach BLOCS; $l = Letter BLOCS; if ($l -ne 'V') { Get-Partition -DiskNumber (Number BLOCS) | ? DriveLetter | Set-Partition -NewDriveLetter V; Start-Sleep 1 }
-  # the target of a junction is an attribute, here too long for the inode
-  $long = 'C:\' + ((1..4 | % { "$_" * 200 }) -join '\'); New-Item -ItemType Directory V:\j | Out-Null
-  '@echo off', 'for /L %%i in (1,1,150) do mklink /J V:\j\%%i ' + $long + ' >nul' | Set-Content $Files\liens.cmd; cmd /c $Files\liens.cmd; $n = @(cmd /c 'dir /b V:\j').Count
-  if ($round % 2) { Write-VolumeCache V }
-  fsutil file createnew V:\plein ((Get-PSDrive V).Free - 9MB) | Out-Null; $free = (Get-PSDrive V).Free
-  cmd /c 'for /L %i in (1,1,150) do @rmdir V:\j\%i'; $a = @(Get-ChildItem V:\ -Filter a* -File); $a | % { [IO.File]::Delete($_.FullName) }; New-Item -ItemType Directory V:\n | Out-Null; $freed = (Get-PSDrive V).Free
+  $n = [Yank]::Blocks('V:\j'); if ($round % 2) { Write-VolumeCache V }
+  [Yank]::Fill('V:\plein', 6000000); $free = [Yank]::Room('V:\'); $a = @([IO.Directory]::GetFiles('V:\', 'a*'))
+  $a | % { [IO.File]::Delete($_) }; [Yank]::Free('V:\j'); $null = [IO.Directory]::CreateDirectory('V:\n'); $freed = [Yank]::Room('V:\')
+  Check 'liens et dossiers' $n '300+2400'
   $r = [Unplug]::Run('V:\n', "$Files\BLOCS.vhdx", $true, 300 + 700 * $round, 500)
-  "  tour $round : $n jonctions, $($a.Count) fichiers a attributs ; libre $([int]($free / 1KB)) puis $([int]($freed / 1KB)) Kio ; retrait $r, $([Unplug]::Before) fichiers ecrits, $([Unplug]::Error)"
+  "  tour $round : $n liens et dossiers, $($a.Count) fichiers a attributs ; libre $([int]($free / 1KB)) puis $([int]($freed / 1KB)) Kio ; retrait $r, $([Unplug]::Before) fichiers ecrits, $([Unplug]::Error)"
   Attach BLOCS; Check "tour $round, fichiers ecrits avant la coupure, faux" ([Unplug]::Lost('V:\n')) 0; Check 'verification' (Uxfs $uxfs V:) $sound; Disk BLOCS detach; Start-Sleep 1; Remove-Item $Files\BLOCS.vhdx }
 
 Title 'disque qui refuse, accepte de nouveau, puis coupure'
-foreach ($round in 1..5) { New-Volume $Files\PLEIN.vhdx 400 fixed W; New-Volume W:\petit.vhdx 700; Format-As XFS; New-Item -ItemType Directory V:\avant, V:\apres | Out-Null
+foreach ($round in 1..5) { Make-Disk $Files\PLEIN.vhdx 400 fixed W; Make-Disk W:\petit.vhdx 700; Format-As XFS; 'V:\avant', 'V:\apres' | % { $null = [IO.Directory]::CreateDirectory($_) }
   1..30 | % { [IO.File]::WriteAllBytes("V:\avant\$_", (New-Object byte[] ($_ * 5000))) }; Write-VolumeCache V
-  fsutil file createnew W:\plein ((Get-PSDrive W).Free - 40MB) | Out-Null; $b = New-Object byte[] 1MB; $said = 'aucun refus'
+  [Yank]::Fill('W:\plein', 40000000); $b = New-Object byte[] 1MB; $said = 'aucun refus'
   try { $f = [IO.File]::Create('V:\gros', 1); foreach ($i in 1..300) { $f.Write($b, 0, $b.Length); if ($i % 8 -eq 0) { $f.Flush($true) } } } catch { $said = "refuse a $i Mio" } finally { try { $f.Dispose() } catch { } }
   if ($round % 2) { $p = Get-Process -Id 4; $t = $p.TotalProcessorTime; Start-Sleep 20; $busy = ((Get-Process -Id 4).TotalProcessorTime - $t).TotalSeconds; Check 'processeur pris par Windows en 20 s apres un refus (s)' ($busy -lt 4) True; "  $busy s" }
   Remove-Item W:\plein; $r = [Unplug]::Run('V:\apres', 'W:\petit.vhdx', $true, 400 + 500 * $round, 500); "  tour $round : $said ; ensuite $([Unplug]::Before) fichiers acceptes, $([Unplug]::Error) ; retrait $r"
@@ -80,7 +85,7 @@ foreach ($round in 1..5) { New-Volume $Files\PLEIN.vhdx 400 fixed W; New-Volume 
 
 Enable-Feature; $secret = ConvertTo-SecureString $pass -AsPlainText -Force
 foreach ($crypt in 'en clair', 'BitLocker') { foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'XFS') {
-  Title "arracher sans ejecter, Suppression rapide, $crypt, $fs"; New-Volume $Files\CLE.vhdx 500
+  Title "arracher sans ejecter, Suppression rapide, $crypt, $fs"; Make-Disk $Files\CLE.vhdx 500
   function Open-It { if ($crypt -eq 'BitLocker') { foreach ($i in 1..20) { $s = "$((Get-BitLockerVolume V: -EA 0).LockStatus)"; if ($s) { break }; Start-Sleep 1 }; if ($s -eq 'Locked') { Unlock-BitLocker V: -Password $secret | Out-Null; Start-Sleep 1 } } }
   # the rule is read at the mount
   function Quick { [Policy]::Open((Number CLE)); $o = [Policy]::Set($true, $false); [Policy]::Close(); $d = [Yank]::Dismount('\\.\V:'); if ($d -ne 'ok' -or $o -notlike '*disque debranchable 1, cache force 0*') { "  regle : $o ; remonte : $d" }; $null = Test-Path V:\ }

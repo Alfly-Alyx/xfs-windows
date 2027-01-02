@@ -27,13 +27,13 @@ public static class Probe {
     foreach (var t in all) if (!t.Join(TimeSpan.FromSeconds(seconds + 60))) return "fige apres " + maps + " projections"; return bad + " faux, " + (error == "" ? "sans erreur" : error) + " ; " + maps + " projections, " + writes + " ecritures"; }
 }
 '@
-function New-Volume($name, $size) { "create vdisk file=$Files\$name.vhdx maximum=$size type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $o" }; Start-Sleep 2 }
+function Make-Disk($name, $size) { "create vdisk file=$Files\$name.vhdx maximum=$size type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V' | Set-Content dp.txt; $o = diskpart /s dp.txt; if ($LASTEXITCODE) { "  diskpart : $o" }; Start-Sleep 2 }
 function Format-Xfs { Check 'formatage' "$(& $Files\volfmt_test.exe "$dir\xfsfmt.dll" '\??\V:' POINTS 4096 1 2>&1) / $LASTEXITCODE" '* / 0'; Start-Sleep 2 }
 function Seen($path) { foreach ($i in 1..25) { if (Test-Path $path) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
 function Trace { [Probe]::Log() -split "`n" | ? { $_ } | group | sort Count -Descending | select -First 60 | % { "    $($_.Count) x $($_.Name)" } }
 
 if ($Part -eq 'pannes') {
-  Title 'deux lectures refusees de suite'; New-Volume LECTURE 400; Format-Xfs
+  Title 'deux lectures refusees de suite'; Make-Disk LECTURE 400; Format-Xfs
   foreach ($i in 1..12) { New-Item -ItemType Directory "V:\d$i" | Out-Null; foreach ($k in 1..60) { [IO.File]::WriteAllText("V:\d$i\un-nom-assez-long-pour-sortir-de-l-inode-$k", "$k") } }
   foreach ($i in 1..12) { Disk LECTURE detach; Disk LECTURE attach; $null = Seen 'V:\d1'; $null = [Probe]::Set(2, 0, 0, 0); $n = @(Get-ChildItem "V:\d$i").Count; $a = [Probe]::Set(0, 0, 0, 0)
     $null = [Probe]::Set(2, 0, 0, 0); $w = [Probe]::Put("V:\d$i\nouveau", $i, 90000); $b = [Probe]::Set(0, 0, 0, 0); Check "tour $i, lire puis ecrire" "$n $w $([Probe]::Good("V:\d$i\nouveau", $i, 90000))" '60 ok True'; "  lectures pas refusees : $a ; $b" }
@@ -43,7 +43,7 @@ if ($Part -eq 'pannes') {
   Disk LECTURE detach; $null = [Probe]::Set(0, 0, 0, 1); Disk LECTURE attach; $null = Seen 'V:\d1'; Check 'projections' ([Probe]::Maps('V:\projete', 90)) '0 faux, sans erreur ; *'
   $null = [Probe]::Set(0, 0, 0, 0); Disk LECTURE detach; Disk LECTURE attach; $null = Seen 'V:\d1'; Check 'verification' (Uxfs $uxfs V:) $sound; Disk LECTURE detach
 
-  Title 'question sans reponse pendant le montage, sous BitLocker'; Enable-Feature; $secret = ConvertTo-SecureString 'essai-xfs-essai-xfs-essai' -AsPlainText -Force; New-Volume QUESTION 400
+  Title 'question sans reponse pendant le montage, sous BitLocker'; Enable-Feature; $secret = ConvertTo-SecureString 'essai-xfs-essai-xfs-essai' -AsPlainText -Force; Make-Disk QUESTION 400
   Enable-BitLocker V: -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -WarningAction SilentlyContinue | Out-Null; foreach ($i in 1..100) { $s = "$((Get-BitLockerVolume V:).VolumeStatus)"; if ($s -like 'FullyEncrypted*') { break }; Start-Sleep 1 }
   Format-Xfs; foreach ($i in 1..20) { $null = [Probe]::Put("V:\f$i", $i, 400000) }; Write-VolumeCache V; $asked = 0
   foreach ($q in 1..24) { Disk QUESTION detach; Start-Sleep 1; Disk QUESTION attach; foreach ($i in 1..20) { $s = "$((Get-BitLockerVolume V: -EA 0).LockStatus)"; if ($s -eq 'Locked') { break }; Start-Sleep -Milliseconds 500 }
@@ -59,7 +59,7 @@ if ($Part -eq 'optimiser') {
   function Window { Start-Process dfrgui.exe; Start-Sleep 8; $root = [Windows.Automation.AutomationElement]::RootElement; $p = Get-Process dfrgui -EA 0 | select -First 1; if (!$p) { return '  pas de fenetre' }
     $w = $root.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $p.Id)); if (!$w) { return '  fenetre invisible' }
     $all = $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition); "  fenetre : $(@($all | % { "$($_.Current.ControlType.ProgrammaticName -replace 'ControlType.')=$($_.Current.Name)$(if (!$_.Current.IsEnabled) { ' (grise)' })" } | ? { $_ -match '=.' } | select -First 60) -join ' | ')"; $p | Stop-Process -Force }
-  New-Volume OPTIM 1500; "  NTFS, repere :"; foreach ($a in '/A', '/L', '/D', '/O') { $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
+  Make-Disk OPTIM 1500; "  NTFS, repere :"; foreach ($a in '/A', '/L', '/D', '/O') { $o = defrag.exe V: $a 2>&1; "  defrag $a : $LASTEXITCODE, $(@($o | ? { "$_".Trim() } | select -Last 3) -join ' | ')" }
   Format-Xfs; foreach ($i in 1..150) { $null = [Probe]::Put("V:\f$i", $i, 2000000) }; foreach ($i in 1..75) { [IO.File]::Delete("V:\f$(2 * $i)") }; $b = New-Object byte[] 3MB
   foreach ($i in 1..40) { [IO.File]::WriteAllBytes("V:\m$i", $b) }; Write-VolumeCache V
   function Wrong { @(1..75 | ? { ![Probe]::Good("V:\f$(2 * $_ - 1)", (2 * $_ - 1), 2000000) }).Count }

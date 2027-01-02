@@ -51,7 +51,7 @@ jobs:
   batch:
     needs: build
     if: ${{ startsWith(github.ref_name, 'volumes/batch') }}
-    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || github.ref_name == 'volumes/batch-look' && '[\"optimize\",\"letters\",\"letters-2025\"]' || github.ref_name == 'volumes/batch-short' && '[\"cut\",\"points\"]' || '[\"new\",\"all\",\"size\"]') }}" } }
+    strategy: { fail-fast: false, matrix: { part: "${{ fromJSON(github.ref_name == 'volumes/batch-busy' && '[\"before\",\"after\"]' || github.ref_name == 'volumes/batch-look' && '[\"optimize\",\"letters\",\"letters-2025\"]' || github.ref_name == 'volumes/batch-short' && '[\"cut\"]' || '[\"new\",\"all\",\"size\"]') }}" } }
     runs-on: ${{ (github.ref_name == 'volumes/batch-2025' || endsWith(matrix.part, '2025')) && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 240
     steps:

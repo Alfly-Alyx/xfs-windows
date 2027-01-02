@@ -1588,6 +1588,9 @@ NTSTATUS NTAPI my_PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o,
 	*h = NULL;
 	return STATUS_SUCCESS;
 }
+NTSTATUS NTAPI my_ZwOpenSymbolicLinkObject(PHANDLE h, ACCESS_MASK a, POBJECT_ATTRIBUTES o) { (void)h; (void)a; (void)o; return STATUS_OBJECT_NAME_NOT_FOUND; }
+NTSTATUS NTAPI my_ZwQuerySymbolicLinkObject(HANDLE h, PUNICODE_STRING t, PULONG n) { (void)h; (void)t; (void)n; return STATUS_INVALID_HANDLE; }
+NTSTATUS NTAPI my_IoDeleteSymbolicLink(PUNICODE_STRING name) { (void)name; return STATUS_OBJECT_NAME_NOT_FOUND; }
 NTSTATUS NTAPI my_ZwClose(HANDLE h) { (void)h; return STATUS_SUCCESS; }
 NTSTATUS NTAPI my_IoRegisterShutdownNotification(PDEVICE_OBJECT d) { (void)d; return STATUS_SUCCESS; }
 NTSTATUS NTAPI my_RtlQueryRegistryValues(ULONG r, PCWSTR p, PVOID t, PVOID c, PVOID e) { (void)r; (void)p; (void)t; (void)c; (void)e; return STATUS_OBJECT_NAME_NOT_FOUND; }
@@ -1667,7 +1670,7 @@ static const struct { const char *name; void *fn; } symbols[] = {
 	S(IoCheckShareAccess), S(IoRemoveShareAccess), S(IoGetCurrentProcess), S(IoGetRequestorProcess), S(SeLocateProcessImageName), S(PsReferencePrimaryToken), S(PsDereferencePrimaryToken), S(SeQueryInformationToken),
 	S(ProbeForWrite), S(DbgPrintEx), S(CcSetFileSizes), S(CcFlushCache), S(CcCopyWrite),
 	S(CcCanIWrite), S(CcPrepareMdlWrite), S(CcMdlWriteComplete), S(CcMdlWriteAbort), S(MmCanFileBeTruncated),
-	S(PsCreateSystemThread), S(ZwClose), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
+	S(PsCreateSystemThread), S(ZwClose), S(ZwOpenSymbolicLinkObject), S(ZwQuerySymbolicLinkObject), S(IoDeleteSymbolicLink), S(IoRegisterShutdownNotification), S(RtlQueryRegistryValues), S(RtlWriteRegistryValue),
 	S(ExInitializeRundownProtection), S(ExAcquireRundownProtection), S(ExReleaseRundownProtection), S(ExWaitForRundownProtectionRelease),
 	S(ExSetResourceOwnerPointer), S(ExReleaseResourceForThreadLite), S(ExConvertExclusiveToSharedLite), S(IoIsOperationSynchronous), S(ExAcquireFastMutex), S(ExReleaseFastMutex), S(IoVolumeDeviceToDosName),
 	S(FsRtlNotifyFullReportChange), S(FsRtlCheckLockForWriteAccess),
