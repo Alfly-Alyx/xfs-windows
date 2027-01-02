@@ -40,6 +40,8 @@ struct known {
 	LIST_ENTRY	link;		/* global.hidden, under global.letters */
 	UNICODE_STRING	name;		/* of its interface */
 	UNICODE_STRING	device;
+	USHORT		id_len;
+	UCHAR		id[64];		/* what the mount manager knows it by */
 };
 
 /* Reply of variable size from the mount manager. */
@@ -81,7 +83,7 @@ open_manager(PFILE_OBJECT *file, PDEVICE_OBJECT *manager)
 }
 
 static void
-remember(PCUNICODE_STRING name, const MOUNTDEV_NAME *device)
+remember(PCUNICODE_STRING name, const MOUNTDEV_NAME *device, const MOUNTDEV_UNIQUE_ID *id)
 {
 	struct known	*k = fsd_alloc(sizeof(*k) + name->Length + device->NameLength);
 
@@ -93,6 +95,10 @@ remember(PCUNICODE_STRING name, const MOUNTDEV_NAME *device)
 	k->device.Buffer = k->name.Buffer + name->Length / sizeof(WCHAR);
 	k->device.Length = k->device.MaximumLength = device->NameLength;
 	RtlCopyMemory(k->device.Buffer, device->Name, device->NameLength);
+	if (id->UniqueIdLength <= sizeof(k->id)) {
+		k->id_len = id->UniqueIdLength;
+		RtlCopyMemory(k->id, id->UniqueId, k->id_len);
+	}
 	InsertTailList(&global.hidden, &k->link);
 }
 
@@ -139,8 +145,8 @@ look_for_no_letter(const MOUNTMGR_MOUNT_POINTS *points, ULONG size, struct no_le
  * manager deletes with the links: written again too. With a letter, this value must not stay:
  * the mount manager also writes it when the letter is deleted here.
  */
-static NTSTATUS
-free_letter(PCUNICODE_STRING device)
+static void
+free_letter(const struct known *k)
 {
 	const ULONG		size = 8192;
 	MOUNTMGR_MOUNT_POINT	*in;
@@ -151,23 +157,38 @@ free_letter(PCUNICODE_STRING device)
 	struct no_letter	before, after;
 	WCHAR			link[100];
 	BOOLEAN			had_letter = FALSE;
-	ULONG			i, len;
+	ULONG			i, len, by_id, in_len;
 
-	in = fsd_alloc(sizeof(*in) + device->Length);
+	in = fsd_alloc(sizeof(*in) + max(k->device.Length, k->id_len));
 	points = fsd_alloc(size);
 	status = in && points ? open_manager(&file, &manager) : STATUS_INSUFFICIENT_RESOURCES;
 	if (NT_SUCCESS(status)) {
-		RtlZeroMemory(in, sizeof(*in));
-		in->DeviceNameOffset = sizeof(*in);
-		in->DeviceNameLength = device->Length;
-		RtlCopyMemory(in + 1, device->Buffer, device->Length);
-		/* without the whole answer, nothing is deleted */
-		status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_POINTS, in,
-				    sizeof(*in) + device->Length, points, size);
-		if (NT_SUCCESS(status)) {
-			look_for_no_letter(points, size, &before);
-			status = disk_ioctl(manager, IOCTL_MOUNTMGR_DELETE_POINTS, in,
-					    sizeof(*in) + device->Length, points, size);
+		/*
+		 * Asked by the name of a device, it opens this device: an error once it is really gone.
+		 * It would then keep the old links, and the volume would lose its letter at its return.
+		 */
+		for (by_id = 0; by_id < 2; by_id++) {
+			RtlZeroMemory(in, sizeof(*in));
+			in_len = sizeof(*in) + (by_id ? k->id_len : k->device.Length);
+			if (by_id) {
+				in->UniqueIdOffset = sizeof(*in);
+				in->UniqueIdLength = k->id_len;
+				RtlCopyMemory(in + 1, k->id, k->id_len);
+			} else {
+				in->DeviceNameOffset = sizeof(*in);
+				in->DeviceNameLength = k->device.Length;
+				RtlCopyMemory(in + 1, k->device.Buffer, k->device.Length);
+			}
+			/* without the whole answer, nothing is deleted */
+			status = disk_ioctl(manager, IOCTL_MOUNTMGR_QUERY_POINTS, in, in_len, points, size);
+			if (NT_SUCCESS(status)) {
+				look_for_no_letter(points, size, &before);
+				status = disk_ioctl(manager, IOCTL_MOUNTMGR_DELETE_POINTS, in, in_len,
+						    points, size);
+			}
+			trace(by_id ? "links deleted by id" : "links deleted", status);
+			if (NT_SUCCESS(status) || !k->id_len)
+				break;
 		}
 		for (i = 0; NT_SUCCESS(status) && i < points->NumberOfMountPoints; i++) {
 			const MOUNTMGR_MOUNT_POINT	*p = &points->MountPoints[i];
@@ -203,7 +224,6 @@ free_letter(PCUNICODE_STRING device)
 	trace("letter given back", status);
 	fsd_free(in);
 	fsd_free(points);
-	return status;
 }
 
 static NTSTATUS
@@ -223,21 +243,6 @@ read_link(PCUNICODE_STRING link, PUNICODE_STRING target)
 	return status;
 }
 
-/* The mount manager forgot this device by itself, and can have left its letter behind. */
-static void
-remove_letters(PCUNICODE_STRING device)
-{
-	WCHAR		name[] = L"\\DosDevices\\C:", space[128];
-	UNICODE_STRING	link, target = { .MaximumLength = sizeof(space), .Buffer = space };
-	NTSTATUS	status;
-
-	for (RtlInitUnicodeString(&link, name); name[12] <= L'Z'; name[12]++)
-		if (NT_SUCCESS(read_link(&link, &target)) && RtlEqualUnicodeString(&target, device, TRUE)) {
-			status = IoDeleteSymbolicLink(&link);
-			trace("letter left behind", status);
-		}
-}
-
 static void
 volume_left(PCUNICODE_STRING name)
 {
@@ -250,8 +255,7 @@ volume_left(PCUNICODE_STRING name)
 		if (!RtlEqualUnicodeString(&k->name, name, TRUE))
 			continue;
 		RemoveEntryList(e);
-		if (!NT_SUCCESS(free_letter(&k->device)))
-			remove_letters(&k->device);
+		free_letter(k);
 		fsd_free(k);
 	}
 }
@@ -389,14 +393,15 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 {
 	MOUNTMGR_DRIVE_LETTER_INFORMATION	letter;
 	MOUNTMGR_QUERY_AUTO_MOUNT		automount;
-	union device_name			*name;
+	union device_name			*name, *id;
 	PFILE_OBJECT				file;
 	PDEVICE_OBJECT				manager;
 	NTSTATUS				status;
 
-	name = fsd_alloc(sizeof(*name));
+	name = fsd_alloc(2 * sizeof(*name));
 	if (!name)
 		return;
+	id = name + 1;
 	status = disk_ioctl(dev, IOCTL_MOUNTDEV_QUERY_DEVICE_NAME, NULL, 0, name,
 			    sizeof(*name));
 	if (NT_SUCCESS(status))
@@ -416,8 +421,12 @@ ask_letter(PDEVICE_OBJECT dev, PCUNICODE_STRING hidden)
 				name, FIELD_OFFSET(MOUNTDEV_NAME, Name) + name->name.NameLength,
 				NULL, 0);
 			trace("hidden volume", status);
-			if (NT_SUCCESS(status))
-				remember(hidden, &name->name);
+			if (NT_SUCCESS(status)) {
+				if (!NT_SUCCESS(disk_ioctl(dev, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, NULL, 0,
+							   id, sizeof(*id))))
+					id->name.NameLength = 0;
+				remember(hidden, &name->name, (const MOUNTDEV_UNIQUE_ID *)id);
+			}
 		}
 		if (automount.CurrentState != Disabled)
 			status = disk_ioctl(manager, IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER,

@@ -90,8 +90,29 @@ index 56d16dd..f7c9e3f 100644
  	if (xc_error(error) == XC_CORRUPT)
  		xc_disk_damaged(vol->xi.data.fd);
  	return error;
+diff --git a/driver/async.c b/driver/async.c
+index 1213028..4197fb9 100644
+--- a/driver/async.c
++++ b/driver/async.c
+@@ -5,6 +5,7 @@
+  * follow each other and that already have their place.
+  */
+ #include "fsd.h"
++extern LONG probe_set[4];
+ 
+ struct later {
+ 	PIRP		irp;		/* of Windows */
+@@ -98,6 +99,8 @@ start_transfer(struct fcb *fcb, PIRP irp, ULONGLONG off, ULONG len, BOOLEAN writ
+ 	if (((disk | len) & (vcb->sector - 1)) || (vcb->masked && disk < MASK_SIZE) ||
+ 	    (writing && !vol_kept(vcb)))
+ 		return FALSE;
++	if (writing && (probe_set[2] & 128))
++		return FALSE;
+ 	l = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*l), TAG_FSD);
+ 	if (!l)
+ 		return FALSE;
 diff --git a/driver/automount.c b/driver/automount.c
-index eb7f93d..e3bb53f 100644
+index 8f7f7d7..d7b68ae 100644
 --- a/driver/automount.c
 +++ b/driver/automount.c
 @@ -5,6 +5,9 @@
@@ -105,7 +126,7 @@ index eb7f93d..e3bb53f 100644
  static const GUID volume_interface = { 0x53f5630d, 0xb6bf, 0x11d0,
  	{ 0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b } };
 diff --git a/driver/disk.c b/driver/disk.c
-index eca199b..878dce6 100644
+index eca199b..10d45e5 100644
 --- a/driver/disk.c
 +++ b/driver/disk.c
 @@ -269,6 +269,8 @@ disk_flush(struct vcb *vcb)
@@ -136,7 +157,16 @@ index eca199b..878dce6 100644
  	FOR_VOLUME(STAT_READ, vcb->crypt ? luks_read(vcb->crypt, vcb->target, sector, buf, len, off) :
  			vcb->masked && off < MASK_SIZE ? mask_read(vcb, buf, len, off) :
  			vol_buf(vcb, IRP_MJ_READ, buf, len, off));
-@@ -476,9 +483,15 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
+@@ -463,6 +470,8 @@ NTSTATUS
+ vol_mdl(struct vcb *vcb, UCHAR major, PMDL mdl, ULONG skip, ULONG len, ULONGLONG off,
+ 	ULONG_PTR *done)
+ {
++	if (major != IRP_MJ_READ && (probe_set[2] & 128))
++		return write_result(vcb, STATUS_IO_DEVICE_ERROR);
+ 	FOR_VOLUME(major == IRP_MJ_READ ? STAT_READ : STAT_WRITE, vcb->crypt ? crypt_mdl(vcb, major, mdl, skip, len, off, done) :
+ 			vcb->masked && off < MASK_SIZE ? mask_mdl(vcb, major, mdl, skip, len, off, done) :
+ 			major == IRP_MJ_READ ? plain_mdl(vcb, major, mdl, skip, len, off, done) :
+@@ -476,9 +485,17 @@ vol_ioctl(struct vcb *vcb, ULONG code, PVOID in, ULONG in_len, PVOID out, ULONG
  	FOR_VOLUME(STAT_IOCTL, disk_ioctl(vcb->target, code, in, in_len, out, out_len));
  }
  
@@ -147,6 +177,8 @@ index eca199b..878dce6 100644
  {
 +	LARGE_INTEGER	wait = { .QuadPart = -10000LL * (probe_mode >> 8) };
 +
++	if (probe_set[2] & 128)
++		return write_result(vcb, STATUS_IO_DEVICE_ERROR);
 +	if (probe_mode >> 8)
 +		KeDelayExecutionThread(KernelMode, FALSE, &wait);
  	FOR_VOLUME(STAT_WRITE, write_result(vcb, vcb->crypt ? STATUS_MEDIA_WRITE_PROTECTED :
@@ -169,7 +201,7 @@ index ceadb7f..72e8f08 100644
  		   strlen(line) && line[strlen(line) - 1] == '\n' ? "xfsfsd: %s" :
  		   "xfsfsd: %s\n", line);
 diff --git a/driver/main.c b/driver/main.c
-index cdbad97..f3182bb 100644
+index cdbad97..12f079c 100644
 --- a/driver/main.c
 +++ b/driver/main.c
 @@ -1,6 +1,8 @@
@@ -190,7 +222,7 @@ index cdbad97..f3182bb 100644
  	if (sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES &&
  	    program_of(irp) != RESIZER_NONE) {
  		BOOLEAN		mine;
-@@ -242,10 +246,170 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
+@@ -242,10 +246,193 @@ tell_windows(PDEVICE_OBJECT dev, PIRP irp)
  	log_damaged(vcb);
  }
  
@@ -242,6 +274,18 @@ index cdbad97..f3182bb 100644
 +	if (sp->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
 +	    sp->MinorFunction != IRP_MN_USER_FS_REQUEST && sp->MinorFunction != IRP_MN_KERNEL_CALL)
 +		return FALSE;
++	/* what the programs that optimize open, write and change */
++	if ((sp->MajorFunction == IRP_MJ_CREATE || sp->MajorFunction == IRP_MJ_SET_INFORMATION ||
++	     sp->MajorFunction == IRP_MJ_WRITE || sp->MajorFunction == IRP_MJ_QUERY_INFORMATION) &&
++	    KeGetCurrentIrql() == PASSIVE_LEVEL && !(irp->Flags & IRP_PAGING_IO) && optimizes(irp)) {
++		probe_text_add(p, sp->MajorFunction == IRP_MJ_CREATE ? "svchost.exe ouvre " : sp->MajorFunction == IRP_MJ_WRITE ? "svchost.exe ecrit " : sp->MajorFunction == IRP_MJ_QUERY_INFORMATION ? "svchost.exe lit info " : "svchost.exe change info ");
++		if (sp->MajorFunction == IRP_MJ_CREATE)
++			for (i = 0; sp->FileObject && i < sp->FileObject->FileName.Length / sizeof(WCHAR) && i < 60; i++)
++				p->line[p->n++] = (char)sp->FileObject->FileName.Buffer[i];
++		else if (sp->MajorFunction != IRP_MJ_WRITE)
++			probe_hex(p, sp->Parameters.QueryFile.FileInformationClass, 2);
++		return TRUE;
++	}
 +	if (sp->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL &&
 +	    sp->MajorFunction != IRP_MJ_DEVICE_CONTROL &&
 +	    sp->MajorFunction != IRP_MJ_QUERY_VOLUME_INFORMATION)
@@ -278,6 +322,17 @@ index cdbad97..f3182bb 100644
 +		probe_text_add(p, FCB(sp->FileObject)->kind == FCB_VOLUME ? " volume" : FCB(sp->FileObject)->kind == FCB_FILE ? " fichier " : " dossier ");
 +		if (FCB(sp->FileObject)->kind != FCB_VOLUME)
 +			probe_hex(p, FCB(sp->FileObject)->st.ino, 8);
++	}
++	if (code == FSCTL_GET_VOLUME_BITMAP && irp->RequestorMode != KernelMode && sp->Parameters.DeviceIoControl.Type3InputBuffer &&
++	    sp->Parameters.DeviceIoControl.InputBufferLength >= 8) {
++		probe_text_add(p, " depuis ");
++		__try {
++			probe_hex(p, *(volatile ULONGLONG *)sp->Parameters.DeviceIoControl.Type3InputBuffer, 10);
++		} __except (EXCEPTION_EXECUTE_HANDLER) {
++			probe_text_add(p, "?");
++		}
++		probe_text_add(p, " max ");
++		probe_hex(p, sp->Parameters.DeviceIoControl.OutputBufferLength, 8);
 +	}
 +	probe_text_add(p, " in ");
 +	if (in && (code & 3) == METHOD_BUFFERED)
@@ -362,7 +417,7 @@ index cdbad97..f3182bb 100644
  	NTSTATUS	status;
  
  	STAT_BEGIN(begun);
-@@ -253,9 +417,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -253,9 +440,11 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  	ULONG		what = irp->Flags & IRP_PAGING_IO ? STAT_PAGING : SP(irp)->MajorFunction;
  #endif
  	FsRtlEnterFileSystem();
@@ -375,7 +430,7 @@ index cdbad97..f3182bb 100644
  	} __except (filter(GetExceptionCode())) {
  		status = GetExceptionCode();
  		irp->IoStatus.Information = 0;
-@@ -263,6 +429,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
+@@ -263,6 +452,8 @@ dispatch(PDEVICE_OBJECT dev, PIRP irp)
  		if (status == STATUS_CANT_WAIT)
  			status = STATUS_INSUFFICIENT_RESOURCES;
  	}
@@ -384,7 +439,7 @@ index cdbad97..f3182bb 100644
  	if (!sent) {
  		tell_windows(dev, irp);
  		irp->IoStatus.Status = status;
-@@ -345,6 +513,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
+@@ -345,6 +536,8 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
  	int		i, error = 0;
  
  	global.driver = driver;
@@ -394,7 +449,7 @@ index cdbad97..f3182bb 100644
  	InitializeListHead(&global.vcbs);
  	InitializeListHead(&global.closes);
 diff --git a/driver/resize.c b/driver/resize.c
-index bc5120c..c55a025 100644
+index 4e0f097..795a06f 100644
 --- a/driver/resize.c
 +++ b/driver/resize.c
 @@ -8,6 +8,8 @@

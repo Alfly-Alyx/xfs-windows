@@ -114,6 +114,7 @@ struct ccb {
 	BOOLEAN			delete_on_close, wrote, keep_mtime;
 	UNICODE_STRING		pattern;	/* current search, in upper case */
 	BOOLEAN			started, single, eof;
+	BOOLEAN			no_links;	/* not shown by this search */
 	uint64_t		pos;
 };
 
@@ -434,6 +435,7 @@ NTSTATUS space_fsctl(struct vcb *vcb, PIRP irp, PIO_STACK_LOCATION sp);
 #endif
 enum resizer { RESIZER_NONE, RESIZER_DISKS, RESIZER_DEFRAG, RESIZER_VERACRYPT };
 enum resizer program_of(PIRP irp);	/* a program that resizes volumes, */
+BOOLEAN	optimizes(PIRP irp);			/* one that optimizes them */
 PCWSTR	name_for(PIRP irp);			/* the one of the filesystem */
 enum resizer resizer_of(PIRP irp);	/* and that is doing it now: it only knows NTFS */
 void	grow_later(struct vcb *vcb);		/* without locks */

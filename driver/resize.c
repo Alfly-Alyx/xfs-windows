@@ -97,7 +97,7 @@ resizer_of(PIRP irp)
  * Under the name FAT32, they defragment with the standard requests only, which space.c answers, and that
  * suits a hard disk; under the name NTFS, they send the free space to an SSD: see trim_for_windows().
  */
-static BOOLEAN
+BOOLEAN
 optimizes(PIRP irp)
 {
 	static const PCWSTR	known[] = { L"\\System32\\dfrgui.exe", L"\\System32\\Defrag.exe" };

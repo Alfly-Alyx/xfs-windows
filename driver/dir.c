@@ -224,13 +224,15 @@ do_list(void *arg)
 			chars = name_to_utf16(e->name, e->len, job->wide);
 			if (!matches(job, job->wide, chars))
 				continue;
-			attributes = job->class == FileNamesInformation ? 0 :
+			attributes = job->class == FileNamesInformation && !ccb->no_links ? 0 :
 					get_stat(job, e->ino, &st);
 			if (krt_refused()) {		/* the rest later */
 				if (!job->nr)
 					job->status = STATUS_INSUFFICIENT_RESOURCES;
 				return;
 			}
+			if (ccb->no_links && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+				continue;
 			if (!put_entry(job, job->wide, chars, e->ino, &st, attributes))
 				return;
 			if (job->single || job->status == STATUS_BUFFER_OVERFLOW) {
@@ -308,6 +310,8 @@ list_directory(PIRP irp, PIO_STACK_LOCATION sp)
 	if (first) {
 		status = set_pattern(ccb, name);
 		ccb->started = NT_SUCCESS(status);
+		/* on FAT32, it expects none, and would follow them, in circles or to another disk */
+		ccb->no_links = optimizes(irp);
 	}
 	if (NT_SUCCESS(status)) {
 		if (sp->Flags & SL_RESTART_SCAN) {
